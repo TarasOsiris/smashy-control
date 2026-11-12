@@ -142,7 +142,7 @@ function setMenu(open,restoreFocus=false) {
 }
 function endSession(message='') {
  authEpoch++;state.session=null;state.projects=null;state.bot=null;state.audit=[];state.selected=null;state.dirty=false;state.saving=false;
- state.syncError='';state.botError='';state.auditError='';state.recentAction=null;state.securityCodes=null;state.enrollment=null;state.featureData=null;
+ state.syncError='';state.botError='';state.auditError='';state.recentAction=null;state.securityCodes=null;state.enrollment=null;state.featureData=null;state.security=null;state.securityBusy=false;state.securityRetryUntil=0;
  detailGeneration++;detailLogs='';document.querySelectorAll('dialog[open]').forEach(d=>d.close());$('#project-body').replaceChildren();$('#main').replaceChildren();$('#project-dialog-title').textContent='';$('#feature-dialog-body').replaceChildren();$('#confirm-text').textContent='';$('#confirm-error').textContent='';setMenu(false);
  renderAuth(false);if(message)toast(message,true);
 }
@@ -163,7 +163,7 @@ async function api(path, options={}) {
  if(!response.ok) {
   const problem=await response.json().catch(()=>({error:`Request failed (HTTP ${response.status}).`}));
   if(response.status===401 && state.session?.authenticated) {endSession('Your session expired. Sign in again to continue.');}
-  const error=new Error(problem.error || `Request failed (HTTP ${response.status}).`);error.twoFactorRequired=problem.twoFactorRequired;throw error;
+  const error=new Error(problem.error || `Request failed (HTTP ${response.status}).`);error.twoFactorRequired=problem.twoFactorRequired;error.retryAfter=Math.max(0,Number(response.headers.get('Retry-After'))||0);throw error;
  }
  if(options.binary)return response.blob();
  return response.json();
@@ -475,8 +475,55 @@ function operationTable(items){return items?.length?`<div class="card table-scro
 function metricChart(samples,key,label){if(!samples?.length)return empty('Waiting for server samples','The host collector records CPU, memory and disk usage every two minutes.','server');const points=samples.map((s,i)=>`${i*480/Math.max(1,samples.length-1)},${95-Number(s[key])*0.85}`).join(' ');return `<svg class="metric-chart" viewBox="0 0 480 100" role="img" aria-label="${esc(label)} over time, latest ${Number(samples.at(-1)[key]).toFixed(1)} percent"><path d="M0 95H480M0 52H480M0 10H480" stroke="#2e3c33"/><polyline points="${points}" fill="none" stroke="#b8f1bc" stroke-width="2"/></svg>`;}
 function monitoringPanel(data){const samples=data.metrics||[],last=samples.at(-1);return `<div class="panel-note">${icon('clock')}<span>Health is sampled from Coolify runtime status every minute; it does not measure external website uptime. Error trends count newly observed error/exception/fatal log lines, not all application requests.</span></div><div class="stats">${['cpu','memory','disk'].map(k=>stat(k.toUpperCase()+' usage',last?Number(last[k]).toFixed(1):null,last?`Percent · ${relative(last.at)}`:'Waiting for collector','server')).join('')}${stat('Active incidents',(data.incidents||[]).filter(i=>!i.resolved).length,'After three failed samples','warn')}</div><div class="cards-grid">${['cpu','memory','disk'].map(k=>`<section class="card card-pad"><h3>${k.toUpperCase()} · % · last 7 days</h3>${metricChart(samples,k,k)}</section>`).join('')}</div><section class="card card-pad detail-section"><div class="section-heading"><h2>Operator alerts</h2><button class="button" data-toggle-alerts="${data.alerts?'off':'on'}">${data.alerts?'Pause Telegram alerts':'Enable Telegram alerts'}</button></div><p class="help">New incidents notify the bot’s configured administrators once. Recovery closes the incident.</p>${(data.incidents||[]).length?(data.incidents||[]).map(i=>`<div class="health-row"><span>${esc(i.detail)}</span><strong>${i.resolved?'Recovered '+time(i.resolved):'Open since '+time(i.at)}</strong></div>`).join(''):empty('No incidents','Three consecutive failed samples open an incident.','check')}</section><section class="card card-pad detail-section"><h2>Resource health · last 24 hours</h2>${(data.health||[]).map(h=>`<div class="health-row"><span>${esc(resources().find(r=>r.uuid===h.uuid)?.name||h.uuid)}</span><strong>${(100*Number(h.healthy)/Math.max(1,Number(h.samples))).toFixed(1)}% running · ${number(h.samples)} samples · ${number((data.errors||[]).find(e=>e.uuid===h.uuid)?.count)} error lines</strong></div>`).join('')||empty('Collecting history','Health samples appear after the first monitoring round.','clock')}</section>`;}
 function backupsPanel(data){return `<div class="panel-note">${icon('shield')}<span>Snapshots are encrypted with AES-256-GCM, restored into a temporary database and integrity-checked before being retained. Off-server copies are uploaded to the private GitHub repo. Download the recovery key in Settings and keep it separately.</span></div><section class="card card-pad"><h2>Backup schedule</h2><form id="backup-settings" class="form"><label>Interval in hours<input name="hours" type="number" min="1" max="168" value="${Number(data.hours||24)}" required></label><label>Local and off-server copies to keep<input name="keep" type="number" min="3" max="90" value="${Number(data.keep||30)}" required></label><div class="action-row"><button class="button" type="submit">Save schedule</button><button class="button primary" type="button" id="create-admin-backup">Back up now</button></div></form></section><section class="card table-scroll detail-section"><table><thead><tr><th>Created</th><th>Size</th><th>Off-server copy</th><th>Restore check</th></tr></thead><tbody>${(data.backups||[]).map(b=>`<tr><td>${esc(time(b.at))}</td><td>${number(b.bytes)} bytes</td><td>${b.uploaded?'Uploaded '+time(b.uploaded):'Waiting for uploader'}</td><td><button class="button small" data-verify-backup="${esc(b.name)}">Verify restore</button> <a class="button small" href="/api/backups/${encodeURIComponent(b.name)}/download">Download encrypted</a></td></tr>`).join('')||'<tr><td colspan="4">No snapshots yet. Create one to start.</td></tr>'}</tbody></table></section><p class="help detail-section">Restoring the live database stops the panel first. The operator command is <code>scripts/restore.py --name BACKUP_NAME</code>. It downloads the encrypted copy, validates it, preserves the current database, restores and restarts Coolify. Existing sessions are revoked.</p>`;}
-function securityPanel(){return `<section class="card card-pad detail-section" id="security-panel"><h2>Two-factor sign-in & recovery</h2><p id="security-status" class="help">Loading security settings…</p><form id="security-proof" class="form"><label>Current password<input name="password" type="password" autocomplete="current-password" maxlength="256"></label><label>Authenticator or unused recovery code<input name="code" autocomplete="one-time-code" maxlength="80"></label><div class="action-row"><button class="button primary" type="button" data-security-action="enroll">Set up authenticator</button><button class="button" type="button" data-security-action="confirm">Confirm enrollment</button><button class="button danger" type="button" data-security-action="disable">Disable two-factor</button><button class="button" type="button" data-security-action="codes">Generate new recovery codes</button><button class="button" type="button" data-security-action="key">Download backup recovery key</button></div></form><p class="field-error" id="security-error" role="alert" hidden></p><div id="security-secrets">${securitySecrets()}</div><p class="help">Setup and changes require your password. When enabled, changes also need a fresh authenticator or recovery code. Recovery codes can reset a forgotten password and turn off two-factor sign-in.</p></section>`;}
-function securitySecrets(){return (state.enrollment?`<div class="panel-note"><div><strong>Add this key to your authenticator, then enter its six-digit code above and choose Confirm enrollment.</strong><pre class="secret-value">${esc(state.enrollment.secret)}</pre><p class="help">Issuer: Smashy Control · TOTP · 6 digits · 30 seconds</p></div></div>`:'')+(state.securityCodes?`<div class="panel-note"><div><strong>Save these one-use recovery codes now. Generating another set invalidates this set.</strong><pre class="secret-value">${state.securityCodes.map(esc).join('\n')}</pre><button class="button" id="download-recovery-codes">Download recovery codes</button></div></div>`:'');}
+function securityPanel(){return `<section class="card card-pad detail-section" id="security-panel"><h2>Two-factor sign-in & recovery</h2><p id="security-status" class="help">Loading security settings…</p><p id="security-wait" class="panel-note" role="status" hidden></p><form id="security-proof" class="form"><label>Current password<input name="password" type="password" autocomplete="current-password" maxlength="256"></label><label id="security-code-field" hidden><span id="security-code-label">Authenticator or unused recovery code</span><input id="security-code" name="code" autocomplete="one-time-code" maxlength="80"></label><div class="action-row"><button class="button primary" type="button" data-security-action="enroll">Set up authenticator</button><button class="button primary" type="button" data-security-action="confirm" hidden>Confirm enrollment</button><button class="button danger" type="button" data-security-action="disable" hidden>Disable two-factor</button><button class="button" type="button" data-security-action="codes">Generate new recovery codes</button><button class="button" type="button" data-security-action="key">Download backup recovery key</button></div></form><p class="field-error" id="security-error" role="alert" hidden></p><div id="security-secrets">${securitySecrets()}</div><p class="help">Start setup with your current password, then save the key in 1Password and confirm its six-digit code within ten minutes. Starting over replaces the key. When two-factor is enabled, account changes also require a fresh authenticator or recovery code.</p></section>`;}
+function updateSecurityControls(){
+ if(!$('#security-panel')||!state.session?.authenticated)return;
+ if(state.enrollment?.expiresAt&&state.enrollment.expiresAt<=Date.now()){
+  state.enrollment=null;$('#security-secrets').innerHTML=securitySecrets();
+  $('#security-error').textContent='Enrollment expired. Set up your authenticator again to get a new key.';$('#security-error').hidden=false;
+ }
+ const enabled=!!state.security?.twoFactor,pending=!!state.enrollment;
+ const remaining=Math.max(0,Math.ceil(((state.securityRetryUntil||0)-Date.now())/1000));
+ $('#security-status').textContent=`Two-factor sign-in: ${enabled?'enabled':pending?'awaiting confirmation':'off'} · ${state.security?.recoveryCodes||0} recovery codes remaining`;
+ const wait=$('#security-wait');wait.hidden=!remaining;
+ if(remaining)wait.textContent=`Too many verification attempts. Try again in ${Math.floor(remaining/60)}:${String(remaining%60).padStart(2,'0')}. Verification is paused until then.`;
+ document.querySelectorAll('[data-security-action]').forEach(button=>button.disabled=!!state.securityBusy||remaining>0);
+ const enroll=$('[data-security-action="enroll"]');enroll.hidden=enabled;enroll.textContent=pending?'Start over':'Set up authenticator';enroll.classList.toggle('primary',!pending);
+ $('[data-security-action="confirm"]').hidden=!pending||enabled;
+ $('[data-security-action="disable"]').hidden=!enabled;
+ $('#security-code-field').hidden=!enabled&&!pending;
+ $('#security-code-label').textContent=pending?'Six-digit code from 1Password':'Authenticator or unused recovery code';
+ $('#security-code').inputMode=pending?'numeric':'text';
+}
+async function runSecurityAction(action){
+ if(state.securityBusy||(state.securityRetryUntil||0)>Date.now()||!$('#security-proof'))return;
+ const epoch=authEpoch,d=new FormData($('#security-proof')),error=$('#security-error');
+ const code=String(d.get('code')||'').replace(/\s/g,'');
+ error.hidden=true;
+ if(action!=='confirm'&&!d.get('password')){error.textContent='Enter your current password first.';error.hidden=false;return;}
+ if(action==='confirm'&&!/^[0-9]{6}$/.test(code)){error.textContent='Enter the current six-digit code from 1Password.';error.hidden=false;return;}
+ if(action!=='enroll'&&action!=='confirm'&&state.security?.twoFactor&&!code){error.textContent='Enter a fresh authenticator or unused recovery code.';error.hidden=false;return;}
+ state.securityBusy=true;updateSecurityControls();
+ try{
+  const result=await api('/api/security/'+action,{method:'POST',body:{password:d.get('password'),code}});
+  if(epoch!==authEpoch||!state.session?.authenticated)return;
+  if(action==='enroll')state.enrollment={...result,expiresAt:Number(result.expiresAt)||Date.now()+600000};
+  if(result.codes){state.securityCodes=result.codes;state.enrollment=null;}
+  if(action==='disable')state.enrollment=null;
+  if($('#security-secrets'))$('#security-secrets').innerHTML=securitySecrets();
+  if(action==='key')downloadText('smashy-control-backup-key.json',JSON.stringify(result,null,2));
+  const session=await api('/api/session');if(epoch!==authEpoch||!state.session?.authenticated)return;
+  state.session=session;$('#security-proof')?.reset();await loadFeaturePage();
+  if(action==='enroll')$('#security-code')?.focus();
+  toast(action==='enroll'?'Save the key in 1Password, then confirm its current six-digit code.':'Security settings updated.');
+ }catch(err){
+  if(epoch===authEpoch&&state.session?.authenticated){
+   if(err.retryAfter)state.securityRetryUntil=Date.now()+err.retryAfter*1000;
+   error.textContent=err.message;error.hidden=false;
+  }
+ }finally{if(epoch===authEpoch){state.securityBusy=false;updateSecurityControls();}}
+}
+function securitySecrets(){return (state.enrollment?`<div class="panel-note"><div><strong>In your 1Password login, choose Edit → Add More → One-Time Password. Paste this key and save. Then enter its current six-digit code above and choose Confirm enrollment.</strong><pre class="secret-value">${esc(state.enrollment.secret)}</pre><p class="help">Issuer: Smashy Control · TOTP · 6 digits · 30 seconds</p></div></div>`:'')+(state.securityCodes?`<div class="panel-note"><div><strong>Save these one-use recovery codes now. Generating another set invalidates this set.</strong><pre class="secret-value">${state.securityCodes.map(esc).join('\n')}</pre><button class="button" id="download-recovery-codes">Download recovery codes</button></div></div>`:'');}
 function downloadText(name,text){const blob=new Blob([text],{type:'text/plain'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 async function loadFeaturePage(){
  const page=state.page,epoch=authEpoch;
@@ -487,9 +534,8 @@ async function loadFeaturePage(){
   }
   if(page==='settings'){
    const data=await api('/api/security');if(state.page!==page||authEpoch!==epoch||!$('#security-status'))return;
-   $('#security-status').textContent=`Two-factor sign-in: ${data.twoFactor?'enabled':'off'} · ${data.recoveryCodes||0} recovery codes remaining`;
-   document.querySelector('[data-security-action="enroll"]').hidden=!!data.twoFactor;document.querySelector('[data-security-action="disable"]').hidden=!data.twoFactor;
-   document.querySelector('[data-security-action="confirm"]').hidden=!state.enrollment;
+   state.security=data;state.securityRetryUntil=Date.now()+Math.max(0,Number(data.retryAfter)||0)*1000;
+   updateSecurityControls();
   }
  }catch(error){if(state.page===page&&authEpoch===epoch){const target=$('#feature-pane')||$('#security-error');if(target){target.textContent=error.message;target.hidden=false;}}}
 }
@@ -523,15 +569,10 @@ document.addEventListener('click',async e=>{
   }
   if(t.id==='back-to-login'){renderAuth(false);return;}
   if(t.dataset.securityAction){
-   const epoch=authEpoch,action=t.dataset.securityAction,d=new FormData($('#security-proof')),error=$('#security-error');error.hidden=true;t.disabled=true;
-   try{const result=await api('/api/security/'+action,{method:'POST',body:{password:d.get('password'),code:d.get('code')}});
-    if(epoch!==authEpoch||!state.session?.authenticated)return;
-    if(action==='enroll'){state.enrollment=result;if($('#security-secrets'))$('#security-secrets').innerHTML=securitySecrets();}
-    if(result.codes){state.securityCodes=result.codes;state.enrollment=null;if($('#security-secrets'))$('#security-secrets').innerHTML=securitySecrets();}
-    if(action==='key')downloadText('smashy-control-backup-key.json',JSON.stringify(result,null,2));
-    if(action==='disable'){state.enrollment=null;if($('#security-secrets'))$('#security-secrets').innerHTML=securitySecrets();}
-    const session=await api('/api/session');if(epoch!==authEpoch||!state.session?.authenticated)return;state.session=session;$('#security-proof')?.reset();await loadFeaturePage();toast(action==='enroll'?'Enter a code from your authenticator to finish setup.':'Security settings updated.');
-   }catch(err){if(epoch===authEpoch&&state.session?.authenticated){error.textContent=err.message;error.hidden=false;}}finally{t.disabled=false;}return;
+   const action=t.dataset.securityAction;
+   if(action==='enroll'&&state.enrollment)confirmAction('Replace the authenticator key?','The current setup key will stop working. Save the new key in 1Password before confirming its code.','Generate new key',()=>runSecurityAction('enroll'));
+   else await runSecurityAction(action);
+   return;
   }
   if(t.id==='download-recovery-codes'){downloadText('smashy-control-recovery-codes.txt','Smashy Control - one-use recovery codes\n\n'+(state.securityCodes||[]).join('\n'));return;}
   if(t.dataset.feedbackReply){const id=Number(t.dataset.feedbackReply);$('#feature-dialog-title').textContent='Reply to feedback';$('#feature-dialog-body').innerHTML=`<p class="help">Your reply will be sent to the feedback author through Telegram.</p><label class="form">Reply<textarea id="feedback-reply-text" maxlength="3500" rows="6"></textarea></label><p id="reply-error" role="alert" class="field-error" hidden></p><button class="button primary" data-send-reply="${id}">Review reply</button>`;$('#feature-dialog').showModal();return;}
@@ -544,4 +585,5 @@ document.addEventListener('click',async e=>{
   if(t.dataset.verifyBackup){t.disabled=true;await api(`/api/backups/${encodeURIComponent(t.dataset.verifyBackup)}/verify`,{method:'POST'});toast('Backup decrypted, restored in isolation and integrity-checked.');t.disabled=false;return;}
  }catch(error){if(state.session?.authenticated)toast(error.message,true);t.disabled=false;}
 });
+setInterval(updateSecurityControls,1000);
 setInterval(()=>{if(!state.session?.authenticated||document.hidden)return;if(state.page==='operations'||state.page==='monitoring')void loadFeaturePage();if($('#project-dialog').open&&state.selected)void loadProjectExtras(state.selected,detailGeneration);},10000);

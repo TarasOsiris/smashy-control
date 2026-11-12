@@ -207,3 +207,28 @@ test('backups and account settings remain available when initial project discove
   w.location.hash='settings';await ready(w,'#password-form');await ready(w,'#security-proof');
  }finally{dom.window.close();}
 });
+
+test('authenticator setup serializes requests and guides confirmation before replacing a key',async()=>{
+ const {w,dom,control,calls}=setup('#settings');let finish;let enabled=false;try{
+  control.handler=path=>path==='/api/security'?response({twoFactor:enabled,recoveryCodes:enabled?10:0,retryAfter:0}):path==='/api/security/enroll'?new Promise(resolve=>finish=resolve):path==='/api/security/confirm'?(enabled=true,response({codes:['TEST-RECOVERY-CODE']})):undefined;
+  await ready(w,'#security-proof');input(w,'#security-proof input[name="password"]','valid long password');click(w,'[data-security-action="enroll"]');await until(()=>!!finish);
+  assert.ok([...w.document.querySelectorAll('[data-security-action]')].every(button=>button.disabled));
+  click(w,'[data-security-action="enroll"]');click(w,'[data-security-action="confirm"]');assert.equal(calls.filter(c=>c.path==='/api/security/enroll').length,1);
+  finish(response({secret:'ISOLATED-TEST-KEY',expiresAt:Date.now()+600000}));await until(()=>!w.document.querySelector('[data-security-action="confirm"]').hidden&&!w.document.querySelector('[data-security-action="confirm"]').disabled);
+  assert.match(w.document.querySelector('#security-status').textContent,/awaiting confirmation/);assert.equal(w.document.querySelector('[data-security-action="enroll"]').textContent,'Start over');
+  click(w,'[data-security-action="enroll"]');assert.match(w.document.querySelector('#confirm-title').textContent,/Replace the authenticator key/);assert.equal(calls.filter(c=>c.path==='/api/security/enroll').length,1);click(w,'#confirm-dialog [data-close]');
+  click(w,'[data-security-action="confirm"]');await until(()=>!w.document.querySelector('#security-error').hidden);assert.equal(calls.filter(c=>c.path==='/api/security/confirm').length,0);
+  input(w,'#security-code','123 456');click(w,'[data-security-action="confirm"]');await until(()=>w.document.querySelector('#security-status').textContent.includes('enabled'));
+  assert.equal(JSON.parse(calls.find(c=>c.path==='/api/security/confirm').options.body).code,'123456');assert.match(w.document.querySelector('#security-secrets').textContent,/TEST-RECOVERY-CODE/);assert.doesNotMatch(w.document.querySelector('#security-secrets').textContent,/ISOLATED-TEST-KEY/);
+ }finally{dom.window.close();}
+});
+test('verification throttling shows retry countdown without spending more attempts',async()=>{
+ const {w,dom,control,calls,intervals}=setup('#settings');let now=Date.now();let blocked=true;w.Date.now=()=>now;try{
+  control.handler=path=>path==='/api/security'?response({twoFactor:false,recoveryCodes:0,retryAfter:0}):path==='/api/security/enroll'?(blocked?new Response(JSON.stringify({error:'Too many verification attempts. Try again in 1 minute.'}),{status:429,headers:{'Content-Type':'application/json','Retry-After':'60'}}):response({secret:'RETRY-TEST-KEY',expiresAt:now+600000})):undefined;
+  await ready(w,'#security-proof');input(w,'#security-proof input[name="password"]','valid long password');click(w,'[data-security-action="enroll"]');await until(()=>!w.document.querySelector('#security-wait').hidden);
+  assert.match(w.document.querySelector('#security-wait').textContent,/1:00/);assert.match(w.document.querySelector('#security-error').textContent,/Too many verification attempts/);
+  click(w,'[data-security-action="enroll"]');click(w,'[data-security-action="codes"]');assert.equal(calls.filter(c=>c.path==='/api/security/enroll').length,1);assert.equal(calls.filter(c=>c.path==='/api/security/codes').length,0);
+  now+=61000;blocked=false;intervals.find(fn=>fn.name==='updateSecurityControls')();assert.equal(w.document.querySelector('[data-security-action="enroll"]').disabled,false);
+  click(w,'[data-security-action="enroll"]');await until(()=>w.document.querySelector('#security-secrets').textContent.includes('RETRY-TEST-KEY'));assert.equal(calls.filter(c=>c.path==='/api/security/enroll').length,2);
+ }finally{dom.window.close();}
+});

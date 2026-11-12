@@ -79,6 +79,29 @@ class FeaturesTest {
             assertEquals(0,p.calls);assertEquals(0,security.status().long("recoveryCodes"));assertTrue(f.backups.list().isEmpty())
         };dir.toFile().deleteRecursively()
     }
+    @Test fun `enrollment throttling explains the wait and expires without enabling two factor`()=testApplication {
+        val dir=Files.createTempDirectory("enrollment-throttle")
+        Store(":memory:").use {db->owner(db);val vault=Vault(ByteArray(32){4});val security=AccountSecurity(db,vault);val secret=security.begin(password);val p=Projects();val bot=Bot();val f=Features(db,p,bot,Backups(db,vault,dir))
+            val token=db.newSession();val cookie="admin_session=$token"
+            application{adminModule(db,p,bot,"https://admin.test",features=f,account=security,vault=vault)}
+            suspend fun confirm()=client.post("/api/security/confirm") {
+                header(HttpHeaders.Cookie,cookie);header("Origin","https://admin.test");header("X-Admin-Request","1");header("X-CSRF-Token",digest("csrf:$token"))
+                contentType(ContentType.Application.Json);setBody(obj("code" to Totp.code(secret,System.currentTimeMillis()/30000)).toString())
+            }
+            repeat(10){assertTrue(db.allowLogin())}
+            val blocked=confirm();assertEquals(HttpStatusCode.TooManyRequests,blocked.status)
+            assertTrue(blocked.headers[HttpHeaders.RetryAfter]!!.toLong() in 1..900)
+            assertContains(blocked.bodyAsText(),"Too many verification attempts");assertFalse(blocked.bodyAsText().contains("Failed requirement"));assertFalse(security.enabled())
+            val status=client.get("/api/security"){header(HttpHeaders.Cookie,cookie)}
+            val data=Json.parseToJsonElement(status.bodyAsText()).jsonObject
+            assertTrue(data.long("retryAfter") in 1..900);assertTrue(data.long("enrollmentExpiresAt")>System.currentTimeMillis());assertFalse(status.bodyAsText().contains(secret))
+            assertEquals(10,db.rows("SELECT * FROM login_attempts").size)
+            // Advance only this isolated fixture beyond the throttle window.
+            db.execute("UPDATE login_attempts SET at=?",System.currentTimeMillis()-900001)
+            val accepted=confirm();assertEquals(HttpStatusCode.OK,accepted.status);assertTrue(security.enabled());assertFalse(db.session(token))
+            assertEquals(10,Json.parseToJsonElement(accepted.bodyAsText()).jsonObject["codes"]!!.jsonArray.size)
+        };dir.toFile().deleteRecursively()
+    }
     @Test fun `operation outcome checks and alert deduplication use observed state`()=runBlocking {
         val dir=Files.createTempDirectory("features-test")
         Store(":memory:").use {db->val p=Projects();val bot=Bot();val f=Features(db,p,bot,Backups(db,Vault(ByteArray(32){1}),dir))

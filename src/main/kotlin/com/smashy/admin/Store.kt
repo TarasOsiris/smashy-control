@@ -105,6 +105,10 @@ class Store(path: String) : AutoCloseable {
         if (rows("SELECT COUNT(*) n FROM login_attempts").single().long("n") >= 10) return false
         execute("INSERT INTO login_attempts VALUES(?)",now); return true
     }
+    @Synchronized fun loginRetryAfter(now: Long = System.currentTimeMillis()): Long {
+        val attempts=rows("SELECT COUNT(*) n,MIN(at) first FROM login_attempts WHERE at>=?",now-900000).single()
+        return if(attempts.long("n")<10)0 else ((attempts.long("first")+900000-now+999)/1000).coerceAtLeast(1)
+    }
     @Synchronized fun meta(uuid: String): JsonObject = rows("SELECT display_name,note,favorite FROM project_meta WHERE uuid=?",uuid).firstOrNull() ?: obj("display_name" to "","note" to "","favorite" to 0)
     @Synchronized fun saveMeta(uuid: String, value: JsonObject) {
         val name = value.str("display_name").trim(); val note = value.str("note").trim()

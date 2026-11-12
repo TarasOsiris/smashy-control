@@ -98,14 +98,14 @@ object Totp {
 class AccountSecurity(private val db:Store, private val vault:Vault) {
     init {db.execute("CREATE TABLE IF NOT EXISTS recovery_codes(hash TEXT PRIMARY KEY,used INTEGER NOT NULL DEFAULT 0)")}
     fun enabled()=db.setting("totp_secret")!=null
-    fun status()=obj("twoFactor" to enabled(),"recoveryCodes" to db.rows("SELECT COUNT(*) n FROM recovery_codes WHERE used=0").single().long("n"))
+    fun status()=obj("twoFactor" to enabled(),"retryAfter" to db.loginRetryAfter(),"enrollmentExpiresAt" to (db.setting("totp_pending_expires")?.toLongOrNull()?:0),"recoveryCodes" to db.rows("SELECT COUNT(*) n FROM recovery_codes WHERE used=0").single().long("n"))
     fun requirePassword(password:String){require(db.passwordMatches(db.owner().orEmpty(),password)){"Current password is incorrect."}}
     fun begin(password:String):String = synchronized(db) {
         requirePassword(password);require(!enabled()) {"Two-factor sign-in is already enabled."}
-        val secret=Totp.secret();db.setting("totp_pending",vault.encrypt(secret));db.setting("totp_pending_expires",(System.currentTimeMillis()+600000).toString());secret
+        val secret=Totp.secret();db.atomic {db.setting("totp_pending",vault.encrypt(secret));db.setting("totp_pending_expires",(System.currentTimeMillis()+600000).toString())};secret
     }
     fun confirm(code:String):List<String> = synchronized(db) {
-        require(!enabled());require((db.setting("totp_pending_expires")?.toLongOrNull()?:0)>System.currentTimeMillis()){"Enrollment expired. Start again."}
+        require(!enabled()) {"Two-factor sign-in is already enabled. Refresh Settings."};require((db.setting("totp_pending_expires")?.toLongOrNull()?:0)>System.currentTimeMillis()){"Enrollment expired. Start again."}
         val secret=vault.decrypt(db.setting("totp_pending")?:error("Start enrollment first"))
         val step=Totp.match(secret,code)?:throw IllegalArgumentException("The authenticator code is incorrect.")
         db.atomic {db.setting("totp_secret",vault.encrypt(secret));db.setting("totp_step",step.toString());db.execute("DELETE FROM settings WHERE key LIKE 'totp_pending%'");db.execute("DELETE FROM sessions");rotateCodes()}

@@ -23,6 +23,15 @@ import java.nio.file.attribute.PosixFilePermissions
 private val sessionKey = AttributeKey<String>("owner-session")
 class ApiError(val status: HttpStatusCode, override val message: String) : RuntimeException(message)
 
+fun ApplicationCall.verificationAttempt(store:Store) = synchronized(store) {
+    if(!store.allowLogin()) {
+        val seconds=store.loginRetryAfter()
+        response.header(HttpHeaders.RetryAfter,seconds.toString())
+        val minutes=(seconds+59)/60
+        throw ApiError(HttpStatusCode.TooManyRequests,"Too many verification attempts. Try again in $minutes minute${if(minutes==1L) "" else "s"}.")
+    }
+}
+
 suspend fun ApplicationCall.json(value: JsonElement, status: HttpStatusCode = HttpStatusCode.OK) = respondText(value.toString(),ContentType.Application.Json,status)
 suspend fun ApplicationCall.input(): JsonObject {
     val bytes = receiveChannel().readRemaining(16385).readByteArray()
@@ -77,7 +86,7 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
     routing {
         if(features!=null && vault!=null)featureRoutes(features,account,vault,secureCookies)
         post("/api/recover") {
-            if(!store.allowLogin())throw ApiError(HttpStatusCode.TooManyRequests,"Too many attempts. Try again in 15 minutes.")
+            call.verificationAttempt(store)
             val b=call.input()
             if(!account.recover(b.str("username"),b.str("code"),b.str("password")))throw ApiError(HttpStatusCode.Forbidden,"Invalid account recovery details.")
             call.setSession(store.newSession());call.json(obj("ok" to true))
@@ -89,13 +98,13 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
             call.json(obj("authenticated" to authenticated,"setupRequired" to (store.owner() == null),"owner" to if(authenticated) store.owner() else null,"csrf" to if(authenticated) digest("csrf:$token") else null))
         }
         post("/api/setup") {
-            if (!store.allowLogin()) throw ApiError(HttpStatusCode.TooManyRequests,"Too many attempts. Try again in 15 minutes.")
+            call.verificationAttempt(store)
             val body=call.input()
             if (!store.setup(body.str("token"),body.str("username"),body.str("password"))) throw ApiError(HttpStatusCode.Forbidden,"This setup link is invalid, expired, or already used.")
             val token=store.newSession(); call.setSession(token); call.json(obj("ok" to true,"codes" to account.rotateCodes()))
         }
         post("/api/login") {
-            if (!store.allowLogin()) throw ApiError(HttpStatusCode.TooManyRequests,"Too many attempts. Try again in 15 minutes.")
+            call.verificationAttempt(store)
             val body=call.input()
             require(body.str("password").length <= 256 && body.str("username").length <= 80)
             if (!store.passwordMatches(body.str("username"),body.str("password"))) {
@@ -113,7 +122,7 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
         }
         post("/api/password") {
             val body=call.input()
-            require(store.allowLogin()){ "Too many verification attempts. Try again in 15 minutes." }
+            call.verificationAttempt(store)
             if(account.enabled()) {account.requirePassword(body.str("current"));require(account.verify(body.str("code"))){"Enter a fresh authenticator or recovery code."}}
             if (!store.changePassword(body.str("current"),body.str("password"))) throw ApiError(HttpStatusCode.Forbidden,"Current password is incorrect.")
             call.setSession(store.newSession()); call.json(obj("ok" to true))

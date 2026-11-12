@@ -10,18 +10,18 @@ import java.util.Base64
 
 fun Route.featureRoutes(f:Features,security:AccountSecurity,vault:Vault,secureCookies:Boolean) {
     fun ApplicationCall.renew(){response.cookies.append(Cookie("admin_session",f.db.newSession(),path="/",maxAge=43200,httpOnly=true,secure=secureCookies,extensions=mapOf("SameSite" to "Strict")))}
-    fun proof(body:kotlinx.serialization.json.JsonObject){require(f.db.allowLogin()){ "Too many verification attempts. Try again in 15 minutes." };security.requirePassword(body.str("password"));require(security.verify(body.str("code"))){"Enter a fresh authenticator or recovery code."}}
+    fun ApplicationCall.proof(body:kotlinx.serialization.json.JsonObject){verificationAttempt(f.db);security.requirePassword(body.str("password"));require(security.verify(body.str("code"))){"Enter a fresh authenticator or recovery code."}}
     suspend fun ApplicationCall.audited(target:String,action:String,block:suspend()->Unit){
         val id=request.headers["X-Request-ID"].orEmpty()
         if(!f.db.beginAction(f.db.owner().orEmpty(),target,action,id))throw ApiError(HttpStatusCode.Conflict,"Action already submitted")
         try{block();f.db.finishAction(id,"completed")}catch(e:Exception){f.db.finishAction(id,"failed-or-uncertain");throw e}
     }
     get("/api/security"){call.json(security.status())}
-    post("/api/security/enroll") {val b=call.input();require(f.db.allowLogin());val secret=security.begin(b.str("password"));f.db.audit(f.db.owner().orEmpty(),"account","2fa-enrollment","started");call.json(obj("secret" to secret,"uri" to "otpauth://totp/Smashy%20Control:${f.db.owner().orEmpty().encodeURLParameter()}?secret=$secret&issuer=Smashy%20Control&digits=6&period=30"))}
-    post("/api/security/confirm"){require(f.db.allowLogin());val codes=security.confirm(call.input().str("code"));call.renew();f.db.audit(f.db.owner().orEmpty(),"account","2fa","enabled");call.json(obj("codes" to codes))}
-    post("/api/security/disable"){val b=call.input();require(f.db.allowLogin());security.disable(b.str("password"),b.str("code"));call.renew();f.db.audit(f.db.owner().orEmpty(),"account","2fa","disabled");call.json(obj("ok" to true))}
-    post("/api/security/codes"){val b=call.input();proof(b);val codes=f.db.atomic{security.rotateCodes()};f.db.audit(f.db.owner().orEmpty(),"account","recovery-codes","rotated");call.json(obj("codes" to codes))}
-    post("/api/security/key"){proof(call.input());f.db.audit(f.db.owner().orEmpty(),"backups","recovery-key","exported");call.json(obj("key" to Base64.getEncoder().encodeToString(vault.key),"format" to "SCF1 chunked AES-256-GCM backups; SCV1 secrets"))}
+    post("/api/security/enroll") {val b=call.input();call.verificationAttempt(f.db);val secret=security.begin(b.str("password"));f.db.audit(f.db.owner().orEmpty(),"account","2fa-enrollment","started");call.json(obj("secret" to secret,"expiresAt" to security.status().long("enrollmentExpiresAt"),"uri" to "otpauth://totp/Smashy%20Control:${f.db.owner().orEmpty().encodeURLParameter()}?secret=$secret&issuer=Smashy%20Control&digits=6&period=30"))}
+    post("/api/security/confirm"){call.verificationAttempt(f.db);val codes=security.confirm(call.input().str("code"));call.renew();f.db.audit(f.db.owner().orEmpty(),"account","2fa","enabled");call.json(obj("codes" to codes))}
+    post("/api/security/disable"){val b=call.input();call.verificationAttempt(f.db);security.disable(b.str("password"),b.str("code"));call.renew();f.db.audit(f.db.owner().orEmpty(),"account","2fa","disabled");call.json(obj("ok" to true))}
+    post("/api/security/codes"){val b=call.input();call.proof(b);val codes=f.db.atomic{security.rotateCodes()};f.db.audit(f.db.owner().orEmpty(),"account","recovery-codes","rotated");call.json(obj("codes" to codes))}
+    post("/api/security/key"){call.proof(call.input());f.db.audit(f.db.owner().orEmpty(),"backups","recovery-key","exported");call.json(obj("key" to Base64.getEncoder().encodeToString(vault.key),"format" to "SCF1 chunked AES-256-GCM backups; SCV1 secrets"))}
     get("/api/operations"){call.json(obj("operations" to f.operations()))}
     get("/api/projects/{uuid}/module"){call.json(f.module(call.parameters["uuid"].orEmpty()))}
     post("/api/projects/{uuid}/module"){val uuid=call.parameters["uuid"].orEmpty();f.setModule(uuid,call.input().str("type"));f.db.audit(f.db.owner().orEmpty(),uuid,"admin-module","saved");call.json(obj("ok" to true))}

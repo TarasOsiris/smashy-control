@@ -77,7 +77,7 @@ class AdminTest {
         Store(file.toString()).use { db ->assertTrue(db.session(old));assertEquals("My project",db.meta("test").str("display_name"));assertTrue(db.changePassword(password,"another really long password"));assertFalse(db.session(old));assertTrue(db.passwordMatches("taras","another really long password"))}
     }
     @Test fun `setup expires and password guesses are bounded`() {
-        Store(":memory:").use { db ->db.prepareSetup("secret",now=1);assertFalse(db.setup("secret","taras",password,now=86400002));repeat(10){assertTrue(db.allowLogin(now=1000))};assertFalse(db.allowLogin(now=1000));assertTrue(db.allowLogin(now=901001))}
+        Store(":memory:").use { db ->db.prepareSetup("secret",now=1);assertFalse(db.setup("secret","taras",password,now=86400002));repeat(10){assertTrue(db.allowLogin(now=1000))};assertFalse(db.allowLogin(now=1000));assertEquals(900L,db.loginRetryAfter(now=1000));assertEquals(1L,db.loginRetryAfter(now=901000));assertEquals(0L,db.loginRetryAfter(now=901001));assertTrue(db.allowLogin(now=901001))}
     }
     @Test fun `unsafe outbound links are rejected`() {
         assertNull(safeLink("javascript:alert(1)"));assertNull(safeLink("https://user:secret@example.com"));assertEquals("https://example.com",safeLink("https://example.com"))
