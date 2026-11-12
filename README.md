@@ -5,12 +5,16 @@ A private owner dashboard for all resources in this Coolify team, with a dedicat
 ## Features
 
 - Automatic Coolify project discovery, resource status, search across names/domains/notes, clearable group/status filters, sorting, list/grid views and pinned projects. Filtered views can be bookmarked or shared within the owner workspace; `/` or Ctrl/Cmd+K focuses project search.
-- Start, stop, restart and application redeploy, with explicit confirmation and duplicate request protection.
+- Start, stop, restart, application redeploy and retained-image rollback, with explicit confirmation, duplicate request protection, persisted progress and history. Application deployments reconcile against Coolify job results; service restarts report observed health when Coolify provides no job result.
 - One-click container logs with text filtering, copying, Coolify redaction and an additional panel credential filter; metadata and logs are never returned directly from the raw Coolify API. Late log responses cannot overwrite a different project’s viewer.
 - Display names and private project notes persisted in SQLite, with save feedback and protection against closing unsaved drafts. Refreshing status keeps the project drawer and draft in place.
-- Bot statistics, seven-day usage, pending profile claims with approve/reject, feedback, popular players, readiness and downloadable SQLite backups.
+- Project-specific modules: website, generic service and Table Tennis Bot, selected in the project drawer. Modules expose runtime health, error observations and operation history; the bot module opens its dedicated business administration page. The registry supports adding further project adapters without mounting their data.
+- Bot statistics, seven-day usage, pending profile claims with approve/reject, feedback replies with review before sending, verified player links with unlink confirmation, popular players, readiness and downloadable bot SQLite backups.
+- Monitoring: minute-by-minute Coolify runtime health, seven days of host CPU/memory/disk history, deduplicated error-line observations, incidents and Telegram operator alerts.
+- Encrypted admin database snapshots, scheduled retention, isolated restore rehearsals, downloads and private GitHub off-server copies.
+- Automatic deployments of tested main-branch GitHub releases, source/checksum verification, local and HTTPS health checks, and automatic fallback to the previous image.
 - Responsive mobile project cards, larger touch controls, keyboard-accessible navigation and dialogs, visible connection errors, and retained last-known data when a service cannot refresh. Stale claims cannot be decided until the bot reconnects.
-- Single owner account, PBKDF2 password hashing, hashed session tokens, 12-hour sessions, global login throttling, strict origin checks, CSRF protection and an audit trail.
+- Single owner account, PBKDF2 password hashing, hashed session tokens, 12-hour sessions, global verification throttling, strict origin checks, CSRF protection and an audit trail. Optional TOTP two-factor sign-in with replay protection, one-use recovery codes and password recovery.
 
 Domains, environment variables, new resource configuration and management of the panel itself remain available through each resource's Coolify link. The panel's runtime token has `read`, `read:sensitive` and `deploy` permissions, without `write`, `delete` or `root`. No Docker socket or bot database is mounted.
 
@@ -19,12 +23,13 @@ Domains, environment variables, new resource configuration and management of the
 ```sh
 npm ci
 npm test
+python3 -m unittest discover -s tests -p 'test_*.py'
 ./gradlew test installDist
 ```
 
-The UI tests exercise URL filters and sorting, search and keyboard shortcuts, action confirmation and uncertain results, unsaved drafts and failed saves, slow log responses, stale connections, mobile navigation, session expiry, escaped feedback and setup links in a DOM harness. Ktor tests cover authentication, CSRF, session revocation, database persistence, throttling, deduplication, credential redaction and the Coolify adapter. The bot's own suite tests the protected integration using fake Telegram calls. `./gradlew liveIntegrationCheck` additionally tests the complete HTTP pipeline against live integrations using a temporary SQLite owner account, without creating an owner on the deployed panel or sending workload actions.
+The UI tests exercise MFA login, new feature pages, reviewed bot replies, URL filters and sorting, search and keyboard shortcuts, action confirmation and uncertain results, unsaved drafts and failed saves, slow log responses, stale connections, mobile navigation, session expiry, escaped feedback and setup links in a DOM harness. Ktor tests cover authentication, CSRF, session revocation, database persistence, throttling, deduplication, credential redaction, the Coolify adapter, RFC TOTP vectors, replay and recovery-code protection, encrypted chunk corruption/truncation/reordering, isolated restore, operation reconciliation, alert deduplication and all new route authorization boundaries. The bot's own suite tests the protected integration using fake Telegram calls. `./gradlew liveIntegrationCheck` additionally tests the complete HTTP pipeline against live integrations using a temporary SQLite owner account, without creating an owner on the deployed panel or sending workload actions.
 
-Run the server with `PUBLIC_URL=http://localhost:8080`, `COOLIFY_API_URL`, `COOLIFY_API_TOKEN`, `COOLIFY_DASHBOARD_URL`, `BOT_ADMIN_URL`, `BOT_ADMIN_TOKEN` and `SELF_RESOURCE_UUID` set privately in the environment. `DATABASE_PATH` defaults to `data/admin.db`. Use `./gradlew run` after setting these variables. For local development only, HTTP URLs produce non-Secure cookies; production requires HTTPS.
+Run the server with `PUBLIC_URL=http://localhost:8080`, `COOLIFY_API_URL`, `COOLIFY_API_TOKEN`, `COOLIFY_DASHBOARD_URL`, `BOT_ADMIN_URL`, `BOT_ADMIN_TOKEN`, `SELF_RESOURCE_UUID` and `BOT_RESOURCE_UUID` set privately in the environment. `DATABASE_PATH` defaults to `data/admin.db`. Use `./gradlew run` after setting these variables. For local development only, HTTP URLs produce non-Secure cookies; production requires HTTPS.
 
 ## Coolify on this host
 
@@ -35,7 +40,7 @@ python3 scripts/deploy.py --start
 
 The Docker build runs the UI and backend tests before producing the nonroot Java 21 image. `scripts/deploy.py` reads the operator's existing Coolify token from `~/.secrets/app-stores/coolify-api-token.txt` and the two dedicated runtime credentials from `~/.secrets/project-admin/`. It never prints them. The service UUID and domain are recorded in `deployment.json` immediately after registration; subsequent runs update that exact service. The local image uses `pull_policy: never`.
 
-The service joins the existing `coolify` and table tennis bot networks. Coolify manages HTTPS routing to port 8080. A named volume holds `/data/admin.db`, its WAL files and the owner setup link. Keep it across redeployments. SQLite uses WAL and a busy timeout. Take a consistent SQLite online backup of this volume when adding it to your infrastructure backup policy; do not copy just the `.db` file while the server is writing.
+The service joins the existing `coolify` and table tennis bot networks. Coolify manages HTTPS routing to port 8080. A named volume holds `/data/admin.db`, its WAL files, `/data/vault.key`, encrypted snapshots and the owner setup link. Keep it across redeployments. SQLite uses WAL and a busy timeout. The built-in backup manager takes a consistent `VACUUM INTO` snapshot; do not copy just the live `.db` file while the server is writing.
 
 ## First owner login
 
@@ -58,6 +63,62 @@ Then retrieve the file again. This command refuses to reopen setup after an owne
 
 ## Integration and limits
 
-The bot exposes its optional `/internal/admin` API only when its separate `ADMIN_API_TOKEN` is configured. The panel forwards that token server-side. Profile decisions use the bot's existing transaction and user notification, and resolved claims cannot be decided twice. Feedback is viewable here; replies use the bot's existing `/feedbacks` command.
+The bot exposes its optional `/internal/admin` API only when its separate `ADMIN_API_TOKEN` is configured. The panel forwards that token server-side. Profile decisions use the bot's existing transaction and user notification, and resolved claims cannot be decided twice. Feedback replies and verified-profile unlinks use the bot's protected API and existing notification logic. Replies require a preview confirmation. No real users are contacted by automated integration tests.
 
-The overview refreshes every 30 seconds while visible; project discovery is cached for up to ten seconds. Refresh forces discovery. An accepted project action means Coolify accepted the request; resource status confirms its eventual result. Requests with an uncertain outcome are recorded as such and should be checked before retrying. No project control operations are performed automatically.
+The overview refreshes every 30 seconds while visible; project discovery is cached for up to ten seconds. Refresh forces discovery. An accepted project action means Coolify accepted the request. Operations and the project History tab reconcile its eventual result. Application rollback selects a retained Coolify image; current runtime configuration still applies. Compose services have no application deployment/rollback history, so their lifecycle actions use observed runtime status. Requests with an uncertain outcome are recorded as such and should be checked before retrying. Only the panel's explicitly configured GitHub release deployment runs automatically; lifecycle actions on other projects require an owner request.
+
+
+## Automatic deployment and host maintenance
+
+`.github/workflows/deploy.yml` runs for pushes to `main` and manual dispatch. Its Docker build runs UI and Ktor tests, then packages a tagged image and SHA-256 checksum. It uploads both to a draft `build-<full commit SHA>` prerelease and publishes only when the assets are complete. CI uses the built-in `GITHUB_TOKEN` with repository contents permission; it contains no host or Coolify credentials.
+
+After bootstrapping the new panel image using the manual deployment above, install the operator timer:
+
+```sh
+scripts/install-maintenance.sh
+systemctl --user start smashy-control-maintenance.service
+systemctl --user status smashy-control-maintenance.timer
+journalctl --user -u smashy-control-maintenance.service -n 20
+```
+
+The installer copies the scripts and service metadata to `~/.local/lib/smashy-control`, independent of a checkout. Re-run it when host scripts change. The user timer runs every two minutes; user lingering must be enabled for operation after logout. It requires the existing authenticated `gh`, Docker access and the private operator Coolify token. None of these are exposed to the panel container.
+
+The host deployer checks trusted `main` for a matching published build, validates the image checksum, archive tag and source-revision label, retains `project-admin:previous`, restarts the existing Coolify service and verifies both container and public HTTPS health. Failed health checks restore the prior image; the failed revision is blocked from repeated deployment. Results, including the source revision, appear in Operations. To retry a blocked build after resolving its cause, remove only the matching `blocked` entry from `~/.local/state/smashy-control/maintenance.json` while the service is idle, or push a corrected commit. The deployer and restore command share an exclusive lock.
+
+The same timer records host `/proc` CPU and memory plus root-filesystem disk usage, uploads encrypted snapshots, and enforces off-server retention. `systemctl --user status` and the journal report timer or upload failures; the in-app upload timestamp confirms delivery. GitHub release assets keep ciphertext off this server but depend on continued access to the private repository.
+
+## Monitoring and alert limits
+
+The panel samples Coolify resource state every minute and retains seven days of samples. The displayed 24-hour runtime percentage is the fraction of observed samples that were running and not unhealthy. It is **not external website uptime**: requests, DNS and public routes can fail while a container is running, and no samples are collected while the panel or host is down. Use an independent external uptime service for that coverage.
+
+Three consecutive unhealthy/stopped samples open a resource incident. Three recent host samples at CPU >=95%, memory >=90% or disk >=90% open a capacity incident; recovery uses a five-percentage-point margin. The host collector normally runs every two minutes. Operator alerts go only to the table tennis bot's configured administrators, once per incident with a 30-minute per-resource cooldown; toggle them in Monitoring. No Telegram token enters the browser. Alerts depend on the panel, bot and Telegram being available.
+
+Every 15 minutes, the panel scans the latest 150 log lines from running resources for error/exception/fatal words. It stores only a resource-specific hash of each new line and counts observations; identical lines are deduplicated for seven days. These are indicators, not a complete exception tracker or request-error rate. Use project logs and an application error service for full diagnostics.
+
+## Encrypted admin backups and offline restore
+
+Backups default to one snapshot every 24 hours and retention of 30 copies, locally and in the private `encrypted-backups` GitHub release. Settings allow 1–168 hours and 3–90 copies. The panel encrypts each consistent SQLite snapshot and decrypts it into an isolated temporary database for `PRAGMA integrity_check` and schema validation before retaining it. Backups exposes creation, upload status, encrypted download and repeatable restore checks. Rehearsals never replace the live database.
+
+`SCF1` files contain a 20-byte header (format magic and random file identifier), followed by ordered frames of up to 1 MiB plaintext. Each frame records a big-endian ciphertext length, a 12-byte random nonce and AES-256-GCM ciphertext/tag. The header and frame index are authenticated. A mandatory authenticated empty end frame rejects truncation; reordering, altered data and trailing bytes are rejected. Small secrets such as TOTP enrollment use the separate `SCV1` AES-GCM envelope. Neither format includes the key.
+
+A random 32-byte `/data/vault.key` is created with mode `0600` and persists on the named volume. It encrypts backups **and** authenticator secrets. Download the backup recovery key from Settings (current password and, when enabled, a fresh second factor are required). The JSON export's `key` is base64 of those 32 bytes. Keep an independent private copy in a password manager or offline storage, separately from the encrypted backups. The operator's raw private copy is `~/.secrets/project-admin/vault.key`; a same-host copy alone does not protect against host loss. **Losing every copy of the key makes the encrypted backups and stored authenticator secrets unrecoverable.** Never upload the key with backup assets or commit it.
+
+For an existing host, use the installed operator command with a filename from Backups or the release assets:
+
+```sh
+python3 ~/.local/lib/smashy-control/scripts/restore.py --name admin-TIMESTAMP-UUID.sqlite.aes
+```
+
+It downloads the encrypted asset, verifies decryption/integrity before stopping, stops the Coolify panel service, verifies no container still mounts the database volume, restores using the running image in an isolated container, preserves `admin-before-restore-TIMESTAMP.db`, starts the service, and checks local/public health. A remaining WAL causes restore to refuse the write. It revokes old sessions and pending enrollments. Rotate account recovery codes after sign-in: the restored database contains the codes and settings from its snapshot. Restoring production is intentionally an operator action, not a web button.
+
+For host-loss recovery, provision Java/image, a new volume and service configuration, restore the original raw 32-byte key as `/data/vault.key` (UID/GID 10002, mode `0600`), stage the ciphertext, then run the image offline with `--restore /data/restore-input.aes` and `DATABASE_PATH=/data/admin.db` **before** starting the service. Decode the Settings JSON's base64 `key` if that is your recovery copy. Recreate integration credentials privately. Do not generate a replacement key for an old encrypted snapshot.
+
+Operator CLI commands inside the container are `--backup`, `--backup-list`, `--backup-uploaded NAME`, `--verify-file PATH`, `--restore PATH`, `--metric` (JSON stdin) and `--release-result` (JSON stdin). `--restore` is offline only. The timer handles the latter bookkeeping commands.
+
+## Two-factor sign-in and owner recovery
+
+In Settings, enter your current password and choose **Set up authenticator**. Add the displayed key as TOTP (Smashy Control, six digits, 30 seconds), then enter a code and choose **Confirm enrollment** within ten minutes. **Two-factor sign-in activates only after this confirmation.** Confirmation revokes other sessions, issues a renewed current session and displays ten one-use recovery codes. Save them immediately; only hashes are retained. Enrollment secrets are encrypted, old TOTP steps cannot be replayed, and security verification shares the global login throttle.
+
+Sign-in asks for the second factor after a correct password. Password changes, disabling two-factor, replacing recovery codes and exporting the backup key require the current password and a fresh authenticator or unused recovery code when enabled. Existing owners can generate recovery codes in Settings even before enabling two-factor. First-time owner setup also issues codes.
+
+**Forgot your password?** on the sign-in page accepts the username, one unused recovery code and a new password. Recovery revokes all sessions, disables TOTP and invalidates the entire remaining recovery-code set. Sign in, generate a new set and re-enroll your authenticator as needed. Account recovery codes reset the account; the backup recovery key decrypts database files. Keep both safely and separately. No owner or authenticator is created automatically during deployment.

@@ -26,7 +26,8 @@ fun main() = runBlocking {
     val setup=randomToken();val password=randomToken();db.prepareSetup(setup);check(db.setup(setup,"integration-owner",password))
     val projects=Coolify(Remote(http,"http://localhost:8000/api/v1",coolifyToken,"Coolify"),db,"https://coolify.tleskiv.xyz",self)
     val bot=TennisBot(Remote(http,System.getenv("BOT_ADMIN_URL") ?: "https://tt.smashyapps.com",botToken,"Bot"))
-    val server=embeddedServer(Netty,host="127.0.0.1",port=0) {adminModule(db,projects,bot,"https://integration.invalid",secureCookies=false,secrets=listOf(coolifyToken,botToken))}
+    val vault=Vault.load(dir.resolve("vault.key"));val features=Features(db,projects,bot,Backups(db,vault,dir.resolve("backups")));val security=AccountSecurity(db,vault)
+    val server=embeddedServer(Netty,host="127.0.0.1",port=0) {adminModule(db,projects,bot,"https://integration.invalid",secureCookies=false,secrets=listOf(coolifyToken,botToken),features=features,account=security,vault=vault)}
     server.start(wait=false)
     val base="http://127.0.0.1:${server.engine.resolvedConnectors().single().port}"
     try {
@@ -48,6 +49,16 @@ fun main() = runBlocking {
         check(tennis.str("url") == "https://tt.smashyapps.com")
         check(items.first { it.jsonObject.str("uuid") == self }.jsonObject["canControl"] == JsonPrimitive(false))
         val overview=get("/api/bot");check(overview.long("players") > 0);check(overview["dailyUsage"]!!.jsonArray.size == 7)
+        check(overview["profiles"] is JsonArray)
+        check(get("/api/security")["twoFactor"] == JsonPrimitive(false))
+        check(get("/api/operations")["operations"] is JsonArray)
+        check(get("/api/backups")["backups"] is JsonArray)
+        check(get("/api/monitoring")["metrics"] is JsonArray)
+        check(get("/api/projects/${tennis.str("uuid")}/module")["module"]!!.jsonObject.str("id")=="table-tennis")
+        for(item in items.filter{it.jsonObject.str("type")=="application"}.take(1)) {
+            val history=get("/api/projects/${item.jsonObject.str("uuid")}/deployments")
+            check(history["history"] is JsonArray && history["rollbacks"] is JsonArray)
+        }
         val logs=get("/api/projects/${tennis.str("uuid")}/logs");check(logs.str("logs").isNotBlank())
         val selfStop=http.post("$base/api/projects/$self/actions/stop") {header(HttpHeaders.Cookie,cookie);header("Origin","https://integration.invalid");header("X-Admin-Request","1");header("X-CSRF-Token",digest("csrf:$raw"));header("X-Request-ID",UUID.randomUUID().toString())}
         check(selfStop.status == HttpStatusCode.BadRequest)

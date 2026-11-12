@@ -56,10 +56,10 @@ class Store(path: String) : AutoCloseable {
         s.execute("CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL, target TEXT NOT NULL, action TEXT NOT NULL, outcome TEXT NOT NULL, request_id TEXT UNIQUE)")
         s.execute("CREATE TABLE IF NOT EXISTS login_attempts (at INTEGER NOT NULL)")
     } }
-    private fun execute(sql: String, vararg args: Any?): Int = db.prepareStatement(sql).use { q ->
+    @Synchronized internal fun execute(sql: String, vararg args: Any?): Int = db.prepareStatement(sql).use { q ->
         args.forEachIndexed { i,v -> q.setObject(i+1,v) }; q.executeUpdate()
     }
-    private fun rows(sql: String, vararg args: Any?): List<JsonObject> = db.prepareStatement(sql).use { q ->
+    @Synchronized internal fun rows(sql: String, vararg args: Any?): List<JsonObject> = db.prepareStatement(sql).use { q ->
         args.forEachIndexed { i,v -> q.setObject(i+1,v) }
         q.executeQuery().use { r -> buildList { while (r.next()) add(buildJsonObject {
             (1..r.metaData.columnCount).forEach { put(r.metaData.getColumnLabel(it),element(r.getObject(it))) }
@@ -121,5 +121,12 @@ class Store(path: String) : AutoCloseable {
     }
     @Synchronized fun finishAction(requestId: String, outcome: String) { execute("UPDATE audit SET outcome=? WHERE request_id=?",outcome,requestId) }
     @Synchronized fun audits(): List<JsonObject> = rows("SELECT id,at,actor,target,action,outcome FROM audit ORDER BY id DESC LIMIT 100")
+    @Synchronized fun <T> atomic(block: () -> T): T {
+        db.autoCommit=false
+        try { val result=block();db.commit();return result } catch(e:Throwable){db.rollback();throw e} finally {db.autoCommit=true}
+    }
+    @Synchronized fun snapshot(target: Path) {
+        require(!Files.exists(target));db.prepareStatement("VACUUM INTO ?").use {it.setString(1,target.toString());it.execute()}
+    }
     @Synchronized override fun close() { db.close() }
 }

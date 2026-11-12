@@ -31,9 +31,12 @@ interface ProjectControl {
     suspend fun projects(force: Boolean = false): JsonObject
     suspend fun action(uuid: String, action: String)
     suspend fun logs(uuid: String, container: String): String
+    suspend fun submit(uuid:String,action:String,commit:String=""):JsonObject {action(uuid,action);return obj()}
+    suspend fun history(uuid:String):JsonObject=obj("history" to emptyList<String>(),"rollbacks" to emptyList<String>())
+    suspend fun deployment(uuid:String):JsonObject=obj("status" to "unknown")
 }
 
-class Coolify(private val remote: Remote, private val store: Store, private val dashboard: String, private val selfUuid: String) : ProjectControl {
+class Coolify(private val remote: Remote, private val store: Store, private val dashboard: String, private val selfUuid: String,private val botUuid:String="jhm1k4lidqg7uwd1jue1twzb") : ProjectControl {
     private val mutex = Mutex()
     private var cached: JsonObject? = null
     private var cachedAt = 0L
@@ -60,7 +63,7 @@ class Coolify(private val remote: Remote, private val store: Store, private val 
                 obj("uuid" to uuid,"name" to r.str("name"),"type" to type,"status" to r.str("status","unknown"),
                     "url" to domain,"description" to r.str("description"),"project" to env.str("project","Ungrouped"),
                     "environment" to env.str("environment","unknown"),"dashboard" to dashboard.trimEnd('/')+dashboardPath,
-                    "canControl" to (uuid != selfUuid),"bot" to (uuid == "jhm1k4lidqg7uwd1jue1twzb"),
+                    "canControl" to (uuid != selfUuid),"bot" to (uuid == botUuid),
                     "containers" to containers.map { val c=it.jsonObject; obj("uuid" to c.str("uuid"),"name" to c.str("name"),"status" to c.str("status")) })
             }.sortedWith(compareByDescending<JsonObject> { it["bot"] == JsonPrimitive(true) }.thenBy { it.str("name").lowercase() })
             obj("resources" to items,"groups" to groups.map { obj("uuid" to it.str("uuid"),"name" to it.str("name")) },"updatedAt" to System.currentTimeMillis())
@@ -74,11 +77,16 @@ class Coolify(private val remote: Remote, private val store: Store, private val 
         require(uuid.matches(Regex("[a-zA-Z0-9]{1,64}"))) { "Invalid project identifier." }
         return projects().getValue("resources").jsonArray.firstOrNull { it.jsonObject.str("uuid") == uuid }?.jsonObject ?: throw NoSuchElementException("Project not found.")
     }
-    override suspend fun action(uuid: String, action: String) {
-        require(action in setOf("start","stop","restart","deploy")) { "Unknown action." }
+    override suspend fun action(uuid: String, action: String) { submit(uuid,action) }
+    override suspend fun submit(uuid:String,action:String,commit:String):JsonObject {
+        require(action in setOf("start","stop","restart","deploy","rollback")) { "Unknown action." }
         val r=find(uuid)
         require(r["canControl"] == JsonPrimitive(true)) { "Manage the admin panel itself directly in Coolify." }
-        if (action == "deploy") {
+        val result=if(action=="rollback") {
+            require(r.str("type")=="application" && commit.matches(Regex("[A-Za-z0-9._/-]{1,128}"))) {"Invalid rollback target"}
+            require(history(uuid)["rollbacks"]!!.jsonArray.any{it.jsonObject.str("commit")==commit}) {"Select an available retained rollback image"}
+            remote.json("/applications/$uuid/rollback",HttpMethod.Post,obj("commit" to commit))
+        } else if (action == "deploy") {
             require(r.str("type") == "application") { "Redeploy is available for applications." }
             remote.json("/deploy?uuid=$uuid",HttpMethod.Post)
         } else {
@@ -86,6 +94,24 @@ class Coolify(private val remote: Remote, private val store: Store, private val 
             remote.json("/$type/$uuid/$action",HttpMethod.Post)
         }
         cachedAt = 0
+        return result as? JsonObject ?: obj()
+    }
+    override suspend fun history(uuid:String):JsonObject {
+        val resource=find(uuid)
+        if(resource.str("type")!="application")return obj("history" to emptyList<String>(),"rollbacks" to emptyList<String>())
+        val raw=remote.json("/deployments/applications/$uuid")
+        val records=if(raw is JsonArray)raw else (raw as? JsonObject)?.get("deployments") as? JsonArray ?: JsonArray(emptyList())
+        val history=records.map{it.jsonObject}.take(30).map { r ->obj("uuid" to r.str("deployment_uuid"),"status" to r.str("status"),"commit" to r.str("commit"),"created" to r.str("created_at")) }
+        val rollback=remote.json("/applications/$uuid/rollback-images")
+        val images=if(rollback is JsonArray)rollback else (rollback as? JsonObject)?.get("images") as? JsonArray ?: JsonArray(emptyList())
+        return obj("history" to history,"rollbacks" to images.mapNotNull { e ->
+            if(e is JsonPrimitive)e.contentOrNull?.let{obj("commit" to it)} else {val r=e.jsonObject;val commit=r.str("commit").ifBlank{r.str("tag")};commit.takeIf{it.isNotBlank()&&r["is_current"]!=JsonPrimitive(true)}?.let{obj("commit" to it)}}
+        })
+    }
+    override suspend fun deployment(uuid:String):JsonObject {
+        require(uuid.matches(Regex("[A-Za-z0-9-]{1,64}")))
+        val d=remote.json("/deployments/$uuid").jsonObject
+        return obj("uuid" to d.str("deployment_uuid"),"status" to d.str("status"),"commit" to d.str("commit"))
     }
     override suspend fun logs(uuid: String, container: String): String {
         val r=find(uuid)
@@ -112,6 +138,9 @@ interface BotControl {
     suspend fun overview(): JsonElement
     suspend fun decide(id: Long, decision: String): JsonElement
     suspend fun backup(): ByteArray
+    suspend fun reply(id:Long,text:String) {throw IllegalArgumentException("Feedback replies are not connected")}
+    suspend fun unlink(chatId:Long) {throw IllegalArgumentException("Profile management is not connected")}
+    suspend fun operatorAlert(text:String) {throw IllegalArgumentException("Operator alerts are not connected")}
 }
 class TennisBot(private val remote: Remote) : BotControl {
     override suspend fun overview() = remote.json("/internal/admin/overview")
@@ -119,5 +148,8 @@ class TennisBot(private val remote: Remote) : BotControl {
         require(id > 0 && decision in setOf("approve","reject")) { "Invalid claim decision." }
         return remote.json("/internal/admin/claims/$id/$decision",HttpMethod.Post)
     }
+    override suspend fun reply(id:Long,text:String) {require(id>0 && text.isNotBlank() && text.length<=3500);remote.json("/internal/admin/feedback/$id/reply",HttpMethod.Post,obj("text" to text))}
+    override suspend fun unlink(chatId:Long) {require(chatId>0);remote.json("/internal/admin/profiles/$chatId/unlink",HttpMethod.Post)}
+    override suspend fun operatorAlert(text:String) {remote.json("/internal/admin/operator-alert",HttpMethod.Post,obj("text" to text))}
     override suspend fun backup(): ByteArray = remote.response("/internal/admin/backup",HttpMethod.Post).readRawBytes()
 }

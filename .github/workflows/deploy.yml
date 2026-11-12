@@ -1,0 +1,37 @@
+name: Test, package and release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: production-release
+  cancel-in-progress: true
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test host deployment and rollback decisions
+        run: python3 -m unittest discover -s tests -p 'test_*.py'
+      - name: Build image (runs UI and Ktor tests)
+        run: docker build --build-arg GIT_COMMIT="$GITHUB_SHA" -t "project-admin:ci-$GITHUB_SHA" .
+      - name: Package image and checksum
+        run: |
+          docker save "project-admin:ci-$GITHUB_SHA" | gzip > image.tar.gz
+          sha256sum image.tar.gz > image.sha256
+      - name: Publish complete build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="build-$GITHUB_SHA"
+          if gh release view "$tag" --json isDraft --jq '.isDraft' | grep -qx false; then exit 0; fi
+          # A rerun must repair an interrupted draft instead of leaving it unpublished.
+          gh release delete "$tag" --yes 2>/dev/null || true
+          gh release create "$tag" --target "$GITHUB_SHA" --draft --prerelease --title "Build ${GITHUB_SHA:0:12}" --notes "Tested container image. The server deployer verifies its checksum and source revision, checks health, and rolls back on failure."
+          gh release upload "$tag" image.tar.gz image.sha256
+          gh release edit "$tag" --draft=false

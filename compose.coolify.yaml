@@ -13,6 +13,7 @@ services:
       COOLIFY_DASHBOARD_URL: https://coolify.tleskiv.xyz
       COOLIFY_API_TOKEN: ${COOLIFY_API_TOKEN}
       SELF_RESOURCE_UUID: ${SELF_RESOURCE_UUID}
+      BOT_RESOURCE_UUID: ${BOT_RESOURCE_UUID:-jhm1k4lidqg7uwd1jue1twzb}
       BOT_ADMIN_URL: http://ranking-bot-jhm1k4lidqg7uwd1jue1twzb:8080
       BOT_ADMIN_TOKEN: ${BOT_ADMIN_TOKEN}
       JAVA_OPTS: "-Xms32m -Xmx256m"

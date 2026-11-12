@@ -14,7 +14,7 @@ import io.ktor.server.routing.*
 import io.ktor.util.AttributeKey
 import io.ktor.utils.io.readRemaining
 import kotlinx.io.readByteArray
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import java.nio.file.Files
 import java.nio.file.Path
@@ -30,7 +30,7 @@ suspend fun ApplicationCall.input(): JsonObject {
     return try { Json.parseToJsonElement(bytes.decodeToString()).jsonObject } catch (_: Exception) { throw IllegalArgumentException("Expected a JSON object.") }
 }
 
-fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotControl, origin: String, secureCookies: Boolean = true, secrets: List<String> = emptyList()) {
+fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotControl, origin: String, secureCookies: Boolean = true, secrets: List<String> = emptyList(),features:Features?=null,account:AccountSecurity=AccountSecurity(store,Vault(ByteArray(32).also{java.security.SecureRandom().nextBytes(it)})),vault:Vault?=null) {
     install(Compression) { gzip { minimumSize(1000) } }
     intercept(ApplicationCallPipeline.Plugins) {
         call.response.header("X-Content-Type-Options","nosniff")
@@ -46,7 +46,7 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
                 if (call.request.headers["Origin"] != origin || call.request.headers["X-Admin-Request"] != "1")
                     throw ApiError(HttpStatusCode.Forbidden,"Request origin is not allowed.")
             }
-            if (path.startsWith("/api/") && path !in setOf("/api/session","/api/login","/api/setup")) {
+            if (path.startsWith("/api/") && path !in setOf("/api/session","/api/login","/api/setup","/api/recover")) {
                 val token = call.request.cookies["admin_session"].orEmpty()
                 if (!store.session(token)) throw ApiError(HttpStatusCode.Unauthorized,"Please sign in.")
                 call.attributes.put(sessionKey,token)
@@ -75,6 +75,13 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
         catch(e: Exception) { store.finishAction(requestId,"failed-or-uncertain"); throw e }
     }
     routing {
+        if(features!=null && vault!=null)featureRoutes(features,account,vault,secureCookies)
+        post("/api/recover") {
+            if(!store.allowLogin())throw ApiError(HttpStatusCode.TooManyRequests,"Too many attempts. Try again in 15 minutes.")
+            val b=call.input()
+            if(!account.recover(b.str("username"),b.str("code"),b.str("password")))throw ApiError(HttpStatusCode.Forbidden,"Invalid account recovery details.")
+            call.setSession(store.newSession());call.json(obj("ok" to true))
+        }
         get("/healthz") { call.respondText("ok") }
         get("/api/session") {
             val token=call.request.cookies["admin_session"].orEmpty()
@@ -85,7 +92,7 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
             if (!store.allowLogin()) throw ApiError(HttpStatusCode.TooManyRequests,"Too many attempts. Try again in 15 minutes.")
             val body=call.input()
             if (!store.setup(body.str("token"),body.str("username"),body.str("password"))) throw ApiError(HttpStatusCode.Forbidden,"This setup link is invalid, expired, or already used.")
-            val token=store.newSession(); call.setSession(token); call.json(obj("ok" to true))
+            val token=store.newSession(); call.setSession(token); call.json(obj("ok" to true,"codes" to account.rotateCodes()))
         }
         post("/api/login") {
             if (!store.allowLogin()) throw ApiError(HttpStatusCode.TooManyRequests,"Too many attempts. Try again in 15 minutes.")
@@ -95,6 +102,9 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
                 store.audit("anonymous","account","login","denied")
                 throw ApiError(HttpStatusCode.Unauthorized,"Incorrect username or password.")
             }
+            if(account.enabled() && !account.verify(body.str("code"))){
+                call.json(obj("error" to "Enter a fresh authenticator code or unused recovery code.","twoFactorRequired" to true),HttpStatusCode.Unauthorized);return@post
+            }
             val token=store.newSession(); call.setSession(token); store.audit(store.owner().orEmpty(),"account","login","completed"); call.json(obj("ok" to true))
         }
         post("/api/logout") {
@@ -103,6 +113,8 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
         }
         post("/api/password") {
             val body=call.input()
+            require(store.allowLogin()){ "Too many verification attempts. Try again in 15 minutes." }
+            if(account.enabled()) {account.requirePassword(body.str("current"));require(account.verify(body.str("code"))){"Enter a fresh authenticator or recovery code."}}
             if (!store.changePassword(body.str("current"),body.str("password"))) throw ApiError(HttpStatusCode.Forbidden,"Current password is incorrect.")
             call.setSession(store.newSession()); call.json(obj("ok" to true))
         }
@@ -114,7 +126,7 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
         }
         post("/api/projects/{uuid}/actions/{action}") {
             val uuid=call.parameters["uuid"].orEmpty(); val action=call.parameters["action"].orEmpty()
-            call.operation(uuid,action) { projects.action(uuid,action) }; call.json(obj("message" to "Action accepted by Coolify. Status may take a moment to update."),HttpStatusCode.Accepted)
+            call.operation(uuid,action) { if(features==null)projects.action(uuid,action) else features.submit(call.request.headers["X-Request-ID"].orEmpty(),uuid,action) }; call.json(obj("message" to "Action accepted by Coolify. Status may take a moment to update."),HttpStatusCode.Accepted)
         }
         get("/api/projects/{uuid}/logs") {
             var logs=projects.logs(call.parameters["uuid"].orEmpty(),call.request.queryParameters["container"].orEmpty())
@@ -153,7 +165,29 @@ fun main(args: Array<String>) {
     val origin=env["PUBLIC_URL"]?.trimEnd('/') ?: "http://localhost:8080"
     require(java.net.URI(origin).rawPath.orEmpty().isEmpty()) { "PUBLIC_URL must be an origin without a path." }
     val path=env["DATABASE_PATH"] ?: "data/admin.db"
+    val vault=Vault.load(Path.of(path).toAbsolutePath().parent.resolve("vault.key"))
+    if(args.firstOrNull()=="--restore") {require(args.size==2);Backups.restore(Path.of(args[1]),Path.of(path).toAbsolutePath(),vault);Store(path).use{it.execute("DELETE FROM sessions");it.execute("DELETE FROM settings WHERE key LIKE 'totp_pending%'")};return}
     val store=Store(path)
+    val backups=Backups(store,vault,Path.of(path).toAbsolutePath().parent.resolve("backups"))
+    if(args.firstOrNull()=="--verify-file") {
+        val temp=java.nio.file.Files.createTempDirectory("restore-check-")
+        try{val target=temp.resolve("check.db");vault.decryptFile(Path.of(args[1]),target);Backups.validate(target)}finally{temp.toFile().deleteRecursively()}
+        store.close();return
+    }
+    if(args.firstOrNull()=="--backup-list"){println(obj("backups" to backups.list(),"keep" to (store.setting("backup_keep")?:"30")));store.close();return}
+    if(args.firstOrNull()=="--release-result"){
+        val b=Json.parseToJsonElement(readln()).jsonObject
+        require(b.str("status") in setOf("succeeded","failed"));require(b.str("commit").matches(Regex("[a-f0-9]{40}")))
+        store.execute("INSERT INTO operations(id,uuid,action,at,updated,status,detail) VALUES(?,?,?,?,?,?,?)",java.util.UUID.randomUUID().toString(),env["SELF_RESOURCE_UUID"].orEmpty(),"auto-deploy",System.currentTimeMillis(),System.currentTimeMillis(),b.str("status"),"${b.str("commit").take(12)}: ${b.str("detail").take(400)}");store.close();return
+    }
+    if(args.firstOrNull()=="--backup") {println(backups.create());store.close();return}
+    if(args.firstOrNull()=="--backup-uploaded") {backups.uploaded(args.getOrNull(1)?:error("Backup name required"));store.close();return}
+    if(args.firstOrNull()=="--metric") {
+        val b=Json.parseToJsonElement(readln()).jsonObject
+        store.execute("CREATE TABLE IF NOT EXISTS host_metrics(at INTEGER PRIMARY KEY,cpu REAL NOT NULL,memory REAL NOT NULL,disk REAL NOT NULL)")
+        val n=listOf("cpu","memory","disk").map{b[it]!!.jsonPrimitive.double};require(n.all{it.isFinite()&&it in 0.0..100.0})
+        store.execute("INSERT OR REPLACE INTO host_metrics VALUES(?,?,?,?)",System.currentTimeMillis(),n[0],n[1],n[2]);store.close();return
+    }
     val renew = args.contentEquals(arrayOf("--renew-setup"))
     require(args.isEmpty() || renew) { "Unknown command" }
     if (renew) require(store.owner() == null) { "An owner already exists. Setup cannot be reopened." }
@@ -172,11 +206,17 @@ fun main(args: Array<String>) {
     }
     val coolifyToken=requireNotNull(env["COOLIFY_API_TOKEN"]) { "COOLIFY_API_TOKEN is required" }
     val botToken=requireNotNull(env["BOT_ADMIN_TOKEN"]) { "BOT_ADMIN_TOKEN is required" }
-    val coolify=Coolify(Remote(http,env["COOLIFY_API_URL"] ?: "http://coolify:8080/api/v1",coolifyToken,"Coolify"),store,env["COOLIFY_DASHBOARD_URL"] ?: "https://coolify.tleskiv.xyz",env["SELF_RESOURCE_UUID"].orEmpty())
+    val coolify=Coolify(Remote(http,env["COOLIFY_API_URL"] ?: "http://coolify:8080/api/v1",coolifyToken,"Coolify"),store,env["COOLIFY_DASHBOARD_URL"] ?: "https://coolify.tleskiv.xyz",env["SELF_RESOURCE_UUID"].orEmpty(),env["BOT_RESOURCE_UUID"]?:"jhm1k4lidqg7uwd1jue1twzb")
     val bot=TennisBot(Remote(http,env["BOT_ADMIN_URL"] ?: "http://ranking-bot-jhm1k4lidqg7uwd1jue1twzb:8080",botToken,"Table tennis bot"))
+    val features=Features(store,coolify,bot,backups)
+    val account=AccountSecurity(store,vault)
+    val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
+    scope.launch {while(isActive){try{features.reconcile()}catch(_:Exception){};delay(10000)}}
+    scope.launch {while(isActive){try{features.sample()}catch(e:Exception){org.slf4j.LoggerFactory.getLogger("Maintenance").warn("Background maintenance failed ({})",e.javaClass.simpleName)};delay(60000)}}
+    scope.launch {while(isActive){try{if(backups.due())backups.create()}catch(e:Exception){org.slf4j.LoggerFactory.getLogger("Backups").warn("Scheduled backup failed ({})",e.javaClass.simpleName)};delay(60000)}}
     val server=embeddedServer(Netty,host="0.0.0.0",port=env["PORT"]?.toInt() ?: 8080) {
-        adminModule(store,coolify,bot,origin,origin.startsWith("https://"),listOf(coolifyToken,botToken))
+        adminModule(store,coolify,bot,origin,origin.startsWith("https://"),listOf(coolifyToken,botToken),features,account,vault)
     }
-    Runtime.getRuntime().addShutdownHook(Thread { server.stop(1000,5000); http.close(); store.close() })
+    Runtime.getRuntime().addShutdownHook(Thread { scope.cancel();server.stop(1000,5000); http.close(); store.close() })
     server.start(wait=true)
 }

@@ -11,17 +11,17 @@ const bot={stats:{chats:7,active7d:3,privateChats:7,groupChats:0,active1d:1,subs
 async function ready(w,selector){for(let i=0;i<100;i++){if(w.document.querySelector(selector))return;await new Promise(r=>setTimeout(r,10));}throw new Error(`Missing ${selector}`);}
 function setup(hash='',signedIn=true,options={}){
  const virtualConsole=new VirtualConsole();virtualConsole.on('jsdomError',error=>{throw error;});
- const dom=new JSDOM(html,{virtualConsole,url:'https://admin.example.test/'+hash,runScripts:'outside-only'}),w=dom.window,calls=[];
- const control={handler:null};w.matchMedia=()=>({matches:!!options.mobile,addEventListener(){}});
+ const dom=new JSDOM(html,{virtualConsole,url:'https://admin.example.test/'+hash,runScripts:'outside-only'}),w=dom.window,calls=[],intervals=[];
+ const existingOwner=!!options.existingOwner;const control={handler:null};w.matchMedia=()=>({matches:!!options.mobile,addEventListener(){}});
  if(options.storage)for(const [k,v] of Object.entries(options.storage))w.sessionStorage.setItem(k,v);
- w.setInterval=()=>0;w.AbortSignal=AbortSignal;Object.defineProperty(w.crypto,'randomUUID',{value:randomUUID});
+ w.setInterval=fn=>intervals.push(fn);w.AbortSignal=AbortSignal;Object.defineProperty(w.crypto,'randomUUID',{value:randomUUID});
  w.HTMLDialogElement.prototype.showModal=function(){this.open=true;};w.HTMLDialogElement.prototype.close=function(){this.open=false;this.dispatchEvent(new w.Event('close'));};
  w.fetch=async(path,options={})=>{calls.push({path,options});
   if(control.handler){const response=await control.handler(path,options);if(response!==undefined)return response;}
-  let value=path==='/api/session'?{authenticated:signedIn,setupRequired:!signedIn,owner:'taras',csrf:'csrf'}:path.startsWith('/api/projects?')||path==='/api/projects'?structuredClone(projects):path==='/api/bot'?bot:path==='/api/audit'?{events:[]}:path.includes('/logs')?{logs:'<script>not executable</script>'}:{message:'Action accepted'};
+  let value=path==='/api/session'?{authenticated:signedIn,setupRequired:!signedIn&&!existingOwner,owner:'taras',csrf:'csrf'}:path.startsWith('/api/projects?')||path==='/api/projects'?structuredClone(projects):path==='/api/bot'?bot:path==='/api/audit'?{events:[]}:path.includes('/logs')?{logs:'<script>not executable</script>'}:{message:'Action accepted'};
   return new Response(JSON.stringify(value),{status:200,headers:{'Content-Type':'application/json'}});
  };
- w.eval(script);return {w,dom,calls,control};
+ w.eval(script);return {w,dom,calls,control,intervals};
 }
 test('overview renders real resource state, and filtering finds stopped projects',async()=>{
  const {w,dom}=setup();try{
@@ -151,5 +151,50 @@ test('failed note saves keep the draft and a usable retry action',async()=>{
   w.document.querySelector('#meta-form').dispatchEvent(new w.Event('submit',{cancelable:true,bubbles:true}));await until(()=>!w.document.querySelector('#meta-error').hidden);
   assert.equal(w.document.querySelector('#meta-form textarea').value,'Keep this draft');assert.equal(w.document.querySelector('#meta-form textarea').readOnly,false);assert.equal(w.document.querySelector('#meta-form [type="submit"]').disabled,false);
   click(w,'[data-close="project-dialog"]');assert.match(w.document.querySelector('#confirm-title').textContent,/Discard unsaved/);
+ }finally{dom.window.close();}
+});
+
+test('new operations, monitoring and backup pages load their real API contracts',async()=>{
+ const {w,dom,control}=setup('#operations');try{
+  await ready(w,'#feature-pane');control.handler=path=>path==='/api/operations'?response({operations:[{uuid:'bot',action:'restart',status:'healthy',detail:'Running after request',at:Date.now()}]}):path==='/api/monitoring'?response({metrics:[{at:Date.now(),cpu:12,memory:40,disk:38}],incidents:[],health:[],errors:[],alerts:true}):path==='/api/backups'?response({backups:[],hours:24,keep:30}):undefined;
+  click(w,'[data-refresh]');await until(()=>w.document.querySelector('#feature-pane').textContent.includes('Running after request'));
+  w.location.hash='monitoring';await ready(w,'.metric-chart');assert.equal(w.document.querySelectorAll('.metric-chart').length,3);
+  w.location.hash='backups';await ready(w,'#backup-settings');assert.equal(w.document.querySelector('[name="keep"]').value,'30');assert.match(w.document.querySelector('#feature-pane').textContent,/AES-256-GCM/);
+ }finally{dom.window.close();}
+});
+test('second factor is requested after the password and the login values remain available',async()=>{
+ const {w,dom,control}=setup('',false,{existingOwner:true});try{
+  await ready(w,'#auth-form');control.handler=path=>path==='/api/login'?response({error:'Enter your authenticator code',twoFactorRequired:true},401):undefined;
+  input(w,'input[name="username"]','owner');input(w,'input[name="password"]','valid long password');w.document.querySelector('#auth-form').dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
+  await until(()=>!w.document.querySelector('#login-code-wrapper').hidden);assert.equal(w.document.activeElement.id,'login-code');assert.equal(w.document.querySelector('input[name="password"]').value,'valid long password');
+ }finally{dom.window.close();}
+});
+test('feedback replies require a review step before any message is sent',async()=>{
+ const {w,dom,calls}=setup('#tennis?tab=feedback');try{
+  await ready(w,'[data-feedback-reply]');click(w,'[data-feedback-reply]');input(w,'#feedback-reply-text','Thank you for the feedback');click(w,'[data-send-reply]');
+  assert.equal(calls.filter(c=>c.path.includes('/reply')).length,0);assert.match(w.document.querySelector('#confirm-text').textContent,/Thank you/);click(w,'#confirm-yes');await until(()=>!w.document.querySelector('#confirm-dialog').open);
+  assert.equal(calls.filter(c=>c.path==='/api/bot/feedback/1/reply').length,1);
+ }finally{dom.window.close();}
+});
+
+test('late enrollment responses cannot restore secrets after logout',async()=>{
+ const {w,dom,control}=setup('#settings');let finish;try{
+  await ready(w,'#security-proof');control.handler=path=>path==='/api/security/enroll'?new Promise(resolve=>finish=resolve):undefined;
+  input(w,'#security-proof input[name="password"]','valid long password');click(w,'[data-security-action="enroll"]');await until(()=>!!finish);
+  click(w,'#logout');await until(()=>!w.document.querySelector('#auth').hidden);
+  finish(response({secret:'DO-NOT-RETAIN-THIS-SECRET'}));await new Promise(resolve=>setTimeout(resolve,20));
+  assert.doesNotMatch(w.document.body.textContent,/DO-NOT-RETAIN-THIS-SECRET/);
+  input(w,'#auth-form input[name="username"]','owner');input(w,'#auth-form input[name="password"]','valid long password');w.document.querySelector('#auth-form').dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
+  await ready(w,'#security-proof');assert.doesNotMatch(w.document.body.textContent,/DO-NOT-RETAIN-THIS-SECRET/);
+ }finally{dom.window.close();}
+});
+test('history participates in project keyboard navigation and module drafts survive polling',async()=>{
+ const {w,dom,control,calls,intervals}=setup('#projects');try{
+  await ready(w,'.resource-row');control.handler=path=>path.endsWith('/module')?response({module:{id:'website'},modules:[{id:'website',title:'Website'},{id:'service',title:'Service'}],operations:[]}):undefined;
+  click(w,'[data-project="bot"]');await ready(w,'#module-type');assert.equal(w.document.querySelectorAll('[data-detail-tab="history"]').length,1);
+  const select=w.document.querySelector('#module-type');select.value='service';select.dispatchEvent(new w.Event('change',{bubbles:true}));
+  const before=calls.filter(c=>c.path.endsWith('/module')).length;Object.defineProperty(w.document,'hidden',{value:false});intervals.at(-1)();await until(()=>calls.filter(c=>c.path.endsWith('/module')).length>before);await new Promise(resolve=>setTimeout(resolve,10));assert.equal(w.document.querySelector('#module-type').value,'service');
+  w.document.querySelector('[data-detail-tab="overview"]').dispatchEvent(new w.KeyboardEvent('keydown',{key:'End',bubbles:true}));
+  assert.equal(w.document.querySelector('#detail-history').hidden,false);assert.equal(w.document.activeElement.id,'detail-tab-history');
  }finally{dom.window.close();}
 });

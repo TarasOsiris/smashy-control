@@ -20,6 +20,8 @@ class CoolifyTest {
                 "/api/v1/services" -> """[{"uuid":"self","applications":[{"uuid":"container","name":"admin","fqdn":"https://admin.test","status":"running:healthy"}],"databases":[],"docker_compose_raw":"never-expose"}]"""
                 "/api/v1/projects" -> """[{"uuid":"project","name":"main"}]"""
                 "/api/v1/projects/project/environments" -> """[{"id":1,"uuid":"env","name":"production"}]"""
+                "/api/v1/deployments/applications/app" -> """{"count":1,"deployments":[{"deployment_uuid":"job","status":"finished","commit":"abc123","created_at":"today","logs":"never-expose"}]}"""
+                "/api/v1/applications/app/rollback-images" -> """{"current":"current","images":[{"tag":"previous","is_current":false,"source":"never-expose"},{"tag":"current","is_current":true}]}"""
                 "/api/v1/services/self/logs" -> """{"logs":"safe lines"}"""
                 else -> "{}"
             }
@@ -36,6 +38,11 @@ class CoolifyTest {
             assertFailsWith<IllegalArgumentException> { coolify.action("app","delete") }
             assertFailsWith<IllegalArgumentException> { coolify.action("../escape","restart") }
             coolify.action("app","restart");assertContains(requests,"POST" to "/api/v1/applications/app/restart")
+            val history=coolify.history("app");assertFalse(history.toString().contains("never-expose"))
+            assertEquals("finished",history["history"]!!.jsonArray.single().jsonObject.str("status"))
+            assertEquals("previous",history["rollbacks"]!!.jsonArray.single().jsonObject.str("commit"))
+            assertFailsWith<IllegalArgumentException>{coolify.submit("app","rollback","unretained")}
+            coolify.submit("app","rollback","previous");assertContains(requests,"POST" to "/api/v1/applications/app/rollback")
             assertEquals("safe lines",coolify.logs("self","container"))
         }
         http.close()

@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+INSTALL_DIR="$HOME/.local/lib/smashy-control"
+mkdir -p "$INSTALL_DIR/scripts" "$HOME/.config/systemd/user"
+chmod 700 "$INSTALL_DIR"
+cp scripts/maintenance.py scripts/restore.py "$INSTALL_DIR/scripts/"
+cp deployment.json "$INSTALL_DIR/"
+cat > "$HOME/.config/systemd/user/smashy-control-maintenance.service" <<SERVICE
+[Unit]
+Description=Smashy Control deployer, metrics collector and encrypted backup uploader
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 $INSTALL_DIR/scripts/maintenance.py
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+TimeoutStartSec=15min
+UMask=0077
+SERVICE
+cat > "$HOME/.config/systemd/user/smashy-control-maintenance.timer" <<'TIMER'
+[Unit]
+Description=Maintain Smashy Control every two minutes
+[Timer]
+OnBootSec=60
+OnCalendar=*:0/2
+Persistent=true
+RandomizedDelaySec=5
+[Install]
+WantedBy=timers.target
+TIMER
+systemctl --user daemon-reload
+systemctl --user enable --now smashy-control-maintenance.timer

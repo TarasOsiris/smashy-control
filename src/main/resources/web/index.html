@@ -12,7 +12,7 @@
     <nav aria-label="Main navigation">
       <a href="#overview" data-page="overview"><span data-icon="grid"></span>Overview</a>
       <a href="#projects" data-page="projects"><span data-icon="layers"></span>All projects<span class="nav-count" id="nav-count">—</span></a>
-      <a href="#activity" data-page="activity"><span data-icon="activity"></span>Activity log</a>
+      <a href="#operations" data-page="operations"><span data-icon="layers"></span>Operations</a><a href="#monitoring" data-page="monitoring"><span data-icon="heart"></span>Monitoring</a><a href="#backups" data-page="backups"><span data-icon="download"></span>Backups</a><a href="#activity" data-page="activity"><span data-icon="activity"></span>Activity log</a>
     </nav>
     <p class="nav-label">PROJECT ADMIN</p>
     <nav aria-label="Project administration"><a href="#tennis" data-page="tennis"><span data-icon="paddle"></span>Table Tennis Bot<span class="tiny-tag">BOT</span></a></nav>
@@ -30,4 +30,5 @@
 <dialog id="project-dialog" class="drawer" aria-labelledby="project-dialog-title"><div class="dialog-header"><div><p class="eyebrow">PROJECT DETAILS</p><h2 id="project-dialog-title"></h2></div><button class="icon-button" data-close="project-dialog" aria-label="Close project details"><span data-icon="close"></span></button></div><div id="project-body"></div></dialog>
 <dialog id="confirm-dialog" class="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-text"><div class="confirm-icon" id="confirm-icon"></div><h2 id="confirm-title"></h2><p id="confirm-text"></p><p id="confirm-error" class="field-error" role="alert" hidden></p><div class="confirm-actions"><button class="button" data-close="confirm-dialog">Cancel</button><button class="button primary" id="confirm-yes">Confirm</button></div></dialog>
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<dialog id="feature-dialog" class="confirm" aria-labelledby="feature-dialog-title"><div class="dialog-header"><h2 id="feature-dialog-title"></h2><button class="icon-button" data-close="feature-dialog" aria-label="Close"><span data-icon="close"></span></button></div><div id="feature-dialog-body"></div></dialog>
 </body></html>
