@@ -1,0 +1,9 @@
+.git
+.gradle
+.kotlin
+build
+data
+.env
+*.secret
+node_modules
+__pycache__

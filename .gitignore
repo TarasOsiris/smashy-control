@@ -1,0 +1,9 @@
+.gradle/
+.kotlin/
+build/
+data/
+.env
+*.db*
+*.secret
+node_modules/
+__pycache__/

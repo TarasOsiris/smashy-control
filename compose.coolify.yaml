@@ -1,0 +1,45 @@
+services:
+  project-admin:
+    image: project-admin:local
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 20s
+    environment:
+      PUBLIC_URL: https://admin.smashyapps.com
+      DATABASE_PATH: /data/admin.db
+      PORT: "8080"
+      COOLIFY_API_URL: http://coolify:8080/api/v1
+      COOLIFY_DASHBOARD_URL: https://coolify.tleskiv.xyz
+      COOLIFY_API_TOKEN: ${COOLIFY_API_TOKEN}
+      SELF_RESOURCE_UUID: ${SELF_RESOURCE_UUID}
+      BOT_ADMIN_URL: http://ranking-bot-jhm1k4lidqg7uwd1jue1twzb:8080
+      BOT_ADMIN_TOKEN: ${BOT_ADMIN_TOKEN}
+      JAVA_OPTS: "-Xms32m -Xmx256m"
+    volumes:
+      - admin-data:/data
+    expose:
+      - "8080"
+    networks:
+      - default
+      - coolify
+      - tennis-bot
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+volumes:
+  admin-data:
+networks:
+  coolify:
+    external: true
+    name: coolify
+  tennis-bot:
+    external: true
+    name: jhm1k4lidqg7uwd1jue1twzb

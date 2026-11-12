@@ -1,0 +1,125 @@
+package com.smashy.admin
+
+import kotlinx.serialization.json.*
+import java.nio.file.Files
+import java.nio.file.Path
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.sql.DriverManager
+import java.util.Base64
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
+
+fun obj(vararg pairs: Pair<String, Any?>): JsonObject = buildJsonObject { pairs.forEach { (k,v) -> put(k, element(v)) } }
+fun element(value: Any?): JsonElement = when(value) {
+    null -> JsonNull
+    is JsonElement -> value
+    is Boolean -> JsonPrimitive(value)
+    is Number -> JsonPrimitive(value)
+    is Iterable<*> -> JsonArray(value.map(::element))
+    else -> JsonPrimitive(value.toString())
+}
+fun JsonObject.str(key: String, default: String = ""): String = (get(key) as? JsonPrimitive)?.contentOrNull ?: default
+fun JsonObject.long(key: String): Long = (get(key) as? JsonPrimitive)?.longOrNull ?: 0
+fun randomToken(): String = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) })
+fun digest(value: String): String = MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
+fun equal(a: String, b: String): Boolean = MessageDigest.isEqual(a.toByteArray(), b.toByteArray())
+
+object Passwords {
+    private const val iterations = 310000
+    private fun derive(password: String, salt: ByteArray, count: Int): ByteArray {
+        val spec = PBEKeySpec(password.toCharArray(), salt, count, 256)
+        return try { SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded } finally { spec.clearPassword() }
+    }
+    fun hash(password: String): String {
+        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        val b64 = Base64.getEncoder()
+        return "$iterations:${b64.encodeToString(salt)}:${b64.encodeToString(derive(password,salt,iterations))}"
+    }
+    fun verify(password: String, stored: String): Boolean = try {
+        val parts = stored.split(':'); val b64 = Base64.getDecoder()
+        MessageDigest.isEqual(derive(password,b64.decode(parts[1]),parts[0].toInt()), b64.decode(parts[2]))
+    } catch (_: Exception) { false }
+}
+
+class Store(path: String) : AutoCloseable {
+    private val db = run {
+        if (path != ":memory:") Files.createDirectories(Path.of(path).toAbsolutePath().parent)
+        DriverManager.getConnection("jdbc:sqlite:$path")
+    }
+    init { db.createStatement().use { s ->
+        s.execute("PRAGMA journal_mode=WAL"); s.execute("PRAGMA busy_timeout=5000"); s.execute("PRAGMA foreign_keys=ON")
+        s.execute("CREATE TABLE IF NOT EXISTS owner (id INTEGER PRIMARY KEY CHECK(id=1), name TEXT NOT NULL, password TEXT NOT NULL)")
+        s.execute("CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, expires INTEGER NOT NULL)")
+        s.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        s.execute("CREATE TABLE IF NOT EXISTS project_meta (uuid TEXT PRIMARY KEY, display_name TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', favorite INTEGER NOT NULL DEFAULT 0)")
+        s.execute("CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL, target TEXT NOT NULL, action TEXT NOT NULL, outcome TEXT NOT NULL, request_id TEXT UNIQUE)")
+        s.execute("CREATE TABLE IF NOT EXISTS login_attempts (at INTEGER NOT NULL)")
+    } }
+    private fun execute(sql: String, vararg args: Any?): Int = db.prepareStatement(sql).use { q ->
+        args.forEachIndexed { i,v -> q.setObject(i+1,v) }; q.executeUpdate()
+    }
+    private fun rows(sql: String, vararg args: Any?): List<JsonObject> = db.prepareStatement(sql).use { q ->
+        args.forEachIndexed { i,v -> q.setObject(i+1,v) }
+        q.executeQuery().use { r -> buildList { while (r.next()) add(buildJsonObject {
+            (1..r.metaData.columnCount).forEach { put(r.metaData.getColumnLabel(it),element(r.getObject(it))) }
+        }) } }
+    }
+    @Synchronized fun owner(): String? = rows("SELECT name FROM owner WHERE id=1").firstOrNull()?.str("name")
+    @Synchronized fun setting(key: String): String? = rows("SELECT value FROM settings WHERE key=?",key).firstOrNull()?.str("value")
+    @Synchronized fun setting(key: String, value: String) { execute("INSERT OR REPLACE INTO settings VALUES(?,?)",key,value) }
+    @Synchronized fun prepareSetup(token: String, now: Long = System.currentTimeMillis(), replace: Boolean = false) {
+        if (owner() == null && (replace || setting("setup_hash") == null)) { setting("setup_hash",digest(token)); setting("setup_expires",(now+86400000).toString()) }
+    }
+    @Synchronized fun setup(token: String, name: String, password: String, now: Long = System.currentTimeMillis()): Boolean {
+        if (owner() != null || now > (setting("setup_expires")?.toLongOrNull() ?: 0) || !equal(digest(token),setting("setup_hash").orEmpty())) return false
+        require(name.matches(Regex("[A-Za-z0-9._@-]{3,80}"))) { "Use a username of 3–80 letters, numbers, dots, @, underscores or dashes." }
+        require(password.length in 14..256) { "Use a password of at least 14 characters." }
+        execute("INSERT INTO owner VALUES(1,?,?)",name,Passwords.hash(password))
+        execute("DELETE FROM settings WHERE key IN ('setup_hash','setup_expires')")
+        audit(name,"account","setup","completed")
+        return true
+    }
+    @Synchronized fun passwordMatches(name: String, password: String): Boolean {
+        val row = rows("SELECT name,password FROM owner WHERE id=1").firstOrNull() ?: return false
+        val valid = Passwords.verify(password,row.str("password"))
+        return valid && equal(name,row.str("name"))
+    }
+    @Synchronized fun newSession(now: Long = System.currentTimeMillis()): String {
+        execute("DELETE FROM sessions WHERE expires<=?",now)
+        val token = randomToken(); execute("INSERT INTO sessions VALUES(?,?)",digest(token),now+12*3600000)
+        return token
+    }
+    @Synchronized fun session(token: String, now: Long = System.currentTimeMillis()): Boolean =
+        token.length == 43 && rows("SELECT hash FROM sessions WHERE hash=? AND expires>?",digest(token),now).isNotEmpty()
+    @Synchronized fun logout(token: String) { execute("DELETE FROM sessions WHERE hash=?",digest(token)) }
+    @Synchronized fun changePassword(old: String, password: String): Boolean {
+        if (!passwordMatches(owner().orEmpty(),old)) return false
+        require(password.length in 14..256) { "Use a password of at least 14 characters." }
+        execute("UPDATE owner SET password=? WHERE id=1",Passwords.hash(password)); execute("DELETE FROM sessions")
+        audit(owner().orEmpty(),"account","password-change","completed"); return true
+    }
+    /** Bound unauthenticated password work globally. Successful logins do not erase concurrent failures. */
+    @Synchronized fun allowLogin(now: Long = System.currentTimeMillis()): Boolean {
+        execute("DELETE FROM login_attempts WHERE at<?",now-900000)
+        if (rows("SELECT COUNT(*) n FROM login_attempts").single().long("n") >= 10) return false
+        execute("INSERT INTO login_attempts VALUES(?)",now); return true
+    }
+    @Synchronized fun meta(uuid: String): JsonObject = rows("SELECT display_name,note,favorite FROM project_meta WHERE uuid=?",uuid).firstOrNull() ?: obj("display_name" to "","note" to "","favorite" to 0)
+    @Synchronized fun saveMeta(uuid: String, value: JsonObject) {
+        val name = value.str("display_name").trim(); val note = value.str("note").trim()
+        require(name.length <= 80 && note.length <= 2000) { "Project name or note is too long." }
+        val favorite = if ((value["favorite"] as? JsonPrimitive)?.booleanOrNull == true) 1 else 0
+        execute("INSERT OR REPLACE INTO project_meta VALUES(?,?,?,?)",uuid,name,note,favorite)
+    }
+    @Synchronized fun audit(actor: String, target: String, action: String, outcome: String) {
+        execute("INSERT INTO audit(at,actor,target,action,outcome) VALUES(?,?,?,?,?)",System.currentTimeMillis(),actor,target,action,outcome)
+    }
+    @Synchronized fun beginAction(actor: String, target: String, action: String, requestId: String): Boolean {
+        require(requestId.matches(Regex("[a-f0-9-]{36}"))) { "A valid request ID is required." }
+        return execute("INSERT OR IGNORE INTO audit(at,actor,target,action,outcome,request_id) VALUES(?,?,?,?,?,?)",System.currentTimeMillis(),actor,target,action,"requested",requestId) == 1
+    }
+    @Synchronized fun finishAction(requestId: String, outcome: String) { execute("UPDATE audit SET outcome=? WHERE request_id=?",outcome,requestId) }
+    @Synchronized fun audits(): List<JsonObject> = rows("SELECT id,at,actor,target,action,outcome FROM audit ORDER BY id DESC LIMIT 100")
+    @Synchronized override fun close() { db.close() }
+}
