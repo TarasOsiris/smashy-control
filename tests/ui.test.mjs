@@ -198,3 +198,12 @@ test('history participates in project keyboard navigation and module drafts surv
   assert.equal(w.document.querySelector('#detail-history').hidden,false);assert.equal(w.document.activeElement.id,'detail-tab-history');
  }finally{dom.window.close();}
 });
+
+
+test('backups and account settings remain available when initial project discovery fails',async()=>{
+ const {w,dom,control}=setup('#backups');try{
+  control.handler=path=>path.startsWith('/api/projects')?response({error:'Coolify unavailable'},502):path==='/api/backups'?response({backups:[],hours:24,keep:30}):undefined;
+  await ready(w,'#backup-settings');assert.match(w.document.querySelector('.sync-notice').textContent,/Coolify unavailable/);
+  w.location.hash='settings';await ready(w,'#password-form');await ready(w,'#security-proof');
+ }finally{dom.window.close();}
+});

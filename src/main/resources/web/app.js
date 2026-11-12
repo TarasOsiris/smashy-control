@@ -216,8 +216,8 @@ function render() {
  document.querySelector('[data-page="projects"]').href=projectsHref();
  $('#nav-count').textContent=resources().length;
  let content;
- if(!state.projects)content=heading('Your workspace is unavailable','Try reconnecting to load your projects.',refreshButton())+syncNotice();
- else if(['operations','monitoring','backups'].includes(state.page)){content=featurePage();}
+ if(['operations','monitoring','backups'].includes(state.page)){content=syncNotice()+featurePage();}
+ else if(!state.projects&&!['settings','activity'].includes(state.page))content=heading('Your workspace is unavailable','Try reconnecting to load your projects.',refreshButton())+syncNotice();
  else {
   content=state.page==='overview'?overview():state.page==='projects'?projectsPage():state.page==='tennis'?botPage():state.page==='settings'?settingsPage():heading('Activity log','Access, project changes and administration actions.',refreshButton(),'AUDIT TRAIL')+(state.auditError?`<div class="panel-note error" role="status">${icon('warn')}<span>Couldn’t refresh the activity log. ${esc(state.auditError)}</span></div>`:'')+`<div class="card card-pad">${activityRows(state.audit)}</div><p class="result-count">Latest 100 events. Accepted means Coolify received the request; project status confirms the result.</p>`;
   content=syncNotice()+content;
