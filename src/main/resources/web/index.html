@@ -1,9 +1,11 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="dark"><meta name="robots" content="noindex,nofollow"><meta name="description" content="Smashy project administration"><title>Control — Smashy Apps</title><link rel="icon" href="/assets/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/assets/app.css"><script src="/assets/app.js" defer></script></head>
 <body>
+<a class="skip-link" href="#main" data-skip hidden>Skip to content</a>
 <div id="auth" hidden></div>
 <div id="shell" hidden>
   <aside class="sidebar" id="sidebar">
+    <button id="nav-close" class="icon-button nav-close" aria-label="Close navigation"><span data-icon="close"></span></button>
     <a class="brand" href="#overview"><span class="brand-mark">s<span>↗</span></span><span>smashy<span class="brand-sub">CONTROL CENTER</span></span></a>
     <div class="workspace"><span class="workspace-icon">S</span><span>Smashy workspace<small>Super administrator</small></span><span class="owner-dot"></span></div>
     <p class="nav-label">WORKSPACE</p>
@@ -18,13 +20,14 @@
     <nav><a href="#settings" data-page="settings"><span data-icon="settings"></span>Settings</a><button id="logout"><span data-icon="logout"></span>Sign out</button></nav>
     <div class="owner"><span class="avatar" id="owner-initial">S</span><span id="owner-name">Owner</span><span class="owner-role">OWNER</span></div></div>
   </aside>
+  <button id="nav-backdrop" class="nav-backdrop" tabindex="-1" aria-label="Close navigation" hidden></button>
   <div class="main-wrap">
-    <header class="topbar"><button class="icon-button mobile-menu" id="menu" aria-label="Toggle navigation"><span data-icon="menu"></span></button><div class="breadcrumb">Workspace <span>/</span> <strong id="crumb">Overview</strong></div><div class="topbar-right"><span class="private-label"><span data-icon="shield"></span>Private workspace</span><a class="icon-button" href="#settings" aria-label="Account settings"><span data-icon="settings"></span></a><span class="avatar avatar-small" id="top-initial">S</span></div></header>
+    <header class="topbar"><button class="icon-button mobile-menu" id="menu" aria-label="Open navigation" aria-expanded="false" aria-controls="sidebar"><span data-icon="menu"></span></button><div class="breadcrumb"><span class="breadcrumb-root">Workspace</span><span class="breadcrumb-separator" aria-hidden="true">/</span> <strong id="crumb">Overview</strong></div><div class="topbar-right"><button id="global-search" class="global-search" aria-label="Find a project"><span data-icon="search"></span><span>Find a project…</span><kbd>Ctrl K</kbd></button><span class="private-label"><span data-icon="shield"></span>Private workspace</span><a class="icon-button" href="#settings" aria-label="Account settings"><span data-icon="settings"></span></a><span class="avatar avatar-small" id="top-initial">S</span></div></header>
     <main id="main" tabindex="-1"><div class="loading"><span class="spinner"></span>Connecting to your workspace…</div></main>
     <footer><span>Smashy Control <span class="footer-dot">·</span> Your projects. One place.</span><span id="synced">Connecting…</span></footer>
   </div>
 </div>
 <dialog id="project-dialog" class="drawer" aria-labelledby="project-dialog-title"><div class="dialog-header"><div><p class="eyebrow">PROJECT DETAILS</p><h2 id="project-dialog-title"></h2></div><button class="icon-button" data-close="project-dialog" aria-label="Close project details"><span data-icon="close"></span></button></div><div id="project-body"></div></dialog>
-<dialog id="confirm-dialog" class="confirm" aria-labelledby="confirm-title"><div class="confirm-icon" id="confirm-icon"></div><h2 id="confirm-title"></h2><p id="confirm-text"></p><div class="confirm-actions"><button class="button" data-close="confirm-dialog">Cancel</button><button class="button primary" id="confirm-yes">Confirm</button></div></dialog>
+<dialog id="confirm-dialog" class="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-text"><div class="confirm-icon" id="confirm-icon"></div><h2 id="confirm-title"></h2><p id="confirm-text"></p><p id="confirm-error" class="field-error" role="alert" hidden></p><div class="confirm-actions"><button class="button" data-close="confirm-dialog">Cancel</button><button class="button primary" id="confirm-yes">Confirm</button></div></dialog>
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 </body></html>

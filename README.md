@@ -4,11 +4,12 @@ A private owner dashboard for all resources in this Coolify team, with a dedicat
 
 ## Features
 
-- Automatic Coolify project discovery, resource status, search, group/status filters, list/grid views and pinned projects.
+- Automatic Coolify project discovery, resource status, search across names/domains/notes, clearable group/status filters, sorting, list/grid views and pinned projects. Filtered views can be bookmarked or shared within the owner workspace; `/` or Ctrl/Cmd+K focuses project search.
 - Start, stop, restart and application redeploy, with explicit confirmation and duplicate request protection.
-- Container logs with Coolify redaction and an additional panel credential filter; metadata and logs are never returned directly from the raw Coolify API.
-- Display names and private project notes persisted in SQLite.
+- One-click container logs with text filtering, copying, Coolify redaction and an additional panel credential filter; metadata and logs are never returned directly from the raw Coolify API. Late log responses cannot overwrite a different project’s viewer.
+- Display names and private project notes persisted in SQLite, with save feedback and protection against closing unsaved drafts. Refreshing status keeps the project drawer and draft in place.
 - Bot statistics, seven-day usage, pending profile claims with approve/reject, feedback, popular players, readiness and downloadable SQLite backups.
+- Responsive mobile project cards, larger touch controls, keyboard-accessible navigation and dialogs, visible connection errors, and retained last-known data when a service cannot refresh. Stale claims cannot be decided until the bot reconnects.
 - Single owner account, PBKDF2 password hashing, hashed session tokens, 12-hour sessions, global login throttling, strict origin checks, CSRF protection and an audit trail.
 
 Domains, environment variables, new resource configuration and management of the panel itself remain available through each resource's Coolify link. The panel's runtime token has `read`, `read:sensitive` and `deploy` permissions, without `write`, `delete` or `root`. No Docker socket or bot database is mounted.
@@ -21,7 +22,7 @@ npm test
 ./gradlew test installDist
 ```
 
-The UI tests exercise search, action confirmation and request headers, escaped feedback and setup links in a DOM harness. Ktor tests cover authentication, CSRF, session revocation, database persistence, throttling, deduplication, credential redaction and the Coolify adapter. The bot's own suite tests the protected integration using fake Telegram calls. `./gradlew liveIntegrationCheck` additionally tests the complete HTTP pipeline against live integrations using a temporary SQLite owner account, without creating an owner on the deployed panel or sending workload actions.
+The UI tests exercise URL filters and sorting, search and keyboard shortcuts, action confirmation and uncertain results, unsaved drafts and failed saves, slow log responses, stale connections, mobile navigation, session expiry, escaped feedback and setup links in a DOM harness. Ktor tests cover authentication, CSRF, session revocation, database persistence, throttling, deduplication, credential redaction and the Coolify adapter. The bot's own suite tests the protected integration using fake Telegram calls. `./gradlew liveIntegrationCheck` additionally tests the complete HTTP pipeline against live integrations using a temporary SQLite owner account, without creating an owner on the deployed panel or sending workload actions.
 
 Run the server with `PUBLIC_URL=http://localhost:8080`, `COOLIFY_API_URL`, `COOLIFY_API_TOKEN`, `COOLIFY_DASHBOARD_URL`, `BOT_ADMIN_URL`, `BOT_ADMIN_TOKEN` and `SELF_RESOURCE_UUID` set privately in the environment. `DATABASE_PATH` defaults to `data/admin.db`. Use `./gradlew run` after setting these variables. For local development only, HTTP URLs produce non-Secure cookies; production requires HTTPS.
 
