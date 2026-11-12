@@ -25,3 +25,105 @@ body{font-size:14px}p{line-height:1.65}h1{font-size:30px}h2{font-size:18px}h3{fo
 @media(max-width:700px){.sidebar{width:min(300px,85vw);padding:28px 18px 20px;visibility:hidden}.sidebar.open{visibility:visible}.main-wrap{margin-left:0}.nav-close{display:inline-flex;position:absolute;top:22px;right:12px;width:38px;height:38px}.sidebar .brand{padding-right:30px}.sidebar nav a,.sidebar nav button{font-size:14px}.topbar{height:64px;min-height:64px;padding:0 16px;gap:8px}.breadcrumb{flex:1;font-size:13px;gap:0}.breadcrumb-root,.breadcrumb-separator{display:none}.topbar-right{gap:6px}.topbar .avatar{display:none}.topbar .icon-button,.global-search{width:40px;height:40px}.mobile-menu{width:40px!important}.button,.button.small,.icon-button,.favorite{min-height:44px}.button{font-size:13px}.icon-button,.favorite{min-width:42px}.toggle button{min-height:36px;padding:7px 10px}.toggle{flex:initial}.view-controls{gap:8px}.results-toolbar{align-items:stretch;flex-direction:column;gap:12px}.results-summary{flex-direction:row;align-items:center;gap:7px 12px}.view-controls .toggle{margin-left:auto}.filter-control{min-width:0}.project-toolbar{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px 10px}.project-toolbar .search{min-width:0;grid-column:1/-1}.project-toolbar .filter-control:last-child{grid-column:1/-1}.search input,.filter-control select,.form input,.form textarea{font-size:16px;min-height:44px}.control-label{font-size:12px}.search kbd{display:none}.project-toolbar select{height:44px}.page-heading{gap:16px}.page-heading h1{font-size:27px}.page-heading p{font-size:14px}.heading-actions{width:100%;gap:9px}.stats{gap:10px}.stat{padding:16px}.stat-label{font-size:12px}.stat-value{font-size:29px}.stat-foot{font-size:11px}.overview-stats .stat-label svg{display:none}.feature-summary{justify-content:space-between;gap:14px}.feature-summary small{font-size:11px}.feature-summary strong{font-size:24px}.feature-footer .stack-tag{font-size:11px}.feature-top{gap:11px}.feature-title h3{font-size:17px}.feature-title p{font-size:12px}.attention-list{grid-template-columns:1fr}.below-grid{gap:20px}.quick-grid{gap:10px}.quick-link{padding:15px 11px}.quick-link small{font-size:11px}.quick-link strong{font-size:12px}.section-heading h2{font-size:17px}.card-pad{padding:18px}.resource-table,.resource-table tbody{display:block;width:100%}.resource-table thead{display:none}.resource-table .resource-row{display:grid;grid-template-columns:minmax(0,1fr) auto;padding:16px;border-bottom:1px solid var(--border);gap:8px}.resource-table .resource-row:last-child{border:0}.resource-table td{display:block;border:0;padding:0}.resource-table td:nth-child(3),.resource-table td:nth-child(4){display:none}.resource-table td:last-child{grid-column:1/-1;padding-top:6px}.resource-table .project-cell{min-width:0;gap:10px;align-items:flex-start}.resource-table .project-cell>div{min-width:0}.resource-table .project-name{font-size:14px;padding:0}.resource-table .project-cell small{font-size:12px;max-width:100%;text-overflow:ellipsis;overflow:hidden}.resource-table .mobile-project-meta{display:block!important;color:#a9b9ad}.resource-table .badge{font-size:10px}.resource-table .table-actions{justify-content:flex-end;gap:8px}.resource-table .project-icon{margin-top:2px}.drawer{border-radius:0;padding:20px}.dialog-header{top:-20px}.dialog-header h2{font-size:21px}.detail-links{gap:9px}.tabs{gap:20px}.action-row{gap:9px}.form label{font-size:14px}.help{font-size:13px}.logs{max-height:48dvh;font-size:12px}.log-toolbar{align-items:stretch;flex-wrap:wrap}.log-toolbar .search{width:100%;flex-basis:100%}.log-toolbar .button{margin-left:auto}.panel-note{flex-wrap:wrap;font-size:13px}.panel-note .button{margin-left:26px}.panel-note>div{flex-basis:calc(100% - 35px)}.sync-notice .button{margin-left:26px}.toast{left:50%;font-size:13px;bottom:18px}.activity-info small{font-size:11px}.activity-time{font-size:10px}.health-row{font-size:13px}.feedback-head{flex-wrap:wrap}.feedback-head time{font-size:11px}.auth-story h1{font-size:34px}.auth-form-side{padding:32px 24px}.auth-form-wrap .form input{font-size:16px}.password-toggle{font-size:13px;min-width:60px}footer{font-size:10px;align-items:flex-start}footer>span:first-child{max-width:60%}nav{margin-bottom:20px}}
 @media(max-width:520px){.cards-grid{grid-template-columns:1fr}.resource-card{padding:20px}.resource-card .project-name{font-size:16px}.resource-card .resource-group{font-size:12px!important}.overview-stats .stat-label{font-size:11px}.overview-stats .stat{padding:14px}.stat-value{font-size:28px}.quick-link small{font-size:11px}.auth-story h1{font-size:31px}}
 .metric-chart{width:100%;height:130px;display:block;margin-top:18px;stroke-linejoin:round}.secret-value{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.8 ui-monospace,monospace;user-select:all}.form textarea,#feedback-reply-text{width:100%;background:#101619;color:var(--text);border:1px solid var(--border);border-radius:7px;padding:12px;font:inherit;margin:10px 0;resize:vertical}.sidebar nav{margin-bottom:15px}.sidebar .workspace{margin-top:24px;margin-bottom:20px}.sidebar .nav-label{margin-bottom:7px}.sidebar-bottom{padding-top:20px}#security-panel .action-row{flex-wrap:wrap}#feature-pane .stats{margin-top:20px}#feature-pane td{vertical-align:top}#security-error{margin-top:16px}.feature-dialog .form{margin:15px 0}@media(max-height:850px){.sidebar{padding-top:20px}.sidebar nav a,.sidebar nav button{min-height:39px;padding-top:8px;padding-bottom:8px}.sidebar .workspace{margin-top:20px;margin-bottom:16px}.sidebar-bottom nav{margin-bottom:10px}.sidebar .infra{padding-top:10px;margin-bottom:10px}}
+
+
+/* Native HTML adaptation of shadcn/ui SidebarMenuButton and Button (new-york-v4).
+   https://github.com/shadcn-ui/ui/tree/main/apps/v4/registry/new-york-v4/ui
+MIT License
+
+Copyright (c) 2023 shadcn
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
+:root {
+  --sidebar-accent: #1d2a22;
+  --sidebar-accent-foreground: var(--green);
+  --sidebar-ring: var(--green);
+}
+/* SVGs must not create an inline-text baseline inside a flex icon slot. */
+svg.lucide { display: block; stroke-width: 2; pointer-events: none; }
+[data-icon] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  line-height: 0;
+}
+.sidebar [data-slot="sidebar-menu-button"] {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  min-width: 0;
+  height: 40px;
+  min-height: 40px;
+  gap: 10px;
+  padding: 8px 12px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 20px;
+  text-align: left;
+  white-space: nowrap;
+  transition: background-color .15s, color .15s;
+}
+.sidebar [data-slot="sidebar-menu-button"] > [data-icon] {
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+}
+.sidebar [data-slot="sidebar-menu-button"] > [data-icon] > svg {
+  width: 18px;
+  height: 18px;
+}
+.sidebar-menu-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sidebar [data-slot="sidebar-menu-button"]:hover {
+  background: var(--raised);
+  color: var(--text);
+}
+.sidebar [data-slot="sidebar-menu-button"][data-active="true"] {
+  background: var(--sidebar-accent);
+  color: var(--sidebar-accent-foreground);
+  font-weight: 500;
+}
+.sidebar [data-slot="sidebar-menu-button"]:focus-visible {
+  outline: 2px solid var(--sidebar-ring);
+  outline-offset: 2px;
+}
+.button {
+  gap: 8px;
+  border-radius: 6px;
+  font-weight: 500;
+  line-height: 20px;
+  transition: background-color .15s, border-color .15s, color .15s;
+}
+.button > svg.lucide { width: 16px; height: 16px; }
+.button.small > svg.lucide { width: 14px; height: 14px; }
+@media (max-width: 700px) {
+  .sidebar [data-slot="sidebar-menu-button"] { height: 44px; min-height: 44px; }
+}

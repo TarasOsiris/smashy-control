@@ -4,8 +4,9 @@ WORKDIR /workspace
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY tests ./tests
+COPY scripts/generate-icons.mjs ./scripts/generate-icons.mjs
 COPY src/main/resources/web ./src/main/resources/web
-RUN npm test
+RUN npm run icons && npm test
 FROM eclipse-temurin:21-jdk-jammy AS build
 WORKDIR /workspace
 COPY gradlew settings.gradle.kts build.gradle.kts gradle.properties ./

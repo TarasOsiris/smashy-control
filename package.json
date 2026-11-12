@@ -3,10 +3,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test tests/ui.test.mjs"
+    "test": "node --test tests/ui.test.mjs",
+    "icons": "node scripts/generate-icons.mjs"
   },
   "devDependencies": {
-    "jsdom": "26.1.0"
+    "jsdom": "26.1.0",
+    "lucide-static": "1.72.0"
   },
   "engines": {
     "node": ">=22"
