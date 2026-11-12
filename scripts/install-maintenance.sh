@@ -12,7 +12,7 @@ Description=Smashy Control deployer, metrics collector and encrypted backup uplo
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/python3 $INSTALL_DIR/scripts/maintenance.py
-Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment="PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
 TimeoutStartSec=15min
 UMask=0077
 SERVICE
