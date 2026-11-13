@@ -220,13 +220,50 @@ def icons(state,now=None):
   except (urllib.error.URLError,ValueError,KeyError,OSError,subprocess.CalledProcessError):failed.append(str(app.get('id')))
  state['icons_at']=now
  if failed:raise RuntimeError('Icon refresh failed for apps '+', '.join(failed))
+PURCHASES_EVERY=3600
+RC_KEYS=pathlib.Path.home()/'.secrets/project-admin'
+RC_CHARTS={'revenue':{'Revenue':'revenue','Transactions':'transactions'},'trials_new':{'New Trials':'trials'},'actives_new':{'Total Paid Subscriptions':'subscriptions'},'refund_rate':{'Refunded Transactions':'refunds'}}
+def rc_get(key,path):return http_json('https://api.revenuecat.com/v2'+path,{'Authorization':'Bearer '+key})
+def purchase_days(key,project,start,end):
+ """Daily revenue, transactions, new paid subscriptions, trials and refunds from RevenueCat charts."""
+ days={};currency='USD'
+ for chart,measures in RC_CHARTS.items():
+  data=rc_get(key,'/projects/'+project+'/charts/'+chart+'?resolution=day&start_date='+start+'&end_date='+end)
+  currency=data.get('yaxis_currency') or currency
+  names=[m.get('display_name') for m in data.get('measures',[])]
+  for v in data.get('values',[]):
+   if 'cohort' not in v or v.get('measure') is None or v['measure']>=len(names):continue
+   field=measures.get(names[v['measure']])
+   if not field:continue
+   day=time.strftime('%Y-%m-%d',time.gmtime(int(v['cohort'])))
+   entry=days.setdefault(day,{'day':day,'incomplete':False});entry[field]=max(0,float(v.get('value') or 0));entry['incomplete']=entry['incomplete'] or bool(v.get('incomplete'))
+ return currency,sorted(days.values(),key=lambda d:d['day'])
+def purchases(state,now=None):
+ """Import daily purchase figures for every app with a RevenueCat key (~/.secrets/project-admin/revenuecat-<slug>.secret)."""
+ now=time.time() if now is None else now
+ if now-state.get('purchases_at',0)<PURCHASES_EVERY:return
+ projects=state.setdefault('rc_projects',{});failed=[]
+ for app in json.loads(cli('--app-stores'))['apps']:
+  slug=app.get('slug','')
+  if not re.fullmatch(r'[a-z0-9-]{1,80}',slug):continue
+  path=RC_KEYS/('revenuecat-'+slug+'.secret')
+  if not path.exists():continue
+  try:
+   key=path.read_text().strip()
+   if slug not in projects:projects[slug]=rc_get(key,'/projects')['items'][0]['id']
+   start=time.strftime('%Y-%m-%d',time.gmtime(now-(14 if state.get('purchases_at') else 60)*86400));end=time.strftime('%Y-%m-%d',time.gmtime(now))
+   currency,days=purchase_days(key,projects[slug],start,end)
+   if days:cli('--purchases-import',data=json.dumps({'app':app['id'],'currency':currency,'days':days}))
+  except (urllib.error.URLError,ValueError,KeyError,IndexError,OSError,subprocess.CalledProcessError):failed.append(slug)
+ state['purchases_at']=now
+ if failed:raise RuntimeError('Purchase import failed for '+', '.join(failed))
 def main():
  with (STATE/'lock').open('w') as lock:
   try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
   except BlockingIOError:return
   state_path=STATE/'maintenance.json';state=json.loads(state_path.read_text()) if state_path.exists() else {}
   errors=[]
-  for label,task in [('deployment',lambda:deploy(state)),('metrics',metrics),('backup-upload',backups),('commit-import',lambda:changes(state)),('release-import',lambda:releases(state)),('icons',lambda:icons(state))]:
+  for label,task in [('deployment',lambda:deploy(state)),('metrics',metrics),('backup-upload',backups),('commit-import',lambda:changes(state)),('release-import',lambda:releases(state)),('icons',lambda:icons(state)),('purchases',lambda:purchases(state))]:
    try:task()
    except Exception as error:errors.append(label+': '+type(error).__name__)
   temp=STATE/'state.tmp';temp.write_text(json.dumps(state));temp.replace(state_path)

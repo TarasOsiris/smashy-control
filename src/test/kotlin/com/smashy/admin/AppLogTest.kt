@@ -160,6 +160,20 @@ class AppLogTest {
         }
     }
 
+    @Test fun `daily purchases are stored per app and refreshed`() {
+        Store(":memory:").use { db ->
+            val log = AppLog(db); val captions = log.apps().first { it.str("name") == "Captions Bro" }.long("id")
+            assertTrue(log.storeIds().any { it.str("slug") == "captions-bro" })
+            fun day(revenue: Double, incomplete: Boolean) = obj("day" to "2026-11-13", "revenue" to revenue, "transactions" to 6, "subscriptions" to 2, "trials" to 1, "refunds" to 0, "incomplete" to incomplete)
+            assertEquals(1, log.importPurchases(obj("app" to captions, "currency" to "USD", "days" to listOf(day(5.5, true)))))
+            log.importPurchases(obj("app" to captions, "currency" to "usd", "days" to listOf(day(50.94, false))))
+            val p = log.purchases(captions).single()
+            assertEquals(50.94, p["revenue"]!!.jsonPrimitive.double); assertEquals(6L, p.long("transactions")); assertEquals(0L, p.long("incomplete")); assertEquals("USD", p.str("currency"))
+            assertFailsWith<IllegalArgumentException> { log.importPurchases(obj("app" to captions, "days" to listOf(obj("day" to "today", "revenue" to 1)))) }
+            assertFailsWith<IllegalArgumentException> { log.importPurchases(obj("app" to captions, "days" to listOf(obj("day" to "2026-11-13", "revenue" to -1)))) }
+        }
+    }
+
     @Test fun `store releases keep their history of status changes`() {
         Store(":memory:").use { db ->
             val log = AppLog(db)

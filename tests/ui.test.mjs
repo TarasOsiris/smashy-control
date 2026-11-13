@@ -250,7 +250,7 @@ const releaseList=()=>({releases:[
  {id:3,appId:1,platform:'android',store:'play',track:'production',version:'0.1.18',build:'27',status:'completed',url:'',created:Date.now()-2*86400000,updated:Date.now()}],
  events:[{id:21,releaseId:2,at:Date.now()-60000,status:'WAITING_FOR_REVIEW',first:0,dated:1,appId:1,platform:'ios',store:'app_store',track:'App Store',version:'1.12',build:'',url:'https://appstoreconnect.apple.com/apps/6770987720/distribution'},
   {id:22,releaseId:3,at:Date.now()-2*86400000,status:'completed',first:1,dated:0,appId:1,platform:'android',store:'play',track:'production',version:'0.1.18',build:'27',url:''}]});
-function withApps(control){control.handler=path=>{if(path==='/api/apps')return response(structuredClone(appList));if(path.startsWith('/api/changes?'))return response(changeList());if(path.startsWith('/api/releases'))return response(releaseList());if(path==='/api/changes'||path.startsWith('/api/changes/'))return response({id:99,ok:true,updated:1});};}
+function withApps(control){control.handler=path=>{if(path==='/api/apps')return response(structuredClone(appList));if(path.startsWith('/api/changes?'))return response(changeList());if(path.startsWith('/api/releases'))return response(releaseList());if(path.startsWith('/api/purchases'))return response({purchases:[{appId:1,day:new Date().toISOString().slice(0,10),currency:'USD',revenue:50.94,transactions:6,subscriptions:2,trials:1,refunds:0,incomplete:1},{appId:2,day:'2026-01-04',currency:'USD',revenue:0,transactions:0,subscriptions:0,trials:0,refunds:0,incomplete:0}]});if(path==='/api/changes'||path.startsWith('/api/changes/'))return response({id:99,ok:true,updated:1});};}
 test('apps dashboard is the home page with store icons, live versions and an escaped log separated by platform',async()=>{
  const {w,dom,control}=setup('');withApps(control);try{
   await ready(w,'.app-card');assert.equal(w.document.querySelector('#crumb-root').textContent,'Apps');
@@ -261,7 +261,7 @@ test('apps dashboard is the home page with store icons, live versions and an esc
   assert.match(w.document.querySelector('.day-head h3').textContent,/^Today/);assert.match(w.document.querySelector('.app-group-head').textContent,/Captions Bro/);assert.equal(w.document.querySelector('.app-group .change-row .app-tag'),null);assert.equal(w.document.querySelector('[data-bulk-day],[data-log-filter="needs"],.test-toggle'),null);
   assert.match(w.document.querySelector('.release-row').textContent,/App Store1\.12Waiting for reviewiOS/);
   assert.match(w.document.querySelector('.release-hero').textContent,/0\.1\.18 \(27\) released/);
-  const fix=[...w.document.querySelectorAll('.change-row')].find(r=>/Android playhead fix/.test(r.textContent));assert.equal(fix.querySelector('.type-chip').textContent,'Fix');assert.deepEqual([...w.document.querySelectorAll('.change-row')][0].querySelectorAll('.author').length,2);assert.match(w.document.querySelector('.change-row').textContent,/TarasOsiris.*Claude Opus 5\.5/);assert.equal(w.document.querySelector('.app-card-stats,.day-head .counts,.app-group-head .counts'),null);assert.equal(w.document.querySelector('[data-page="activity"]'),null);
+  const fix=[...w.document.querySelectorAll('.change-row')].find(r=>/Android playhead fix/.test(r.textContent));assert.equal(fix.querySelector('.type-chip').textContent,'Fix');const first=w.document.querySelector('[data-mark]').closest('.change-row');assert.equal(first.querySelectorAll('.author').length,2);assert.match(first.textContent,/TarasOsiris.*Claude Opus 5\.5/);assert.equal(w.document.querySelector('.app-card-stats,.day-head .counts,.app-group-head .counts'),null);assert.equal(w.document.querySelector('[data-page="activity"]'),null);
   click(w,'.platform-toggle [data-platform="android"]');assert.equal(w.location.hash,'#apps?platform=android');
   assert.equal(w.document.querySelectorAll('.app-card').length,1);assert.deepEqual([...w.document.querySelectorAll('.change-row strong')].map(e=>e.textContent),['Android playhead fix']);assert.equal(w.document.querySelectorAll('.release-hero').length,1);
   click(w,'.platform-toggle [data-platform="all"]');click(w,'[data-log-filter="releases"]');assert.equal(w.document.querySelectorAll('.change-row').length,1);assert.equal(w.document.querySelectorAll('.release-row').length,1);assert.equal(w.document.querySelectorAll('.release-hero').length,1);
@@ -291,6 +291,15 @@ test('every change can be marked, and minor changes collapse per type',async()=>
   click(w,'[data-mark="12"]');await until(()=>calls.some(c=>c.path==='/api/changes/12'&&c.options.method==='POST'));
   assert.deepEqual(JSON.parse(calls.find(c=>c.path==='/api/changes/12').options.body),{marked:false});
   await until(()=>!w.document.querySelector('[data-mark="12"]')?.disabled);
+ }finally{dom.window.close();}
+});
+test('daily purchases appear per app, have their own view and only under all platforms',async()=>{
+ const {w,dom,control}=setup('#apps?app=captions-bro');withApps(control);try{
+  await ready(w,'.purchases-row');const row=w.document.querySelector('.purchases-row');
+  assert.match(row.textContent,/Purchases\$50\.94.*6 purchases.*2 new subscriptions.*1 trial.*so far/);assert.doesNotMatch(row.textContent,/refund/);
+  assert.equal(row,w.document.querySelector('.change-list .change-row'));
+  click(w,'[data-log-filter="purchases"]');assert.match(w.location.hash,/show=purchases/);assert.equal(w.document.querySelectorAll('.change-row').length,1);
+  click(w,'.platform-toggle [data-platform="ios"]');assert.equal(w.document.querySelector('.purchases-row'),null);assert.match(w.document.querySelector('#main').textContent,/Purchases cover all platforms/);
  }finally{dom.window.close();}
 });
 test('theme switch cycles system, light and dark and remembers the choice',async()=>{

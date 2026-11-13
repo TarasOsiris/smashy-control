@@ -50,9 +50,10 @@ Store access is configured on the host in `~/.config/smashy-control/stores.json`
  "play":{"service_account_path":"~/.secrets/app-stores/google-play-service-account.json"}}
 ```
 
+- **Purchases** (hourly): daily revenue, paid transactions, new paid subscriptions, trials and refunds from the RevenueCat Charts API, for every app with a key at `~/.secrets/project-admin/revenuecat-<app slug>.secret` (a v2 secret key scoped to that app's project). The first import reaches back 60 days; later runs refresh the last 14 so incomplete days settle. RevenueCat figures are cross-platform, so purchase rows appear under All platforms.
 - **Icons** (daily): each app's icon from its public App Store listing (iTunes lookup), or its Google Play listing when there is no App Store ID, stored as a small data URI because the CSP allows only `data:` images.
 
-Without that file, release import is skipped. Signing uses the host's `python3-jwt` and `python3-cryptography`. Each app stores its App Store app ID (the number in its App Store link) and Google Play package; edit them in the app's Edit dialog. Container commands: `--app-repos`, `--changes-import` (JSON stdin), `--app-stores`, `--releases-import` (JSON stdin), `--app-icon` (JSON stdin).
+Without that file, release import is skipped. Signing uses the host's `python3-jwt` and `python3-cryptography`. Each app stores its App Store app ID (the number in its App Store link) and Google Play package; edit them in the app's Edit dialog. Container commands: `--app-repos`, `--changes-import` (JSON stdin), `--app-stores`, `--releases-import` (JSON stdin), `--app-icon` (JSON stdin), `--purchases-import` (JSON stdin).
 
 ## Coolify on this host
 

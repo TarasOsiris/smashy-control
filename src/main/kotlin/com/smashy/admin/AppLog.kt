@@ -18,6 +18,7 @@ class AppLog(private val db: Store) {
         val stores = setOf("app_store", "testflight", "play")
         private val repo = Regex("[A-Za-z0-9_.-]{1,39}/[A-Za-z0-9_.-]{1,100}")
         private val sha = Regex("[a-f0-9]{40}")
+        private val day = Regex("\\d{4}-\\d{2}-\\d{2}")
         private val releaseKey = Regex("[A-Za-z0-9:._,()% -]{1,200}")
         private val mentionsAndroid = Regex("\\bAndroid\\b", RegexOption.IGNORE_CASE)
         private val mentionsIos = Regex("\\b(iOS|iPadOS|iPhone|iPad|watchOS)\\b")
@@ -105,6 +106,7 @@ class AppLog(private val db: Store) {
         db.execute("CREATE TABLE IF NOT EXISTS app_releases(id INTEGER PRIMARY KEY, app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, key TEXT NOT NULL, platform TEXT NOT NULL, store TEXT NOT NULL, track TEXT NOT NULL DEFAULT '', version TEXT NOT NULL DEFAULT '', build TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, url TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, updated INTEGER NOT NULL, UNIQUE(app_id, key))")
         db.execute("CREATE TABLE IF NOT EXISTS app_release_events(id INTEGER PRIMARY KEY, release_id INTEGER NOT NULL REFERENCES app_releases(id) ON DELETE CASCADE, at INTEGER NOT NULL, status TEXT NOT NULL, first INTEGER NOT NULL, dated INTEGER NOT NULL)")
         db.execute("CREATE INDEX IF NOT EXISTS app_release_events_by_time ON app_release_events(at)")
+        db.execute("CREATE TABLE IF NOT EXISTS app_purchases(app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, day TEXT NOT NULL, currency TEXT NOT NULL, revenue REAL NOT NULL, transactions INTEGER NOT NULL, subscriptions INTEGER NOT NULL, trials INTEGER NOT NULL, refunds INTEGER NOT NULL, incomplete INTEGER NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY(app_id, day))")
         if ("baseline" !in db.rows("PRAGMA table_info(app_release_events)").map { it.str("name") }) {
             db.execute("ALTER TABLE app_release_events ADD COLUMN baseline INTEGER NOT NULL DEFAULT 0")
             // Before this column existed only the first import recorded undated releases: they are that baseline.
@@ -253,9 +255,32 @@ class AppLog(private val db: Store) {
         if (db.execute("UPDATE apps SET icon=?, icon_at=? WHERE id=?", icon, System.currentTimeMillis(), appId) != 1) throw NoSuchElementException("App not found.")
     }
 
-    /** Store identifiers of every app, for the host release importer. */
-    fun storeIds(): List<JsonObject> = db.rows("SELECT id, asc_id, play_package FROM apps WHERE asc_id<>'' OR play_package<>''")
-        .map { obj("id" to it.long("id"), "ascId" to it.str("asc_id"), "playPackage" to it.str("play_package")) }
+    /** Store identifiers of every app, for the host release, icon and purchase importers. */
+    fun storeIds(): List<JsonObject> = db.rows("SELECT id, slug, asc_id, play_package FROM apps")
+        .map { obj("id" to it.long("id"), "slug" to it.str("slug"), "ascId" to it.str("asc_id"), "playPackage" to it.str("play_package")) }
+
+    /** Daily purchase figures from RevenueCat; days are re-imported while they are incomplete. */
+    fun importPurchases(value: JsonObject): Int {
+        val appId = value.long("app")
+        if (db.rows("SELECT id FROM apps WHERE id=?", appId).isEmpty()) throw NoSuchElementException("App not found.")
+        val currency = value.str("currency", "USD").uppercase(); require(currency.matches(Regex("[A-Z]{3}"))) { "Invalid currency." }
+        val days = (value["days"] as? JsonArray).orEmpty().map { it.jsonObject }
+        require(days.size <= 400) { "Too many days in one import." }
+        fun count(d: JsonObject, key: String) = ((d[key] as? JsonPrimitive)?.doubleOrNull ?: 0.0).also { require(it.isFinite() && it >= 0) { "Invalid $key." } }
+        val now = System.currentTimeMillis()
+        return db.atomic {
+            days.sumOf { d ->
+                val date = d.str("day"); require(day.matches(date)) { "Invalid day." }
+                db.execute("INSERT OR REPLACE INTO app_purchases VALUES(?,?,?,?,?,?,?,?,?,?)", appId, date, currency, count(d, "revenue"), count(d, "transactions").toLong(), count(d, "subscriptions").toLong(),
+                    count(d, "trials").toLong(), count(d, "refunds").toLong(), if ((d["incomplete"] as? JsonPrimitive)?.booleanOrNull == true) 1 else 0, now)
+            }
+        }
+    }
+
+    fun purchases(app: Long?): List<JsonObject> {
+        val sql = "SELECT app_id appId, day, currency, revenue, transactions, subscriptions, trials, refunds, incomplete FROM app_purchases ${if (app == null) "" else "WHERE app_id=?"} ORDER BY day DESC LIMIT 2000"
+        return if (app == null) db.rows(sql) else db.rows(sql, app)
+    }
 
     /**
      * Record the current state of an app's store releases. A release seen for the first time, and every later status
@@ -311,6 +336,7 @@ fun Route.appLogRoutes(log: AppLog, db: Store) {
     post("/api/apps/{id}") { val a = log.update(call.id(), call.input()); db.audit(db.owner().orEmpty(), "app:${a.str("slug")}", "app", "saved"); call.json(a) }
     post("/api/apps/{id}/delete") { val a = log.app(call.id()); log.delete(call.id()); db.audit(db.owner().orEmpty(), "app:${a.str("slug")}", "app", "deleted"); call.json(obj("ok" to true)) }
     get("/api/changes") { call.json(obj("changes" to log.changes(call.app(), call.request.queryParameters["limit"]?.toIntOrNull() ?: 400))) }
+    get("/api/purchases") { call.json(obj("purchases" to log.purchases(call.app()))) }
     get("/api/releases") { val app = call.app(); call.json(obj("releases" to log.releases(app), "events" to log.releaseEvents(app, call.request.queryParameters["limit"]?.toIntOrNull() ?: 600))) }
     post("/api/changes/{id}") { call.json(log.edit(call.id(), call.input())) }
 }

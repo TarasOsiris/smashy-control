@@ -142,4 +142,24 @@ class IconTest(unittest.TestCase):
             maintenance.icons(state,now=100_100);self.assertEqual(len(sent),1)
 
 
+class PurchaseTest(unittest.TestCase):
+    def test_revenuecat_charts_become_daily_purchases(self):
+        sent=[]
+        def cli(*args,data=None):
+            if args==('--app-stores',):return json.dumps({'apps':[{'id':1,'slug':'captions-bro'},{'id':2,'slug':'no-key'}]})
+            sent.append(json.loads(data));return ''
+        def rc(key,path):
+            if path=='/projects':return {'items':[{'id':'proj1'}]}
+            chart=path.split('/charts/')[1].split('?')[0]
+            measures={'revenue':['Revenue','Transactions'],'trials_new':['New Trials'],'actives_new':['Trial Conversions','Total Paid Subscriptions'],'refund_rate':['Transactions','Refunded Transactions']}[chart]
+            return {'yaxis_currency':'USD','measures':[{'display_name':m} for m in measures],'values':[{'cohort':1794528000,'measure':i,'value':float(i+1),'incomplete':chart=='revenue'} for i in range(len(measures))]}
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory)/'revenuecat-captions-bro.secret').write_text('sk_test\n')
+            with patch.object(maintenance,'RC_KEYS',Path(directory)),patch.object(maintenance,'cli',side_effect=cli),patch.object(maintenance,'rc_get',side_effect=rc):
+                state={};maintenance.purchases(state,now=1794550000)
+                self.assertEqual(sent,[{'app':1,'currency':'USD','days':[{'day':'2026-11-13','incomplete':True,'revenue':1.0,'transactions':2.0,'trials':1.0,'subscriptions':2.0,'refunds':2.0}]}])
+                self.assertEqual(state['rc_projects'],{'captions-bro':'proj1'})
+                maintenance.purchases(state,now=1794550100);self.assertEqual(len(sent),1)
+
+
 if __name__=='__main__':unittest.main()

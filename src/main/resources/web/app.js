@@ -113,6 +113,9 @@ const icons = {
  "plane": "<path d=\"M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z\"/>",
  "repo": "<path d=\"M18 19a5 5 0 0 1-5-5v8\"/><path d=\"M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5\"/><circle cx=\"13\" cy=\"12\" r=\"2\"/><circle cx=\"20\" cy=\"19\" r=\"2\"/>",
  "bot": "<path d=\"M12 8V4H8\"/><rect width=\"16\" height=\"12\" x=\"4\" y=\"8\" rx=\"2\"/><path d=\"M2 14h2\"/><path d=\"M20 14h2\"/><path d=\"M15 13v2\"/><path d=\"M9 13v2\"/>",
+ "receipt": "<path d=\"M12 17V7\"/><path d=\"M16 8h-6a2 2 0 0 0 0 4h4a2 2 0 0 1 0 4H8\"/><path d=\"M4 3a1 1 0 0 1 1-1 1.3 1.3 0 0 1 .7.2l.933.6a1.3 1.3 0 0 0 1.4 0l.934-.6a1.3 1.3 0 0 1 1.4 0l.933.6a1.3 1.3 0 0 0 1.4 0l.933-.6a1.3 1.3 0 0 1 1.4 0l.934.6a1.3 1.3 0 0 0 1.4 0l.933-.6A1.3 1.3 0 0 1 19 2a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1 1.3 1.3 0 0 1-.7-.2l-.933-.6a1.3 1.3 0 0 0-1.4 0l-.934.6a1.3 1.3 0 0 1-1.4 0l-.933-.6a1.3 1.3 0 0 0-1.4 0l-.933.6a1.3 1.3 0 0 1-1.4 0l-.934-.6a1.3 1.3 0 0 0-1.4 0l-.933.6a1.3 1.3 0 0 1-.7.2 1 1 0 0 1-1-1z\"/>",
+ "userplus": "<path d=\"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2\"/><circle cx=\"9\" cy=\"7\" r=\"4\"/><line x1=\"19\" x2=\"19\" y1=\"8\" y2=\"14\"/><line x1=\"22\" x2=\"16\" y1=\"11\" y2=\"11\"/>",
+ "hourglass": "<path d=\"M5 22h14\"/><path d=\"M5 2h14\"/><path d=\"M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22\"/><path d=\"M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2\"/>",
  "paddle": "<path d=\"M15.5 15.5c3-1.3 5.2-4.8 3-9s-6.6-5-10-3-5 6.8-2.7 10L3 18l3 3 4.5-3.8c1.8.6 3.5.1 5-1.7Z\"/><path d=\"m6 9 10 7\"/><circle cx=\"20\" cy=\"20\" r=\"2\"/>"
 };
 const icon = name => {
@@ -127,7 +130,7 @@ const relative = v => { const m=Math.max(0,Math.floor((Date.now()-Number(v))/600
 const names = {apps:'All apps',operations:'Operations',monitoring:'Monitoring',backups:'Backups',overview:'Overview',projects:'All projects',tennis:'Table Tennis Bot',settings:'Settings'};
 function storageGet(kind,key) { try { return window[kind].getItem(key); } catch { return null; } }
 function storageSet(kind,key,value) { try { if(value===null)window[kind].removeItem(key);else window[kind].setItem(key,value); } catch {} }
-const state = {apps:null,changes:[],releases:[],releaseEvents:[],appsError:'',appPlatforms:null,platform:'all',appSlug:'',logFilter:'all',session:null,projects:null,bot:null,botError:'',syncError:'',page:'overview',query:'',group:'all',status:'all',favorites:false,sort:'pinned',view:storageGet('localStorage','project-view')==='grid'?'grid':'list',botTab:'overview',selected:null,dirty:false,recentAction:null};
+const state = {apps:null,changes:[],releases:[],releaseEvents:[],purchases:[],appsError:'',appPlatforms:null,platform:'all',appSlug:'',logFilter:'all',session:null,projects:null,bot:null,botError:'',syncError:'',page:'overview',query:'',group:'all',status:'all',favorites:false,sort:'pinned',view:storageGet('localStorage','project-view')==='grid'?'grid':'list',botTab:'overview',selected:null,dirty:false,recentAction:null};
 let setupToken = new URLSearchParams(location.hash.slice(1)).get('setup') || storageGet('sessionStorage','owner-setup');
 if (new URLSearchParams(location.hash.slice(1)).has('setup')) {
  storageSet('sessionStorage','owner-setup',setupToken);
@@ -154,7 +157,7 @@ function route() {
   state.status=['running','attention'].includes(params.get('status'))?params.get('status'):'all';
   state.favorites=params.get('pinned')==='1'; state.sort=['name','status'].includes(params.get('sort'))?params.get('sort'):'pinned';
  }
- if(state.page==='apps'){state.appSlug=params.get('app')||'';state.logFilter=['releases'].includes(params.get('show'))?params.get('show'):'all';state.platform=/^[a-z]{2,10}$/.test(params.get('platform')||'')?params.get('platform'):'all';}
+ if(state.page==='apps'){state.appSlug=params.get('app')||'';state.logFilter=['releases','purchases'].includes(params.get('show'))?params.get('show'):'all';state.platform=/^[a-z]{2,10}$/.test(params.get('platform')||'')?params.get('platform'):'all';}
  if(state.page==='tennis')state.botTab=['claims','feedback','profiles'].includes(params.get('tab'))?params.get('tab'):'overview';
 }
 function projectsHref(overrides={}) {
@@ -181,7 +184,7 @@ function setMenu(open,restoreFocus=false) {
 }
 function endSession(message='') {
  authEpoch++;state.session=null;state.projects=null;state.bot=null;state.selected=null;state.dirty=false;state.saving=false;
- state.syncError='';state.botError='';state.apps=null;state.changes=[];state.releases=[];state.releaseEvents=[];state.appsError='';state.recentAction=null;state.securityCodes=null;state.enrollment=null;state.featureData=null;state.security=null;state.securityBusy=false;state.securityRetryUntil=0;
+ state.syncError='';state.botError='';state.apps=null;state.changes=[];state.releases=[];state.releaseEvents=[];state.purchases=[];state.appsError='';state.recentAction=null;state.securityCodes=null;state.enrollment=null;state.featureData=null;state.security=null;state.securityBusy=false;state.securityRetryUntil=0;
  detailGeneration++;detailLogs='';document.querySelectorAll('dialog[open]').forEach(d=>d.close());$('#project-body').replaceChildren();$('#main').replaceChildren();$('#project-dialog-title').textContent='';$('#feature-dialog-body').replaceChildren();$('#confirm-text').textContent='';$('#confirm-error').textContent='';setMenu(false);
  renderAuth(false);if(message)toast(message,true);
 }
@@ -648,8 +651,8 @@ function clock(ms){return new Date(Number(ms)).toLocaleTimeString(undefined,{hou
 function platformsOf(c){return String(c.platforms||'').split(',').filter(Boolean);}
 function platformChips(keys){return keys.map(k=>`<span class="platform-chip platform-${esc(k)}">${esc(PLATFORMS[k]||k)}</span>`).join('');}
 const expandedChanges=new Set();
-async function loadApps(){const [apps,changes,releases]=await Promise.all([api('/api/apps'),api('/api/changes?limit=1500'),api('/api/releases?limit=1500')]);return {apps:apps.apps,platforms:apps.platforms,changes:changes.changes,releases:releases.releases,events:releases.events};}
-function applyApps(value){state.apps=value.apps;state.appPlatforms=value.platforms;state.changes=value.changes||[];state.releases=value.releases||[];state.releaseEvents=value.events||[];}
+async function loadApps(){const [apps,changes,releases,purchases]=await Promise.all([api('/api/apps'),api('/api/changes?limit=1500'),api('/api/releases?limit=1500'),api('/api/purchases')]);return {apps:apps.apps,platforms:apps.platforms,changes:changes.changes,releases:releases.releases,events:releases.events,purchases:purchases.purchases};}
+function applyApps(value){state.apps=value.apps;state.appPlatforms=value.platforms;state.changes=value.changes||[];state.releases=value.releases||[];state.releaseEvents=value.events||[];state.purchases=value.purchases||[];}
 async function refreshApps(){
  const epoch=authEpoch;
  try{const value=await loadApps();if(epoch!==authEpoch||!state.session?.authenticated)return;applyApps(value);state.appsError='';}
@@ -667,8 +670,9 @@ function releaseOf(e){return state.releases.find(r=>Number(r.id)===Number(e.rele
 /** The whole log for some apps as one list: changes and release events, filtered by platform and view. */
 function timeline(apps){
  const ids=new Set(apps.map(a=>Number(a.id))),view=state.logFilter,items=[];
- if(view!=='releases')for(const c of state.changes)if(ids.has(Number(c.appId))&&onPlatform(platformsOf(c))&&view==='all')items.push({kind:'change',day:changeDay(c),at:Number(c.at),item:c});
+ if(view==='all')for(const c of state.changes)if(ids.has(Number(c.appId))&&onPlatform(platformsOf(c))&&view==='all')items.push({kind:'change',day:changeDay(c),at:Number(c.at),item:c});
  if(view==='all'||view==='releases')for(const e of state.releaseEvents)if(!(Number(e.baseline)&&!Number(e.dated))&&ids.has(Number(e.appId))&&onPlatform([e.platform]))items.push({kind:'release',day:localDay(e.at),at:Number(e.at),item:e});
+ if((view==='all'||view==='purchases')&&state.platform==='all')for(const p of state.purchases)if(ids.has(Number(p.appId))&&(Number(p.revenue)||Number(p.transactions)||Number(p.trials)||Number(p.refunds)))items.push({kind:'purchases',day:p.day,at:Date.parse(`${p.day}T23:59:59Z`),item:p});
  return items;
 }
 const TYPES={feature:['Feature','sparkles'],fix:['Fix','bug'],perf:['Performance','gauge'],ui:['Design','palette'],l10n:['Localization','languages'],aso:['ASO','search'],monetization:['Monetization','dollar'],release:['Version','tag'],refactor:['Refactor','code'],tests:['Tests','testtube'],docs:['Docs','book'],tooling:['Tooling','wrench'],marketing:['Marketing','megaphone'],revert:['Revert','undo']};
@@ -745,8 +749,9 @@ function logRows(list,scope){
  if(!list.length)return '';
  const quiet=new Map();
  for(const x of list)if(x.kind==='change'&&x.item.minor){const t=x.item.type||'feature';if(!quiet.has(t))quiet.set(t,[]);quiet.get(t).push(x.item);}
- const grouped=new Set([...quiet.entries()].filter(([,v])=>v.length>1).map(([t])=>t)),rows=[],stores=[],quietRows=[];
+ const grouped=new Set([...quiet.entries()].filter(([,v])=>v.length>1).map(([t])=>t)),rows=[],stores=[],quietRows=[],money=[];
  for(const x of list){
+  if(x.kind==='purchases'){money.push(purchasesRow(x.item));continue;}
   if(x.kind==='release'){stores.push(releaseRow(x.item,false));continue;}
   const c=x.item,t=c.type||'feature';
   if(!c.minor){rows.push(changeRow(c,false));continue;}
@@ -755,12 +760,12 @@ function logRows(list,scope){
   const items=quiet.get(t),key=`${scope}|${t}`,open=openGroups.has(key),[label]=TYPES[t]||TYPES.feature;
   quietRows.push(`<div class="change-group"><button class="change-group-head" data-group="${esc(key)}" aria-expanded="${open}">${typeChip(t)}<strong>${plural(items.length,'change')}</strong><span class="change-group-preview">${items.map(i=>esc(i.title)).join(' · ')}</span>${icon('chevron')}</button><div class="change-group-body" ${open?'':'hidden'} aria-label="${esc(label)} changes">${items.map(i=>changeRow(i,false)).join('')}</div></div>`);
  }
- return `<div class="card change-list">${[...rows,...stores,...quietRows].join('')}</div>`;
+ return `<div class="card change-list">${[...money,...rows,...stores,...quietRows].join('')}</div>`;
 }
 function changeLog(items,showApp,keys=[]){
  const view=state.logFilter,days=new Map();
  for(const x of items){if(!days.has(x.day))days.set(x.day,[]);days.get(x.day).push(x);}
- const views=`<div class="toggle" role="group" aria-label="Show">${[['all','All'],['releases','Releases']].map(([k,l])=>`<button data-log-filter="${k}" class="${view===k?'active':''}" aria-pressed="${view===k}">${l}</button>`).join('')}</div>`;
+ const views=`<div class="toggle" role="group" aria-label="Show">${[['all','All'],['releases','Releases'],['purchases','Purchases']].map(([k,l])=>`<button data-log-filter="${k}" class="${view===k?'active':''}" aria-pressed="${view===k}">${l}</button>`).join('')}</div>`;
  const groups=[...days.entries()].sort(([a],[b])=>b.localeCompare(a)).map(([day,list])=>{
   const merged=mergeReleases(list.sort((a,b)=>b.at-a.at)),hero=merged.filter(x=>x.kind==='release'&&x.prod),rest=merged.filter(x=>!(x.kind==='release'&&x.prod));
   // On the dashboard each day is split by app, so rows don't repeat the app.
@@ -768,7 +773,7 @@ function changeLog(items,showApp,keys=[]){
   const body=showApp?apps.map(id=>{const a=appById(id),own=rest.filter(x=>Number(x.item.appId)===id);return `<div class="app-group"><div class="app-group-head">${appTag(a)}</div>${logRows(own,`${day}|${id}`)}</div>`;}).join(''):logRows(rest,day);
   return `<section class="day-group" aria-labelledby="day-${day}"><div class="day-head"><h3 id="day-${day}">${esc(dayLabel(day))}</h3></div>${hero.map(x=>releaseHero(x.item,showApp)).join('')}${body}</section>`;
  }).join('');
- const none=view==='releases'?empty('No releases yet','','download'):empty('Nothing yet','Link a repository or store IDs in Edit app.','calendar');
+ const none=view==='releases'?empty('No releases yet','','download'):view==='purchases'?empty(state.platform==='all'?'No purchases yet':'Purchases cover all platforms','','dollar'):empty('Nothing yet','Link a repository or store IDs in Edit app.','calendar');
  return `<section class="change-log"><div class="log-toolbar">${platformToggle(keys)}${views}</div>${groups||`<div class="card">${none}</div>`}</section>`;
 }
 function appTag(a){return a?`<a class="app-tag" href="${esc(appsHref({appSlug:a.slug,logFilter:'all'}))}" title="${esc(a.name)}">${appMark(a,'tiny')}<span>${esc(a.name)}</span></a>`:'';}
@@ -777,6 +782,11 @@ function changeRow(c,showApp){
  const repo=a&&a.repos.length>1?`${String(c.repo).split('/')[1]} `:'';
  const source=c.source==='git'?`<a class="text-link" href="${esc(c.url)}" target="_blank" rel="noopener noreferrer" title="Open commit">${icon('commit')}${esc(repo)}${esc(String(c.sha||'').slice(0,7))}</a>`:'';
  return `<article class="change-row ${c.marked?'marked':''}"><button class="mark-toggle" data-mark="${id}" aria-pressed="${!!c.marked}" aria-label="${c.marked?'Unmark':'Mark'} ${esc(c.title)}" title="${c.marked?'Marked':'Mark'}">${icon(c.marked?'circlecheck':'circle')}</button><div class="change-main"><div class="change-title">${typeChip(c.type)}<strong>${esc(c.title)}</strong>${long?`<button class="icon-button expand ${open?'open':''}" data-expand="${id}" aria-expanded="${open}" aria-controls="details-${id}" aria-label="${open?'Hide':'Show'} details">${icon('chevron')}</button>`:''}</div>${details?`<p class="change-details" id="details-${id}" ${open?'':'hidden'}>${esc(details)}</p>`:''}<p class="change-meta">${showApp?appTag(a):''}${platformChips(platformsOf(c))}${c.author?`<span class="author" title="Author">${icon('user')}${esc(c.author)}</span>`:''}${c.coauthors?`<span class="author" title="Co-author">${icon('bot')}${esc(c.coauthors)}</span>`:''}${source}<span>${esc(clock(c.at))}</span></p></div></article>`;
+}
+function purchasesRow(p){
+ const money=new Intl.NumberFormat(undefined,{style:'currency',currency:p.currency||'USD',maximumFractionDigits:2}).format(Number(p.revenue)||0);
+ const part=(ic,n,word,title)=>Number(n)?`<span class="purchase-part" title="${esc(title)}">${icon(ic)}${plural(n,word)}</span>`:'';
+ return `<article class="change-row purchases-row"><div class="change-main"><div class="change-title">${chip('purchases','Purchases','dollar')}<strong>${esc(money)}</strong>${part('receipt',p.transactions,'purchase','Paid transactions')}${part('userplus',p.subscriptions,'new subscription','New paid subscriptions')}${part('hourglass',p.trials,'trial','Trials started')}${part('undo',p.refunds,'refund','Refunded transactions')}${Number(p.incomplete)?'<span class="muted">so far</span>':''}</div></div></article>`;
 }
 function releaseWhat(e){return `${esc(e.version||'')}${e.builds.length?` <span class="muted">(${e.builds.map(esc).join(', ')})</span>`:''}`;}
 function releaseLink(e){return e.url?`<a class="text-link" href="${esc(e.url)}" target="_blank" rel="noopener noreferrer" title="Open in ${e.store==='play'?'Google Play':'App Store Connect'}" aria-label="Open in ${e.store==='play'?'Google Play':'App Store Connect'}">${icon('external')}</a>`:'';}
