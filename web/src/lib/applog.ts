@@ -179,21 +179,57 @@ export function liveVersion(data: AppsData, app: App, platform: string) {
   return rel.find((x) => x.store === "app_store" && LIVE.has(x.status)) ?? rel.find((x) => x.store === "direct" && x.status === "published")
 }
 
-export function platformRows(data: AppsData, app: App, platform: string) {
+/** One thing to know about a platform's releases: "Live 1.11", "Next 1.12 in review", "TestFlight 1.12 (323)". */
+export type ReleaseFact = { label: string; version: string; build: string; note: string; tone: Tone }
+const SHORT_STATUS: Record<string, string> = {
+  PREPARE_FOR_SUBMISSION: "preparing", READY_FOR_REVIEW: "ready for review", WAITING_FOR_REVIEW: "waiting for review", IN_REVIEW: "in review",
+  PENDING_DEVELOPER_RELEASE: "approved, waiting for you", PENDING_APPLE_RELEASE: "approved", ACCEPTED: "approved", PROCESSING_FOR_DISTRIBUTION: "releasing",
+  REJECTED: "rejected", METADATA_REJECTED: "metadata rejected", DEVELOPER_REJECTED: "pulled from review", INVALID_BINARY: "invalid binary",
+  PROCESSING: "processing", FAILED: "processing failed", INVALID: "invalid", inProgress: "rolling out", halted: "halted", draft: "draft",
+}
+/** A status worth mentioning; normal end states (released, ready to test) say nothing. */
+function note(r: Release) {
+  const [word, ...rest] = String(r.status || "").split(" ")
+  const text = SHORT_STATUS[word]
+  return text ? { note: [text, ...rest].join(" "), tone: statusTone(r.status, r) } : { note: "", tone: "neutral" as Tone }
+}
+const fact = (label: string, r: Release, withNote = true): ReleaseFact => ({ label, version: r.version, build: r.build, ...(withNote ? note(r) : { note: "", tone: "neutral" as Tone }) })
+
+/**
+ * What a platform has out and coming: the live version, the next one with its review state, and test builds only
+ * when they differ from what is live. Google Play tracks that carry the production build are left out.
+ */
+export function platformFacts(data: AppsData, app: App, platform: string): ReleaseFact[] {
   const rel = data.releases.filter((r) => r.appId === app.id && r.platform === platform).sort((x, y) => y.created - x.created)
+  const facts: ReleaseFact[] = []
   if (platform === "android") {
-    const tracks = [...new Set(rel.filter((r) => r.store === "play").map((r) => r.track))]
-    return ["production", "beta", "alpha", "internal", ...tracks].filter((t, i, all) => tracks.includes(t) && all.indexOf(t) === i)
-      .map((t) => ({ label: TRACKS[t] || t, release: rel.find((r) => r.store === "play" && r.track === t) }))
+    const play = rel.filter((r) => r.store === "play"), production = play.find((r) => r.track === "production")
+    if (production) facts.push({ ...fact("Live", production), ...(isProduction(production) ? { note: "", tone: "neutral" as Tone } : note(production)) })
+    for (const track of ["beta", "alpha", "internal"]) {
+      const r = play.find((x) => x.track === track)
+      if (r && (!production || r.build !== production.build)) facts.push(fact(({ beta: "Open test", alpha: "Closed test", internal: "Internal" } as Record<string, string>)[track], r))
+    }
+    return facts
   }
   const versions = rel.filter((r) => r.store === "app_store"), live = versions.find((r) => LIVE.has(r.status))
   const next = versions.find((r) => !LIVE.has(r.status) && !["REPLACED_WITH_NEW_VERSION", "REMOVED_FROM_SALE", "DEVELOPER_REMOVED_FROM_SALE"].includes(r.status) && (!live || r.created > live.created))
-  const build = rel.find((r) => r.store === "testflight"), direct = rel.find((r) => r.store === "direct" && r.status === "published")
-  if (!versions.length && !build && !direct) return []
-  return [
-    ...(versions.length || build ? [{ label: "App Store", release: live }, ...(next ? [{ label: "Next", release: next }] : []), { label: "TestFlight", release: build }] : []),
-    ...(direct ? [{ label: "Direct download", release: direct }] : []),
-  ]
+  const build = rel.find((r) => r.store === "testflight" && r.status !== "EXPIRED"), direct = rel.find((r) => r.store === "direct" && r.status === "published")
+  if (live) facts.push(fact("Live", live, false))
+  if (next) facts.push({ ...fact("Next", next), build: build && build.version === next.version ? build.build : "" })
+  if (build && build.version !== live?.version && build.version !== next?.version) facts.push(fact("TestFlight", build))
+  if (direct) facts.push(fact(live ? "Direct" : "Live", direct, false))
+  return facts
+}
+
+/** Platforms with the same releases (an iPhone and Mac app shipped together) share one line. */
+export function releaseLines(data: AppsData, app: App) {
+  const lines: { platforms: string[]; facts: ReleaseFact[] }[] = []
+  for (const p of app.platformKeys) {
+    const facts = platformFacts(data, app, p), key = JSON.stringify(facts)
+    const same = lines.find((l) => JSON.stringify(l.facts) === key)
+    if (same) same.platforms.push(p); else lines.push({ platforms: [p], facts })
+  }
+  return lines
 }
 
 /** Which imports have stopped arriving, by how long each normally takes. */

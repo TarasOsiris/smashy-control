@@ -1,5 +1,5 @@
 import { Apple, CircleAlert, FolderGit2, Globe, Pencil, Play, Plus, RefreshCw } from "lucide-react"
-import { LOG_VIEWS, PLATFORM_ORDER, PLATFORMS, isProduction, liveVersion, platformRows, staleImports, statusLabel, statusTone, timeline, type App, type AppsData, type LogView } from "@/lib/applog"
+import { LOG_VIEWS, PLATFORM_ORDER, PLATFORMS, liveVersion, releaseLines, staleImports, timeline, type App, type AppsData, type LogView } from "@/lib/applog"
 import { relative } from "@/lib/format"
 import { useAppsData, useRefreshAll } from "@/lib/queries"
 import { href, navigate, useRoute } from "@/lib/router"
@@ -7,11 +7,10 @@ import { useSession } from "@/lib/session"
 import { cn } from "@/lib/utils"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
-import { Card } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { AppIcon } from "@/components/app-icon"
-import { PlatformChip, StatusPill } from "@/components/chips"
+import { PlatformChip } from "@/components/chips"
 import { PageHeader } from "@/components/page-header"
 import { useToast } from "@/components/toaster"
 import { AppFormDialog } from "./app-form"
@@ -90,20 +89,25 @@ function Dashboard({ data }: { data: AppsData }) {
   )
 }
 
-function PlatformCard({ app, data, platform, selected, onSelect }: { app: App; data: AppsData; platform: string; selected: boolean; onSelect: () => void }) {
-  const rows = platformRows(data, app, platform)
+/** One line per platform (or group of identical platforms): live version, what is next and test builds. */
+function Releases({ app, data }: { app: App; data: AppsData }) {
+  const lines = releaseLines(data, app)
+  const tint: Record<string, string> = { pending: "text-amber-700 dark:text-amber-300", bad: "text-destructive", ready: "text-sky-700 dark:text-sky-300", live: "text-emerald-700 dark:text-emerald-300", neutral: "text-muted-foreground" }
   return (
-    <button type="button" data-platform={platform} aria-pressed={selected} onClick={onSelect} className="platform-card text-left">
-      <Card className={cn("h-full gap-2 p-4 transition-colors hover:border-foreground/20", selected && "border-primary ring-1 ring-primary")}>
-        <span className="self-start"><PlatformChip platform={platform} /></span>
-        {rows.length ? rows.map(({ label, release }) => (
-          <div key={label} className="flex items-baseline justify-between gap-3 border-t pt-2 text-sm">
-            <span className="text-muted-foreground">{label}</span>
-            {release ? <span className="flex flex-wrap items-baseline justify-end gap-1.5"><b className="font-semibold">{release.version || "—"}</b>{release.build && <span className="text-muted-foreground">({release.build})</span>}{!isProduction(release) && <StatusPill tone={statusTone(release.status, release)}>{statusLabel(release.status)}</StatusPill>}</span> : <span className="text-muted-foreground">—</span>}
-          </div>
-        )) : <p className="text-sm text-muted-foreground">{platform === "android" ? (app.playPackage ? "Waiting for Google Play." : "Add the Play package in the app's settings.") : (app.ascId || app.appcast ? "Waiting for the next store import." : "Add the App Store ID or an appcast in the app's settings.")}</p>}
-      </Card>
-    </button>
+    <div className="release-lines mb-5 divide-y rounded-lg border text-sm">
+      {lines.map(({ platforms, facts }) => (
+        <div key={platforms.join()} data-platforms={platforms.join(",")} className="flex flex-wrap items-center gap-x-5 gap-y-1 px-3 py-2">
+          <span className="flex w-28 shrink-0 gap-1">{platforms.map((p) => <PlatformChip key={p} platform={p} />)}</span>
+          {facts.length ? facts.map((f) => (
+            <span key={f.label} className="whitespace-nowrap">
+              <span className="text-muted-foreground">{f.label}</span> <b className="font-semibold tabular-nums">{f.version || "—"}</b>
+              {f.build && <span className="text-muted-foreground tabular-nums"> ({f.build})</span>}
+              {f.note && <span className={cn("ml-1.5", tint[f.tone])}>{f.note}</span>}
+            </span>
+          )) : <span className="text-muted-foreground">{platforms.includes("android") ? (app.playPackage ? "Waiting for Google Play." : "Add the Play package in the app's settings.") : app.ascId || app.appcast ? "Waiting for the next store import." : "Add the App Store ID or an appcast in the app's settings."}</span>}
+        </div>
+      ))}
+    </div>
   )
 }
 
@@ -127,9 +131,7 @@ function AppDetail({ app, data }: { app: App; data: AppsData }) {
   return (
     <>
       <PageHeader title={app.name} icon={<AppIcon app={app} className="size-11" />} actions={actions} />
-      <div className="mb-6 grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
-        {app.platformKeys.map((k) => <PlatformCard key={k} app={app} data={data} platform={k} selected={platform === k} onSelect={() => set({ platform: platform === k ? "all" : k })} />)}
-      </div>
+      <Releases app={app} data={data} />
       <LogToolbar platforms={app.platformKeys} platform={platform} view={view} onPlatform={(p) => set({ platform: p })} onView={(v) => set({ show: v })} />
       <DailyLog key={`${app.id}-${platform}-${view}`} items={timeline(data, ids, platform, view)} data={data} perApp={false} view={view} platform={platform} appIds={ids} />
     </>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { byDay, customerName, customerUrl, daySummary, entries, isProduction, liveVersion, markable, platformRows, productName, splitGuide, staleImports, statusLabel, statusTone, timeline, type AppsData } from "@/lib/applog"
+import { byDay, customerName, customerUrl, daySummary, entries, isProduction, liveVersion, markable, platformFacts, releaseLines, productName, splitGuide, staleImports, statusLabel, statusTone, timeline, type AppsData } from "@/lib/applog"
 import { apps, changes, purchases, releases } from "./fixtures"
 
 const data = (): AppsData => ({ ...apps(), ...changes(), ...releases(), ...purchases() } as unknown as AppsData)
@@ -56,7 +56,8 @@ describe("app log", () => {
   it("shows direct downloads beside the Mac App Store", () => {
     const d = data(), app = d.apps[0]
     expect(liveVersion(d, app, "mac")?.version).toBe("1.13")
-    expect(platformRows(d, app, "mac").map((r) => r.label)).toEqual(["Direct download"])
+    expect(platformFacts(d, app, "mac").map((f) => [f.label, f.version])).toEqual([["Live", "1.13"]])
+    expect(platformFacts(d, app, "ios").map((f) => [f.label, f.version, f.note])).toEqual([["Live", "1.11", ""], ["Next", "1.12", "waiting for review"]])
   })
   it("shows Play releases dated by their version-bump commit", () => {
     const d = data(); d.events[2] = { ...d.events[2], dated: 2, baseline: 0 }
@@ -107,5 +108,17 @@ describe("marks", () => {
     for (const type of ["release", "tests", "docs", "tooling", "aso", "marketing", "refactor"]) expect(markable({ type, details: "" })).toBe(false)
     expect(markable({ type: "feature", details: "How to test: nothing to test — internal refactor" })).toBe(false)
     expect(markable({ type: "refactor", details: "How to test:\nWhere: iOS › Settings\n1. Open Settings.\nExpect: It opens." })).toBe(true)
+  })
+})
+
+describe("release lines", () => {
+  it("leave out builds that match what is live and group identical platforms", () => {
+    const d = data(), app = d.apps[0]
+    d.releases = d.releases.filter((r) => r.store !== "direct")
+    d.releases.push({ ...d.releases[0], id: 7, platform: "mac" }, { ...d.releases[1], id: 8, platform: "mac" })
+    d.releases.push({ ...d.releases[2], id: 9, track: "internal" }, { ...d.releases[2], id: 10, track: "beta", version: "0.1.19", build: "28", status: "completed", created: Date.now() })
+    const lines = releaseLines(d, app)
+    expect(lines.map((l) => l.platforms)).toEqual([["ios", "mac"], ["android"]])
+    expect(lines[1].facts.map((f) => [f.label, f.version, f.build])).toEqual([["Live", "0.1.18", "27"], ["Open test", "0.1.19", "28"]])
   })
 })

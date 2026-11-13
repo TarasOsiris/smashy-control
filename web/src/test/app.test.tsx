@@ -99,7 +99,8 @@ describe("apps", () => {
     const calls = mockApi(routes())
     await renderApp("#apps?app=captions-bro")
     const user = userEvent.setup()
-    expect(await screen.findByText("iOS", { selector: ".platform-card *" })).toBeInTheDocument()
+    expect(await screen.findByText("iOS", { selector: ".release-lines *" })).toBeInTheDocument()
+    expect(document.querySelector('[data-platforms="ios"]')?.textContent).toMatch(/Live 1\.11.*Next 1\.12.*waiting for review/)
     expect(screen.getByRole("heading", { name: "Captions Bro" })).toBeInTheDocument()
     expect(document.querySelector("#crumb")).toHaveTextContent("Captions Bro")
     const group = document.querySelector(".change-group")!
