@@ -7,7 +7,7 @@ import {
 } from "lucide-react"
 import { api } from "@/lib/api"
 import {
-  byDay, customerName, customerUrl, daySummary, entries, platformsOf, productName, purchasesByDay, splitGuide, STORES, statusLabel, statusTone, TRACKS,
+  byDay, customerName, customerUrl, daySummary, entries, markable, platformsOf, productName, purchasesByDay, splitGuide, STORES, statusLabel, statusTone, TRACKS,
   type App, type AppsData, type Change, type CustomerEvent, type Entry, type LogItem, type LogView, type MergedRelease, type Purchase, type TestGuide,
 } from "@/lib/applog"
 import { clock, dayLabel, money, plural, time } from "@/lib/format"
@@ -159,11 +159,11 @@ function ChangeRow({ change, app, perApp, last, nested }: { change: Change; app?
           {nested && <span>{clock(change.at)}</span>}
         </div>
       </div>
-      <button type="button" data-mark={change.id} aria-pressed={change.marked} disabled={mark.isPending}
+      {markable(change) && <button type="button" data-mark={change.id} aria-pressed={change.marked} disabled={mark.isPending}
         aria-label={`${change.marked ? "Unmark" : "Mark"} ${change.title}`} title={change.marked ? "Marked — click to unmark" : guide && !guide.none ? "Mark as tested" : "Mark as checked"} onClick={() => mark.mutate(!change.marked)}
         className={cn("mt-1 shrink-0 self-start rounded-md p-0.5 text-muted-foreground/50 transition-colors hover:text-foreground", change.marked && "text-emerald-600 dark:text-emerald-400")}>
         {change.marked ? <CircleCheck className="size-5" /> : <Circle className="size-5" />}
-      </button>
+      </button>}
     </article>
   )
   return nested ? <div className="py-2.5 pl-3">{body}</div> : <Row at={change.at} node={Icon} tint={tint} last={last}>{body}</Row>

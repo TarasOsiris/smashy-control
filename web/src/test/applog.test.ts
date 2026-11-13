@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { byDay, customerName, customerUrl, daySummary, entries, isProduction, liveVersion, platformRows, productName, splitGuide, staleImports, statusLabel, statusTone, timeline, type AppsData } from "@/lib/applog"
+import { byDay, customerName, customerUrl, daySummary, entries, isProduction, liveVersion, markable, platformRows, productName, splitGuide, staleImports, statusLabel, statusTone, timeline, type AppsData } from "@/lib/applog"
 import { apps, changes, purchases, releases } from "./fixtures"
 
 const data = (): AppsData => ({ ...apps(), ...changes(), ...releases(), ...purchases() } as unknown as AppsData)
@@ -97,5 +97,15 @@ describe("testing guides", () => {
     expect(splitGuide("How to test: n/a").guide?.none).toBe("Nothing to test by hand.")
     expect(splitGuide("We should test this later.\nTesting the waters").guide).toBeNull()
     expect(splitGuide("Plain body").text).toBe("Plain body")
+  })
+})
+
+describe("marks", () => {
+  it("are offered only for changes with something to check", () => {
+    expect(markable({ type: "feature", details: "" })).toBe(true)
+    expect(markable({ type: "fix", details: "" })).toBe(true)
+    for (const type of ["release", "tests", "docs", "tooling", "aso", "marketing", "refactor"]) expect(markable({ type, details: "" })).toBe(false)
+    expect(markable({ type: "feature", details: "How to test: nothing to test — internal refactor" })).toBe(false)
+    expect(markable({ type: "refactor", details: "How to test:\nWhere: iOS › Settings\n1. Open Settings.\nExpect: It opens." })).toBe(true)
   })
 })

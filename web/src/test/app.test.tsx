@@ -107,6 +107,7 @@ describe("apps", () => {
     expect(screen.queryByText("Store keywords for 1.12")).toBeNull()
     await user.click(within(group as HTMLElement).getByRole("button"))
     expect(screen.getByText("Store keywords for 1.12")).toBeInTheDocument()
+    expect(document.querySelector('[data-mark="15"]')).toBeNull()
     await user.click(screen.getByRole("button", { name: /^Mark .*Karaoke/ }))
     await waitFor(() => expect(calls.some((c) => c.path === "/api/changes/11")).toBe(true))
     const call = calls.find((c) => c.path === "/api/changes/11")!

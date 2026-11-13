@@ -246,3 +246,15 @@ export function splitGuide(details: string): { text: string; guide: TestGuide | 
   if (!guide.none && !guide.where.length && !guide.steps.length && !guide.expect.length) return { text: details, guide: null }
   return { text: lines.slice(0, start).join("\n").trim(), guide }
 }
+
+/** Change types that add nothing a person can try in the app: version bumps, tests, docs, tooling, store listing, marketing, refactors. */
+const UNTESTABLE = new Set(["release", "tests", "docs", "tooling", "aso", "marketing", "refactor"])
+/**
+ * Whether a change gets a mark toggle: only when it introduces something to check. A commit's own testing guide decides
+ * first ("nothing to test" never, real steps always); otherwise technical change types have none.
+ */
+export function markable(change: Pick<Change, "type" | "details">) {
+  const { guide } = splitGuide(change.details)
+  if (guide) return !guide.none
+  return !UNTESTABLE.has(change.type)
+}
