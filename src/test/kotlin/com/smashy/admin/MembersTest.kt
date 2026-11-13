@@ -1,0 +1,82 @@
+package com.smashy.admin
+
+import io.ktor.client.request.*
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.*
+import io.ktor.server.testing.testApplication
+import kotlinx.serialization.json.*
+import org.junit.jupiter.api.Test
+import kotlin.test.*
+
+class MembersTest {
+    private val ownerPassword = "owner password for test only"
+    private val memberPassword = "partner password for tests"
+
+    private class Projects : ProjectControl {
+        var calls = 0
+        override suspend fun projects(force: Boolean) = obj("resources" to emptyList<String>(), "groups" to emptyList<String>())
+        override suspend fun action(uuid: String, action: String) { calls++ }
+        override suspend fun logs(uuid: String, container: String) = ""
+    }
+    private class Bot : BotControl {
+        override suspend fun overview() = obj(); override suspend fun decide(id: Long, decision: String) = obj()
+        override suspend fun backup() = byteArrayOf(); override suspend fun operatorAlert(text: String) {}
+    }
+
+    @Test fun `invites are single use, expire, and reset on re-invite`() {
+        Store(":memory:").use { db ->
+            val t = randomToken(); db.prepareSetup(t); check(db.setup(t, "owner", ownerPassword))
+            assertFailsWith<IllegalArgumentException> { db.inviteMember("owner", "apps") }
+            assertFailsWith<IllegalArgumentException> { db.inviteMember("not valid name!", "apps") }
+            val expired = db.inviteMember("partner@example.com", "apps", now = 0)
+            assertNull(db.acceptInvite(expired, memberPassword))
+            val invite = db.inviteMember("partner@example.com", "apps")
+            assertFailsWith<IllegalArgumentException> { db.acceptInvite(invite, "short") }
+            val id = assertNotNull(db.acceptInvite(invite, memberPassword))
+            assertNull(db.acceptInvite(invite, memberPassword))
+            assertEquals(id, db.memberLogin("partner@example.com", memberPassword)); assertNull(db.memberLogin("partner@example.com", ownerPassword))
+            assertFalse(db.passwordMatches("partner@example.com", memberPassword))
+            val session = db.newSession(member = id); assertTrue(db.session(session))
+            db.inviteMember("partner@example.com", "apps")
+            assertFalse(db.session(session)); assertNull(db.memberLogin("partner@example.com", memberPassword))
+            assertTrue(db.removeMember("partner@example.com")); assertTrue(db.members().isEmpty())
+        }
+    }
+
+    @Test fun `members only reach the app log and can only mark changes`() = testApplication {
+        Store(":memory:").use { db ->
+            val t = randomToken(); db.prepareSetup(t); check(db.setup(t, "owner", ownerPassword))
+            val p = Projects()
+            application { adminModule(db, p, Bot(), "https://admin.test") }
+            val invite = db.inviteMember("partner@example.com", "apps")
+            fun HttpRequestBuilder.write(cookie: String? = null, csrf: String? = null) {
+                header("Origin", "https://admin.test"); header("X-Admin-Request", "1"); contentType(ContentType.Application.Json)
+                if (cookie != null) header(HttpHeaders.Cookie, cookie); if (csrf != null) header("X-CSRF-Token", csrf)
+            }
+            assertEquals(HttpStatusCode.Forbidden, client.post("/api/invite") { write(); setBody(obj("token" to "wrong", "password" to memberPassword).toString()) }.status)
+            assertEquals(HttpStatusCode.OK, client.post("/api/invite") { write(); setBody(obj("token" to invite, "password" to memberPassword).toString()) }.status)
+            val login = client.post("/api/login") { write(); setBody(obj("username" to "partner@example.com", "password" to memberPassword).toString()) }
+            assertEquals(HttpStatusCode.OK, login.status, login.bodyAsText())
+            val token = Regex("admin_session=([^;]+)").find(login.headers.getAll(HttpHeaders.SetCookie)!!.joinToString())!!.groupValues[1]
+            val cookie = "admin_session=$token"; val csrf = digest("csrf:$token")
+            val session = Json.parseToJsonElement(client.get("/api/session") { header(HttpHeaders.Cookie, cookie) }.bodyAsText()).jsonObject
+            assertEquals("apps", session.str("role")); assertEquals("partner@example.com", session.str("owner"))
+
+            for (path in listOf("/api/apps", "/api/changes", "/api/releases", "/api/purchases")) assertEquals(HttpStatusCode.OK, client.get(path) { header(HttpHeaders.Cookie, cookie) }.status, path)
+            for (path in listOf("/api/projects", "/api/bot", "/api/security", "/api/backups", "/api/monitoring", "/api/operations", "/api/projects/x/logs"))
+                assertEquals(HttpStatusCode.Forbidden, client.get(path) { header(HttpHeaders.Cookie, cookie) }.status, path)
+            for (path in listOf("/api/apps", "/api/apps/1", "/api/apps/1/delete", "/api/password", "/api/projects/x/actions/stop", "/api/backups", "/api/security/key", "/api/bot/backup"))
+                assertEquals(HttpStatusCode.Forbidden, client.post(path) { write(cookie, csrf); setBody("{}") }.status, path)
+            assertEquals(0, p.calls)
+
+            AppLog(db).import(obj("repo" to "TarasOsiris/caption-bro", "commits" to listOf(obj("sha" to "a".repeat(40), "message" to "Widget refresh", "date" to "2026-11-13T09:30:00Z", "parents" to 1))))
+            val id = AppLog(db).changes(1, 10).single().long("id"); AppLog(db).edit(id, obj("platforms" to listOf("mac")))
+            val marked = client.post("/api/changes/$id") { write(cookie, csrf); setBody(obj("marked" to true, "platforms" to emptyList<String>()).toString()) }
+            assertEquals(HttpStatusCode.OK, marked.status, marked.bodyAsText())
+            val change = AppLog(db).change(id); assertEquals(JsonPrimitive(true), change["marked"]); assertEquals("mac", change.str("platforms"))
+
+            assertEquals(HttpStatusCode.OK, client.post("/api/logout") { write(cookie, csrf) }.status)
+            assertEquals(HttpStatusCode.Unauthorized, client.get("/api/apps") { header(HttpHeaders.Cookie, cookie) }.status)
+        }
+    }
+}

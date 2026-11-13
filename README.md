@@ -68,6 +68,17 @@ The Docker build runs the UI and backend tests before producing the nonroot Java
 
 The service joins the existing `coolify` and table tennis bot networks. Coolify manages HTTPS routing to port 8080. A named volume holds `/data/admin.db`, its WAL files, `/data/vault.key`, encrypted snapshots and the owner setup link. Keep it across redeployments. SQLite uses WAL and a busy timeout. The built-in backup manager takes a consistent `VACUUM INTO` snapshot; do not copy just the live `.db` file while the server is writing.
 
+## Members (app log only)
+
+Besides the single owner, invited members can sign in with the `apps` role: they see the Apps pages (log, releases, purchases) and can mark changes. The server enforces this per request; every other API (Coolify, bot, backups, monitoring, settings, editing apps) answers 403 for a member session. Owner password, two-factor and recovery events sign out every session, members included.
+
+```sh
+docker exec project-admin-<service-uuid> /app/bin/project-admin --invite-member partner@example.com
+docker cp project-admin-<service-uuid>:/data/member-invite.url ~/.secrets/project-admin/member-invite.url
+```
+
+The link is single-use and expires in 24 hours; the member chooses a password of at least 14 characters and signs in with their email. Inviting the same address again resets their password and signs them out. `--members` lists members and `--remove-member EMAIL` removes one and ends their sessions.
+
 ## First owner login
 
 On the first start, the server writes `/data/owner-setup.url` with permissions `0600`. It contains a single-use setup link that expires in 24 hours. Retrieve it without placing it in logs:

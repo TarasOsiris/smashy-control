@@ -371,5 +371,9 @@ fun Route.appLogRoutes(log: AppLog, db: Store) {
     get("/api/changes") { call.json(obj("changes" to log.changes(call.app(), call.request.queryParameters["limit"]?.toIntOrNull() ?: 400))) }
     get("/api/purchases") { call.json(obj("purchases" to log.purchases(call.app()))) }
     get("/api/releases") { val app = call.app(); call.json(obj("releases" to log.releases(app), "events" to log.releaseEvents(app, call.request.queryParameters["limit"]?.toIntOrNull() ?: 600))) }
-    post("/api/changes/{id}") { call.json(log.edit(call.id(), call.input())) }
+    post("/api/changes/{id}") {
+        val input = call.input()
+        // Members may only mark changes.
+        call.json(log.edit(call.id(), if (call.attributes.contains(memberKey)) JsonObject(input.filterKeys { it == "marked" }) else input))
+    }
 }

@@ -12,7 +12,7 @@ async function ready(w,selector){for(let i=0;i<100;i++){if(w.document.querySelec
 function setup(hash='',signedIn=true,options={}){
  const virtualConsole=new VirtualConsole();virtualConsole.on('jsdomError',error=>{throw error;});
  const dom=new JSDOM(html,{virtualConsole,url:'https://admin.example.test/'+hash,runScripts:'outside-only'}),w=dom.window,calls=[],intervals=[];
- const existingOwner=!!options.existingOwner;const control={handler:null};w.matchMedia=()=>({matches:!!options.mobile,addEventListener(){}});
+ const existingOwner=!!options.existingOwner;const control={handler:options.handler||null};w.matchMedia=()=>({matches:!!options.mobile,addEventListener(){}});
  if(options.storage)for(const [k,v] of Object.entries(options.storage))w.sessionStorage.setItem(k,v);
  w.setInterval=fn=>intervals.push(fn);w.AbortSignal=AbortSignal;Object.defineProperty(w.crypto,'randomUUID',{value:randomUUID});
  w.HTMLDialogElement.prototype.showModal=function(){this.open=true;};w.HTMLDialogElement.prototype.close=function(){this.open=false;this.dispatchEvent(new w.Event('close'));};
@@ -301,6 +301,25 @@ test('daily purchases appear per app, have their own view and only under all pla
   assert.equal(row,w.document.querySelector('.change-list .change-row'));
   click(w,'[data-log-filter="purchases"]');assert.match(w.location.hash,/show=purchases/);assert.equal(w.document.querySelectorAll('.change-row').length,1);
   click(w,'.platform-toggle [data-platform="ios"]');assert.equal(w.document.querySelector('.purchases-row'),null);assert.match(w.document.querySelector('#main').textContent,/Purchases cover all platforms/);
+ }finally{dom.window.close();}
+});
+test('members only see the app log and never load Coolify or bot data',async()=>{
+ const fake={};withApps(fake);
+ const {w,dom,calls}=setup('#overview',true,{handler:path=>path==='/api/session'?response({authenticated:true,setupRequired:false,owner:'partner@example.com',role:'apps',csrf:'csrf'}):fake.handler(path)});
+ try{
+  await ready(w,'.app-card');assert.equal(w.document.body.dataset.role,'member');assert.match(w.location.hash,/^$|#overview/);assert.equal(w.document.querySelector('#crumb-root').textContent,'Apps');
+  assert.equal(calls.some(c=>c.path.startsWith('/api/projects')||c.path==='/api/bot'),false);
+  assert.equal(w.document.querySelector('[data-app-form]'),null);assert.ok(w.document.querySelector('nav[aria-label="Infrastructure"]').classList.contains('owner-only'));
+  w.location.hash='settings';await new Promise(r=>setTimeout(r,20));assert.equal(w.document.querySelector('#crumb-root').textContent,'Apps');
+ }finally{dom.window.close();}
+});
+test('an invite link leaves the address bar and lets the member choose a password',async()=>{
+ const {w,dom,calls}=setup('#invite=private-invite-token',false,{existingOwner:true});try{
+  await ready(w,'#invite-form');assert.equal(w.location.hash,'');
+  const f=w.document.querySelector('#invite-form');f.elements.password.value='partner long password';f.elements.confirm.value='partner long password';
+  f.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
+  await until(()=>calls.some(c=>c.path==='/api/invite'));assert.deepEqual(JSON.parse(calls.find(c=>c.path==='/api/invite').options.body),{token:'private-invite-token',password:'partner long password'});
+  await new Promise(r=>setTimeout(r,30));
  }finally{dom.window.close();}
 });
 test('theme switch cycles system, light and dark and remembers the choice',async()=>{

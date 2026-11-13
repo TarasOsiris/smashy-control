@@ -21,6 +21,14 @@ import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
 
 private val sessionKey = AttributeKey<String>("owner-session")
+/** Set when the request comes from a member account rather than the owner. */
+val memberKey = AttributeKey<Long>("member")
+/** What a member ("apps" role) may call: the app log, and marking changes. Everything else is owner-only. */
+private val memberAllowed = listOf(
+    HttpMethod.Get to Regex("/api/(apps|changes|releases|purchases)"),
+    HttpMethod.Post to Regex("/api/changes/\\d+"),
+    HttpMethod.Post to Regex("/api/logout"),
+)
 class ApiError(val status: HttpStatusCode, override val message: String) : RuntimeException(message)
 
 fun ApplicationCall.verificationAttempt(store:Store) = synchronized(store) {
@@ -55,10 +63,14 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
                 if (call.request.headers["Origin"] != origin || call.request.headers["X-Admin-Request"] != "1")
                     throw ApiError(HttpStatusCode.Forbidden,"Request origin is not allowed.")
             }
-            if (path.startsWith("/api/") && path !in setOf("/api/session","/api/login","/api/setup","/api/recover")) {
+            if (path.startsWith("/api/") && path !in setOf("/api/session","/api/login","/api/setup","/api/recover","/api/invite")) {
                 val token = call.request.cookies["admin_session"].orEmpty()
-                if (!store.session(token)) throw ApiError(HttpStatusCode.Unauthorized,"Please sign in.")
+                val user = store.sessionUser(token) ?: throw ApiError(HttpStatusCode.Unauthorized,"Please sign in.")
                 call.attributes.put(sessionKey,token)
+                (user["member"] as? JsonPrimitive)?.longOrNull?.let { member ->
+                    if (memberAllowed.none { (method,pattern) -> call.request.httpMethod == method && pattern.matches(path) }) throw ApiError(HttpStatusCode.Forbidden,"This account can only use the app log.")
+                    call.attributes.put(memberKey,member)
+                }
                 if (call.request.httpMethod !in listOf(HttpMethod.Get,HttpMethod.Head) && !equal(call.request.headers["X-CSRF-Token"].orEmpty(),digest("csrf:$token")))
                     throw ApiError(HttpStatusCode.Forbidden,"Session check failed. Reload and try again.")
             }
@@ -96,8 +108,16 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
         get("/healthz") { call.respondText("ok") }
         get("/api/session") {
             val token=call.request.cookies["admin_session"].orEmpty()
-            val authenticated=store.session(token)
-            call.json(obj("authenticated" to authenticated,"setupRequired" to (store.owner() == null),"owner" to if(authenticated) store.owner() else null,"csrf" to if(authenticated) digest("csrf:$token") else null))
+            val user=store.sessionUser(token); val authenticated=user!=null
+            val member=user?.let { (it["member"] as? JsonPrimitive)?.longOrNull != null } == true
+            call.json(obj("authenticated" to authenticated,"setupRequired" to (store.owner() == null),"owner" to if(!authenticated) null else if(member) user!!.str("name") else store.owner(),
+                "role" to if(!authenticated) null else if(member) user!!.str("role") else "owner","csrf" to if(authenticated) digest("csrf:$token") else null))
+        }
+        post("/api/invite") {
+            call.verificationAttempt(store)
+            val b=call.input()
+            val member=store.acceptInvite(b.str("token"),b.str("password")) ?: throw ApiError(HttpStatusCode.Forbidden,"This invite link is invalid, expired, or already used.")
+            call.setSession(store.newSession(member=member)); call.json(obj("ok" to true))
         }
         post("/api/setup") {
             call.verificationAttempt(store)
@@ -110,8 +130,9 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
             val body=call.input()
             require(body.str("password").length <= 256 && body.str("username").length <= 80)
             if (!store.passwordMatches(body.str("username"),body.str("password"))) {
-                store.audit("anonymous","account","login","denied")
-                throw ApiError(HttpStatusCode.Unauthorized,"Incorrect username or password.")
+                val member=store.memberLogin(body.str("username"),body.str("password"))
+                if (member == null) { store.audit("anonymous","account","login","denied"); throw ApiError(HttpStatusCode.Unauthorized,"Incorrect username or password.") }
+                call.setSession(store.newSession(member=member)); store.audit("member:${body.str("username")}","account","login","completed"); call.json(obj("ok" to true)); return@post
             }
             if(account.enabled() && !account.verify(body.str("code"))){
                 call.json(obj("error" to "Enter a fresh authenticator code or unused recovery code.","twoFactorRequired" to true),HttpStatusCode.Unauthorized);return@post
@@ -190,6 +211,16 @@ fun main(args: Array<String>) {
         require(b.str("status") in setOf("succeeded","failed"));require(b.str("commit").matches(Regex("[a-f0-9]{40}")))
         store.execute("INSERT INTO operations(id,uuid,action,at,updated,status,detail) VALUES(?,?,?,?,?,?,?)",java.util.UUID.randomUUID().toString(),env["SELF_RESOURCE_UUID"].orEmpty(),"auto-deploy",System.currentTimeMillis(),System.currentTimeMillis(),b.str("status"),"${b.str("commit").take(12)}: ${b.str("detail").take(400)}");store.close();return
     }
+    if(args.firstOrNull()=="--invite-member"){
+        require(args.size==2){"Usage: --invite-member EMAIL"}
+        val token=store.inviteMember(args[1],"apps")
+        val file=Path.of(path).toAbsolutePath().parent.resolve("member-invite.url")
+        val temp=Files.createTempFile(file.parent,".invite-",".url",PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
+        Files.writeString(temp,"$origin/#invite=$token\n");Files.move(temp,file,java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        println("Invite link for ${args[1]} is in ${file.fileName}. It expires in 24 hours and can be used once.");store.close();return
+    }
+    if(args.firstOrNull()=="--remove-member"){require(args.size==2);println(if(store.removeMember(args[1]))"Removed ${args[1]}." else "No member ${args[1]}.");store.close();return}
+    if(args.firstOrNull()=="--members"){println(obj("members" to store.members()));store.close();return}
     if(args.firstOrNull()=="--app-repos"){println(obj("repos" to AppLog(store).repos()));store.close();return}
     if(args.firstOrNull()=="--app-icon"){AppLog(store).setIcon(Json.parseToJsonElement(readln()).jsonObject);store.close();return}
     if(args.firstOrNull()=="--purchases-import"){println(obj("days" to AppLog(store).importPurchases(Json.parseToJsonElement(readln()).jsonObject)));store.close();return}

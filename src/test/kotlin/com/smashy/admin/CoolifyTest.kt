@@ -11,7 +11,7 @@ import kotlin.test.*
 
 class CoolifyTest {
     @Test fun `coolify projection keeps secrets server side and blocks controlling itself`()=runBlocking {
-        val requests=mutableListOf<Pair<String,String>>()
+        val requests=java.util.Collections.synchronizedList(mutableListOf<Pair<String,String>>())
         val http=HttpClient(MockEngine { req ->
             requests+=req.method.value to req.url.encodedPath
             assertEquals("Bearer private",req.headers[HttpHeaders.Authorization])

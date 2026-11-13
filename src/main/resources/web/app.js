@@ -138,6 +138,14 @@ if (new URLSearchParams(location.hash.slice(1)).has('setup')) {
  storageSet('sessionStorage','owner-setup',setupToken);
  history.replaceState(null,'',location.pathname);
 }
+// A member invite link works like the owner setup link: the token leaves the address bar at once.
+let inviteToken = new URLSearchParams(location.hash.slice(1)).get('invite') || storageGet('sessionStorage','member-invite');
+if (new URLSearchParams(location.hash.slice(1)).has('invite')) {
+ storageSet('sessionStorage','member-invite',inviteToken);
+ history.replaceState(null,'',location.pathname);
+}
+/** The owner has the whole panel; members only the app log. */
+function isOwner(){return !state.session?.role||state.session.role==='owner';}
 let pendingConfirm = null;
 let confirmBusy = false;
 let toastTimer;
@@ -152,7 +160,7 @@ let detailOpener=null;
 let detailPage='';
 function route() {
  const [page,query=''] = location.hash.slice(1).split('?');
- state.page = names[page] ? page : 'apps';
+ state.page = names[page]&&(isOwner()||page==='apps') ? page : 'apps';
  const params=new URLSearchParams(query);
  if(state.page==='projects') {
   state.query=params.get('q') || ''; state.group=params.get('group') || 'all';
@@ -185,6 +193,7 @@ function setMenu(open,restoreFocus=false) {
  if(open)$('#nav-close').focus();else if(restoreFocus)$('#menu').focus();
 }
 function endSession(message='') {
+ delete document.body.dataset.role;
  authEpoch++;state.session=null;state.projects=null;state.bot=null;state.selected=null;state.dirty=false;state.saving=false;
  state.syncError='';state.botError='';state.apps=null;state.changes=[];state.releases=[];state.releaseEvents=[];state.purchases=[];state.appsError='';state.recentAction=null;state.securityCodes=null;state.enrollment=null;state.featureData=null;state.security=null;state.securityBusy=false;state.securityRetryUntil=0;
  detailGeneration++;detailLogs='';document.querySelectorAll('dialog[open]').forEach(d=>d.close());$('#project-body').replaceChildren();$('#main').replaceChildren();$('#project-dialog-title').textContent='';$('#feature-dialog-body').replaceChildren();$('#confirm-text').textContent='';$('#confirm-error').textContent='';setMenu(false);
@@ -214,6 +223,7 @@ async function api(path, options={}) {
 }
 function renderAuth(setupRequired) {
  $('#shell').hidden=true; $('#auth').hidden=false;document.querySelector('[data-skip]').hidden=true;
+ if(inviteToken&&!setupRequired){renderInvite();return;}
  const canSetup=setupRequired && !!setupToken;
  $('#auth').innerHTML=`<div class="auth-page"><section class="auth-form-side"><div class="auth-form-wrap"><span class="brand auth-brand"><span class="brand-mark">s<span>↗</span></span><span>smashy</span></span><h2>${canSetup?'Create your owner account.':setupRequired?'Owner setup required.':'Sign in'}</h2><p>${canSetup?'Create your owner account to start managing your projects. This setup link works once.':setupRequired?'Open the single-use owner setup link provided with your deployment to create your account.':''}</p>${!setupRequired || canSetup ? `<form id="auth-form" class="form"><label>Username<input name="username" autocomplete="username" placeholder="Your username" required minlength="3" maxlength="80" ${canSetup?'pattern="[A-Za-z0-9._@-]+"':''}></label><label>Password<input name="password" type="password" autocomplete="${canSetup?'new-password':'current-password'}" placeholder="${canSetup?'At least 14 characters':'Your password'}" minlength="${canSetup?14:1}" maxlength="256" required></label>${!canSetup?'<label id="login-code-wrapper" hidden>Authenticator or recovery code<input name="code" id="login-code" autocomplete="one-time-code" maxlength="80"></label>':''}${canSetup?'<p class="help">Use at least 14 characters. A password manager can create and save a strong password for you.</p><label>Confirm password<input name="confirm" type="password" autocomplete="new-password" minlength="14" maxlength="256" required></label>':''}<p class="field-error" id="auth-error" role="alert" hidden></p><button class="button primary" type="submit">${canSetup?'Create owner account':'Sign in'}${icon('arrow')}</button></form>${!canSetup?'<button class="text-link reset-link" id="recover-account">Forgot your password?</button>':''}`:''}</div></section></div>`;
  $('#auth-form')?.addEventListener('submit',async e=>{
@@ -341,7 +351,8 @@ async function refresh(force=true) {
  const epoch=authEpoch;state.syncing=true;
  document.querySelectorAll('[data-refresh]').forEach(b=>{b.disabled=true;b.setAttribute('aria-busy','true');});
  const promise=(async()=>{
-  const [projects,bot,apps]=await Promise.allSettled([api(`/api/projects${force?'?refresh=1':''}`),api('/api/bot'),loadApps()]);
+  const skip=Promise.resolve(null),owner=isOwner();
+  const [projects,bot,apps]=await Promise.allSettled([owner?api(`/api/projects${force?'?refresh=1':''}`):skip,owner?api('/api/bot'):skip,loadApps()]);
   if(epoch!==authEpoch||!state.session?.authenticated)return false;
   if(projects.status==='fulfilled'){state.projects=projects.value;state.syncError='';}else state.syncError=projects.reason.message;
   if(bot.status==='fulfilled'){state.bot=bot.value;state.botError='';}else state.botError=bot.reason.message;
@@ -500,11 +511,22 @@ document.addEventListener('keydown',e=>{
  }
 });
 window.addEventListener('hashchange',navigate);
+function renderInvite(){
+ $('#shell').hidden=true;$('#auth').hidden=false;document.querySelector('[data-skip]').hidden=true;
+ $('#auth').innerHTML=`<div class="auth-page"><section class="auth-form-side"><div class="auth-form-wrap"><span class="brand auth-brand"><span class="brand-mark">s<span>↗</span></span><span>smashy</span></span><h2>Choose your password</h2><p class="help">This invite works once. You'll sign in with your email address.</p><form id="invite-form" class="form"><label>Password<input name="password" type="password" autocomplete="new-password" minlength="14" maxlength="256" required placeholder="At least 14 characters"></label><label>Confirm password<input name="confirm" type="password" autocomplete="new-password" minlength="14" maxlength="256" required></label><p class="field-error" id="invite-error" role="alert" hidden></p><button class="button primary" type="submit">Create account</button></form></div></section></div>`;
+ $('#invite-form').addEventListener('submit',async e=>{
+  e.preventDefault();const f=e.currentTarget,d=new FormData(f),b=f.querySelector('[type="submit"]'),error=$('#invite-error');b.disabled=true;error.hidden=true;
+  try{if(d.get('password')!==d.get('confirm'))throw new Error('Passwords do not match.');await api('/api/invite',{method:'POST',body:{token:inviteToken,password:d.get('password')}});inviteToken=null;storageSet('sessionStorage','member-invite',null);await boot();}
+  catch(err){error.textContent=err.message;error.hidden=false;}finally{b.disabled=false;}
+ });
+ enhancePasswords($('#auth'));hydrate();
+}
 async function boot() {
  try {
   state.session=await api('/api/session');authEpoch++;
   if(!state.session.authenticated){renderAuth(state.session.setupRequired);return;}
-  setupToken=null;storageSet('sessionStorage','owner-setup',null);
+  setupToken=null;storageSet('sessionStorage','owner-setup',null);inviteToken=null;storageSet('sessionStorage','member-invite',null);
+  document.body.dataset.role=isOwner()?'owner':'member';
   $('#auth').hidden=true;$('#auth').replaceChildren();$('#shell').hidden=false;document.querySelector('[data-skip]').hidden=false;
   route();await refresh(false);
  }catch(err){renderAuth(false);const alert=document.createElement('p');alert.className='field-error';alert.setAttribute('role','alert');alert.textContent='Couldn’t connect. Check your connection and reload to try again.';$('.auth-form-wrap').append(alert);$('#auth-form').hidden=true;const retry=document.createElement('button');retry.id='retry-connection';retry.className='button primary';retry.textContent='Try connecting again';$('.auth-form-wrap').append(retry);}
@@ -707,7 +729,7 @@ function appsDashboard(){
  const keys=PLATFORM_ORDER.filter(k=>state.apps.some(a=>appKeys(a).includes(k)));
  if(state.platform!=='all'&&!keys.includes(state.platform))state.platform='all';
  const apps=state.apps.filter(a=>onPlatform(appKeys(a)));
- return heading('Apps','',`${refreshButton()}<button class="button" data-app-form>${icon('plus')} Add app</button>`)+
+ return heading('Apps','',`${refreshButton()}${isOwner()?`<button class="button" data-app-form>${icon('plus')} Add app</button>`:''}`)+
   (apps.length?`<div class="app-grid">${apps.map(appCard).join('')}</div>`:`<div class="card">${empty('No apps','Add an app to start its log.','smartphone')}</div>`)+
   changeLog(timeline(apps),true,keys);
 }
@@ -731,7 +753,7 @@ function platformCard(a,k){
 function appDetail(a){
  const keys=appKeys(a);if(state.platform!=='all'&&!keys.includes(state.platform))state.platform='all';
  const links=[[a.website,'globe','Website',''],[a.appStore,'apple','App Store',''],[a.playStore,'play','Google Play',''],...a.repos.map(r=>[`https://github.com/${r}`,'repo',r,r.split('/')[1]])].filter(([u])=>u).map(([u,ic,title,text])=>`<a class="button small${text?'':' icon-only'}" href="${esc(u)}" target="_blank" rel="noopener noreferrer" title="${esc(title)}" aria-label="${esc(title)}">${icon(ic)}${text?esc(text):''}</a>`).join('');
- return heading(`<span class="app-title">${appMark(a,'large')}<span>${esc(a.name)}</span></span>`,'',`${links}<button class="button small icon-only" data-app-form="${Number(a.id)}" title="Edit app" aria-label="Edit app">${icon('edit')}</button>`)+
+ return heading(`<span class="app-title">${appMark(a,'large')}<span>${esc(a.name)}</span></span>`,'',`${links}${isOwner()?`<button class="button small icon-only" data-app-form="${Number(a.id)}" title="Edit app" aria-label="Edit app">${icon('edit')}</button>`:''}`)+
   `<div class="platform-grid">${keys.map(k=>platformCard(a,k)).join('')}</div>`+
   changeLog(timeline([a]),false,keys);
 }

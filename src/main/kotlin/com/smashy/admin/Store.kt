@@ -55,6 +55,9 @@ class Store(path: String) : AutoCloseable {
         s.execute("CREATE TABLE IF NOT EXISTS project_meta (uuid TEXT PRIMARY KEY, display_name TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', favorite INTEGER NOT NULL DEFAULT 0)")
         s.execute("CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL, target TEXT NOT NULL, action TEXT NOT NULL, outcome TEXT NOT NULL, request_id TEXT UNIQUE)")
         s.execute("CREATE TABLE IF NOT EXISTS login_attempts (at INTEGER NOT NULL)")
+        // Members: invited accounts with a limited role. The owner stays the single row in owner.
+        s.execute("CREATE TABLE IF NOT EXISTS members (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, password TEXT NOT NULL DEFAULT '', role TEXT NOT NULL, created INTEGER NOT NULL, invite_hash TEXT, invite_expires INTEGER)")
+        s.executeQuery("PRAGMA table_info(sessions)").use { r -> var found=false; while (r.next()) if (r.getString("name")=="member_id") found=true; if (!found) s.execute("ALTER TABLE sessions ADD COLUMN member_id INTEGER") }
     } }
     @Synchronized internal fun execute(sql: String, vararg args: Any?): Int = db.prepareStatement(sql).use { q ->
         args.forEachIndexed { i,v -> q.setObject(i+1,v) }; q.executeUpdate()
@@ -85,13 +88,47 @@ class Store(path: String) : AutoCloseable {
         val valid = Passwords.verify(password,row.str("password"))
         return valid && equal(name,row.str("name"))
     }
-    @Synchronized fun newSession(now: Long = System.currentTimeMillis()): String {
+    @Synchronized fun newSession(now: Long = System.currentTimeMillis(), member: Long? = null): String {
         execute("DELETE FROM sessions WHERE expires<=?",now)
-        val token = randomToken(); execute("INSERT INTO sessions VALUES(?,?)",digest(token),now+12*3600000)
+        val token = randomToken(); execute("INSERT INTO sessions(hash,expires,member_id) VALUES(?,?,?)",digest(token),now+12*3600000,member)
         return token
     }
-    @Synchronized fun session(token: String, now: Long = System.currentTimeMillis()): Boolean =
-        token.length == 43 && rows("SELECT hash FROM sessions WHERE hash=? AND expires>?",digest(token),now).isNotEmpty()
+    /** The signed-in account: the owner (member null) or a member that still exists. */
+    @Synchronized fun sessionUser(token: String, now: Long = System.currentTimeMillis()): JsonObject? =
+        if (token.length != 43) null else rows("SELECT s.member_id member, m.name, m.role FROM sessions s LEFT JOIN members m ON m.id=s.member_id WHERE s.hash=? AND s.expires>? AND (s.member_id IS NULL OR m.id IS NOT NULL)",digest(token),now).firstOrNull()
+    @Synchronized fun session(token: String, now: Long = System.currentTimeMillis()): Boolean = sessionUser(token,now) != null
+    private val memberName = Regex("[A-Za-z0-9._%+@-]{3,80}")
+    /** Create or re-invite a member. A re-invite resets their password and signs them out. Returns the single-use invite token. */
+    @Synchronized fun inviteMember(name: String, role: String, now: Long = System.currentTimeMillis()): String {
+        require(name.matches(memberName)) { "Use an email-style username of 3–80 characters." }
+        require(role in setOf("apps")) { "Unknown role." }
+        require(!equal(name,owner().orEmpty())) { "That is the owner account." }
+        val token = randomToken()
+        atomic {
+            execute("INSERT INTO members(name,role,created) VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET role=excluded.role",name,role,now)
+            execute("UPDATE members SET password='', invite_hash=?, invite_expires=? WHERE name=?",digest(token),now+86400000,name)
+            execute("DELETE FROM sessions WHERE member_id=(SELECT id FROM members WHERE name=?)",name)
+        }
+        audit(owner().orEmpty(),"member:$name","invite","created")
+        return token
+    }
+    /** Accept an invite by choosing a password. Returns the member id, or null for an invalid or expired invite. */
+    @Synchronized fun acceptInvite(token: String, password: String, now: Long = System.currentTimeMillis()): Long? {
+        val row = rows("SELECT id, name FROM members WHERE invite_hash=? AND invite_expires>?",digest(token),now).firstOrNull() ?: return null
+        require(password.length in 14..256) { "Use a password of at least 14 characters." }
+        execute("UPDATE members SET password=?, invite_hash=NULL, invite_expires=NULL WHERE id=?",Passwords.hash(password),row.long("id"))
+        audit(row.str("name"),"account","invite","accepted")
+        return row.long("id")
+    }
+    @Synchronized fun memberLogin(name: String, password: String): Long? {
+        val row = rows("SELECT id, name, password FROM members WHERE name=? AND password<>''",name).firstOrNull() ?: return null
+        return if (Passwords.verify(password,row.str("password")) && equal(name,row.str("name"))) row.long("id") else null
+    }
+    @Synchronized fun removeMember(name: String): Boolean = atomic {
+        execute("DELETE FROM sessions WHERE member_id=(SELECT id FROM members WHERE name=?)",name)
+        (execute("DELETE FROM members WHERE name=?",name) == 1).also { if (it) audit(owner().orEmpty(),"member:$name","member","removed") }
+    }
+    @Synchronized fun members(): List<JsonObject> = rows("SELECT name, role, created, password<>'' active, invite_expires inviteExpires FROM members ORDER BY name")
     @Synchronized fun logout(token: String) { execute("DELETE FROM sessions WHERE hash=?",digest(token)) }
     @Synchronized fun changePassword(old: String, password: String): Boolean {
         if (!passwordMatches(owner().orEmpty(),old)) return false
