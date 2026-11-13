@@ -104,6 +104,15 @@ const icons = {
  "hammer": "<path d=\"m15 12-9.373 9.373a1 1 0 0 1-3.001-3L12 9\"/><path d=\"m18 15 4-4\"/><path d=\"m21.5 11.5-1.914-1.914A2 2 0 0 1 19 8.172v-.344a2 2 0 0 0-.586-1.414l-1.657-1.657A6 6 0 0 0 12.516 3H9l1.243 1.243A6 6 0 0 1 12 8.485V10l2 2h1.172a2 2 0 0 1 1.414.586L18.5 14.5\"/>",
  "trending": "<path d=\"M16 7h6v6\"/><path d=\"m22 7-8.5 8.5-5-5L2 17\"/>",
  "user": "<path d=\"M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2\"/><circle cx=\"12\" cy=\"7\" r=\"4\"/>",
+ "apps": "<rect width=\"7\" height=\"7\" x=\"3\" y=\"3\" rx=\"1\"/><rect width=\"7\" height=\"7\" x=\"14\" y=\"3\" rx=\"1\"/><rect width=\"7\" height=\"7\" x=\"14\" y=\"14\" rx=\"1\"/><rect width=\"7\" height=\"7\" x=\"3\" y=\"14\" rx=\"1\"/>",
+ "dbbackup": "<ellipse cx=\"12\" cy=\"5\" rx=\"9\" ry=\"3\"/><path d=\"M3 12a9 3 0 0 0 5 2.69\"/><path d=\"M21 9.3V5\"/><path d=\"M3 5v14a9 3 0 0 0 6.47 2.88\"/><path d=\"M12 12v4h4\"/><path d=\"M13 20a5 5 0 0 0 9-3 4.5 4.5 0 0 0-4.5-4.5c-1.33 0-2.54.54-3.41 1.41L12 16\"/>",
+ "circle": "<circle cx=\"12\" cy=\"12\" r=\"10\"/>",
+ "circlecheck": "<circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"m16 9-5.5 5.5L8 12\"/>",
+ "checks": "<path d=\"M18 6 7 17l-5-5\"/><path d=\"m22 10-7.5 7.5L13 16\"/>",
+ "wrench": "<path d=\"M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z\"/>",
+ "plane": "<path d=\"M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z\"/>",
+ "repo": "<path d=\"M18 19a5 5 0 0 1-5-5v8\"/><path d=\"M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5\"/><circle cx=\"13\" cy=\"12\" r=\"2\"/><circle cx=\"20\" cy=\"19\" r=\"2\"/>",
+ "bot": "<path d=\"M12 8V4H8\"/><rect width=\"16\" height=\"12\" x=\"4\" y=\"8\" rx=\"2\"/><path d=\"M2 14h2\"/><path d=\"M20 14h2\"/><path d=\"M15 13v2\"/><path d=\"M9 13v2\"/>",
  "paddle": "<path d=\"M15.5 15.5c3-1.3 5.2-4.8 3-9s-6.6-5-10-3-5 6.8-2.7 10L3 18l3 3 4.5-3.8c1.8.6 3.5.1 5-1.7Z\"/><path d=\"m6 9 10 7\"/><circle cx=\"20\" cy=\"20\" r=\"2\"/>"
 };
 const icon = name => {
@@ -662,11 +671,10 @@ function timeline(apps){
  if(view==='all'||view==='releases')for(const e of state.releaseEvents)if(!(Number(e.baseline)&&!Number(e.dated))&&ids.has(Number(e.appId))&&onPlatform([e.platform]))items.push({kind:'release',day:localDay(e.at),at:Number(e.at),item:e});
  return items;
 }
-const TYPES={feature:['Feature','sparkles'],fix:['Fix','bug'],perf:['Performance','gauge'],ui:['Design','palette'],l10n:['Localization','languages'],aso:['ASO','trending'],monetization:['Monetization','dollar'],release:['Version','tag'],refactor:['Refactor','code'],tests:['Tests','testtube'],docs:['Docs','book'],tooling:['Tooling','hammer'],marketing:['Marketing','megaphone'],revert:['Revert','undo']};
-const STORE_ICONS={app_store:'apple',testflight:'package',play:'play'};
+const TYPES={feature:['Feature','sparkles'],fix:['Fix','bug'],perf:['Performance','gauge'],ui:['Design','palette'],l10n:['Localization','languages'],aso:['ASO','search'],monetization:['Monetization','dollar'],release:['Version','tag'],refactor:['Refactor','code'],tests:['Tests','testtube'],docs:['Docs','book'],tooling:['Tooling','wrench'],marketing:['Marketing','megaphone'],revert:['Revert','undo']};
+const STORE_ICONS={app_store:'apple',testflight:'plane',play:'play'};
 function chip(kind,label,ic,title=label){return `<span class="type-chip type-${esc(kind)}" title="${esc(title)}">${icon(ic)}<span>${esc(label)}</span></span>`;}
 function typeChip(type){const [label,ic]=TYPES[type]||TYPES.feature;return chip(type,label,ic);}
-function count(ic,n,title,cls=''){return n?`<span class="count ${cls}" title="${esc(title)}">${icon(ic)}${number(n)}</span>`:'';}
 function isProduction(r){const word=String(r.status||'').split(' ')[0];return (r.store==='app_store'&&LIVE.has(word))||(r.store==='play'&&r.track==='production'&&word==='completed');}
 function liveVersions(a){
  return appKeys(a).map(k=>{const r=state.releases.filter(x=>Number(x.appId)===Number(a.id)&&x.platform===k);const live=k==='android'?r.find(x=>x.store==='play'&&x.track==='production'):r.find(x=>x.store==='app_store'&&LIVE.has(x.status));return `<span class="live-version ${live?'':'none'}"><span>${esc(PLATFORMS[k]||k)}</span> ${live?esc(live.version):'—'}</span>`;}).join('');
@@ -691,13 +699,10 @@ function appsDashboard(){
   changeLog(timeline(apps),true,keys);
 }
 function appCard(a){
- const mine=state.changes.filter(c=>Number(c.appId)===Number(a.id)&&onPlatform(platformsOf(c))),today=localDay(Date.now());
- const needs=mine.filter(c=>c.testing==='needs').length,shipped=mine.filter(c=>changeDay(c)===today).length;
- return `<a class="card app-card" href="${esc(appsHref({appSlug:a.slug,logFilter:'all'}))}"><div class="app-card-top">${appMark(a)}<strong>${esc(a.name)}</strong></div><div class="live-versions">${liveVersions(a)}</div><div class="app-card-stats">${count('commit',shipped,'Changes today')}${count('flask',needs,'To test','needs')}<span class="muted">${Number(a.lastAt)?esc(relative(a.lastAt)):a.repos.length?'No changes yet':'No repo linked'}</span></div></a>`;
+ return `<a class="card app-card" href="${esc(appsHref({appSlug:a.slug,logFilter:'all'}))}"><div class="app-card-top">${appMark(a)}<strong>${esc(a.name)}</strong></div><div class="live-versions">${liveVersions(a)}</div></a>`;
 }
 function platformCard(a,k){
  const rel=state.releases.filter(r=>Number(r.appId)===Number(a.id)&&r.platform===k).sort((x,y)=>Number(y.created)-Number(x.created));
- const mine=state.changes.filter(c=>Number(c.appId)===Number(a.id)&&platformsOf(c).includes(k)),needs=mine.filter(c=>c.testing==='needs').length;
  const row=(label,r)=>`<div class="platform-row"><span>${esc(label)}</span>${r?`<span><b>${esc(r.version||'—')}</b>${r.build?` <span class="muted">(${esc(r.build)})</span>`:''}${isProduction(r)?'':` <span class="release-status tone-${statusTone(r.status,r)}">${esc(statusLabel(r.status))}</span>`}</span>`:'<span class="muted">—</span>'}</div>`;
  let rows='';
  if(k==='android'){
@@ -708,11 +713,11 @@ function platformCard(a,k){
   const build=rel.find(r=>r.store==='testflight');
   rows=versions.length||build?row('Live',live)+(next?row('Next',next):'')+row('TestFlight',build):'';
  }
- return `<button class="card platform-card ${state.platform===k?'selected':''}" data-platform="${esc(k)}" aria-pressed="${state.platform===k}"><div class="platform-card-head"><span class="platform-chip platform-${esc(k)}">${esc(PLATFORMS[k]||k)}</span><span class="counts">${count('flask',needs,'To test','needs')}</span></div>${rows||`<p class="help">${k==='android'?(a.playPackage?'Waiting for Google Play.':'Add the Play package in Edit app.'):(a.ascId?'Waiting for App Store Connect.':'Add the App Store ID in Edit app.')}</p>`}</button>`;
+ return `<button class="card platform-card ${state.platform===k?'selected':''}" data-platform="${esc(k)}" aria-pressed="${state.platform===k}"><div class="platform-card-head"><span class="platform-chip platform-${esc(k)}">${esc(PLATFORMS[k]||k)}</span></div>${rows||`<p class="help">${k==='android'?(a.playPackage?'Waiting for Google Play.':'Add the Play package in Edit app.'):(a.ascId?'Waiting for App Store Connect.':'Add the App Store ID in Edit app.')}</p>`}</button>`;
 }
 function appDetail(a){
  const keys=appKeys(a);if(state.platform!=='all'&&!keys.includes(state.platform))state.platform='all';
- const links=[[a.website,'globe','Website',''],[a.appStore,'apple','App Store',''],[a.playStore,'play','Google Play',''],...a.repos.map(r=>[`https://github.com/${r}`,'branch',r,r.split('/')[1]])].filter(([u])=>u).map(([u,ic,title,text])=>`<a class="button small${text?'':' icon-only'}" href="${esc(u)}" target="_blank" rel="noopener noreferrer" title="${esc(title)}" aria-label="${esc(title)}">${icon(ic)}${text?esc(text):''}</a>`).join('');
+ const links=[[a.website,'globe','Website',''],[a.appStore,'apple','App Store',''],[a.playStore,'play','Google Play',''],...a.repos.map(r=>[`https://github.com/${r}`,'repo',r,r.split('/')[1]])].filter(([u])=>u).map(([u,ic,title,text])=>`<a class="button small${text?'':' icon-only'}" href="${esc(u)}" target="_blank" rel="noopener noreferrer" title="${esc(title)}" aria-label="${esc(title)}">${icon(ic)}${text?esc(text):''}</a>`).join('');
  return heading(`<span class="app-title">${appMark(a,'large')}<span>${esc(a.name)}</span></span>`,'',`${links}<button class="button small icon-only" data-app-form="${Number(a.id)}" title="Edit app" aria-label="Edit app">${icon('edit')}</button>`)+
   `<div class="platform-grid">${keys.map(k=>platformCard(a,k)).join('')}</div>`+
   changeLog(timeline([a]),false,keys);
@@ -759,11 +764,10 @@ function changeLog(items,showApp,keys=[]){
  const groups=[...days.entries()].sort(([a],[b])=>b.localeCompare(a)).map(([day,list])=>{
   const merged=mergeReleases(list.sort((a,b)=>b.at-a.at)),hero=merged.filter(x=>x.kind==='release'&&x.prod),rest=merged.filter(x=>!(x.kind==='release'&&x.prod));
   const changes=list.filter(x=>x.kind==='change').map(x=>x.item),waiting=changes.filter(c=>c.testing==='needs');
-  const counts=count('commit',changes.length,'Changes')+count('tag',merged.length-changes.length,'Release updates')+count('flask',waiting.length,'To test','needs');
   // On the dashboard each day is split by app, so rows don't repeat the app.
   const apps=[...new Set(rest.map(x=>Number(x.item.appId)))];
-  const body=showApp?apps.map(id=>{const a=appById(id),own=rest.filter(x=>Number(x.item.appId)===id),ownChanges=own.filter(x=>x.kind==='change');return `<div class="app-group"><div class="app-group-head">${appTag(a)}<span class="counts">${count('commit',ownChanges.length,'Changes')}${count('flask',ownChanges.filter(x=>x.item.testing==='needs').length,'To test','needs')}</span></div>${logRows(own,`${day}|${id}`)}</div>`;}).join(''):logRows(rest,day);
-  return `<section class="day-group" aria-labelledby="day-${day}"><div class="day-head"><h3 id="day-${day}">${esc(dayLabel(day))}</h3><span class="counts">${counts}</span>${waiting.length?`<button class="button small" data-bulk-day="${day}" data-bulk-ids="${waiting.map(c=>Number(c.id)).join(',')}" title="Mark ${plural(waiting.length,'change')} as tested">${icon('check')} All tested</button>`:''}</div>${hero.map(x=>releaseHero(x.item,showApp)).join('')}${body}</section>`;
+  const body=showApp?apps.map(id=>{const a=appById(id),own=rest.filter(x=>Number(x.item.appId)===id);return `<div class="app-group"><div class="app-group-head">${appTag(a)}</div>${logRows(own,`${day}|${id}`)}</div>`;}).join(''):logRows(rest,day);
+  return `<section class="day-group" aria-labelledby="day-${day}"><div class="day-head"><h3 id="day-${day}">${esc(dayLabel(day))}</h3>${waiting.length?`<button class="button small" data-bulk-day="${day}" data-bulk-ids="${waiting.map(c=>Number(c.id)).join(',')}" title="Mark ${plural(waiting.length,'change')} as tested">${icon('checks')} All tested</button>`:''}</div>${hero.map(x=>releaseHero(x.item,showApp)).join('')}${body}</section>`;
  }).join('');
  const none=view==='needs'?empty('Nothing to test','','check'):view==='releases'?empty('No releases yet','','download'):empty('Nothing yet','Link a repository or store IDs in Edit app.','calendar');
  return `<section class="change-log"><div class="log-toolbar">${platformToggle(keys)}${views}</div>${groups||`<div class="card">${none}</div>`}</section>`;
@@ -773,7 +777,7 @@ function changeRow(c,showApp){
  const a=appById(c.appId),id=Number(c.id),details=String(c.details||''),long=!!details,open=expandedChanges.has(id);
  const repo=a&&a.repos.length>1?`${String(c.repo).split('/')[1]} `:'';
  const source=c.source==='git'?`<a class="text-link" href="${esc(c.url)}" target="_blank" rel="noopener noreferrer" title="Open commit">${icon('commit')}${esc(repo)}${esc(String(c.sha||'').slice(0,7))}</a>`:'';
- return `<article class="change-row testing-${esc(c.testing)}"><div class="change-main"><div class="change-title">${typeChip(c.type)}<strong>${esc(c.title)}</strong>${long?`<button class="icon-button expand ${open?'open':''}" data-expand="${id}" aria-expanded="${open}" aria-controls="details-${id}" aria-label="${open?'Hide':'Show'} details">${icon('chevron')}</button>`:''}</div>${details?`<p class="change-details" id="details-${id}" ${open?'':'hidden'}>${esc(details)}</p>`:''}<p class="change-meta">${showApp?appTag(a):''}${platformChips(platformsOf(c))}${c.author?`<span class="author" title="Author">${icon('user')}${esc(c.author)}${c.coauthors?` + ${esc(c.coauthors)}`:''}</span>`:''}${source}<span>${esc(clock(c.at))}</span></p></div>${c.testing==='none'?'':`<button class="test-toggle ${c.testing==='passed'?'done':''}" data-tested="${id}" aria-pressed="${c.testing==='passed'}" title="${c.testing==='passed'?'Tested · click to undo':'Mark as tested'}">${icon(c.testing==='passed'?'check':'flask')}<span>${c.testing==='passed'?'Tested':'To test'}</span></button>`}</article>`;
+ return `<article class="change-row testing-${esc(c.testing)}"><div class="change-main"><div class="change-title">${typeChip(c.type)}<strong>${esc(c.title)}</strong>${long?`<button class="icon-button expand ${open?'open':''}" data-expand="${id}" aria-expanded="${open}" aria-controls="details-${id}" aria-label="${open?'Hide':'Show'} details">${icon('chevron')}</button>`:''}</div>${details?`<p class="change-details" id="details-${id}" ${open?'':'hidden'}>${esc(details)}</p>`:''}<p class="change-meta">${showApp?appTag(a):''}${platformChips(platformsOf(c))}${c.author?`<span class="author" title="Author">${icon('user')}${esc(c.author)}</span>`:''}${c.coauthors?`<span class="author" title="Co-author">${icon('bot')}${esc(c.coauthors)}</span>`:''}${source}<span>${esc(clock(c.at))}</span></p></div>${c.testing==='none'?'':`<button class="test-toggle ${c.testing==='passed'?'done':''}" data-tested="${id}" aria-pressed="${c.testing==='passed'}" title="${c.testing==='passed'?'Tested · click to undo':'Mark as tested'}">${icon(c.testing==='passed'?'circlecheck':'circle')}<span>${c.testing==='passed'?'Tested':'To test'}</span></button>`}</article>`;
 }
 function releaseWhat(e){return `${esc(e.version||'')}${e.builds.length?` <span class="muted">(${e.builds.map(esc).join(', ')})</span>`:''}`;}
 function releaseLink(e){return e.url?`<a class="text-link" href="${esc(e.url)}" target="_blank" rel="noopener noreferrer" title="Open in ${e.store==='play'?'Google Play':'App Store Connect'}" aria-label="Open in ${e.store==='play'?'Google Play':'App Store Connect'}">${icon('external')}</a>`:'';}
