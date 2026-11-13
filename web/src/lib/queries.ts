@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { api } from "./api"
-import type { App, AppsData, Change, Purchase, Release, ReleaseEvent } from "./applog"
+import type { App, AppsData, Change, CustomerEvent, Purchase, Release, ReleaseEvent } from "./applog"
 import { useSession } from "./session"
 
 export type Container = { uuid: string; name: string }
@@ -27,9 +27,9 @@ export function useAppsData() {
         api<{ apps: App[]; platforms: string[]; imports: Record<string, number> }>("/api/apps"),
         api<{ changes: Change[] }>("/api/changes?limit=1500"),
         api<{ releases: Release[]; events: ReleaseEvent[] }>("/api/releases?limit=1500"),
-        api<{ purchases: Purchase[] }>("/api/purchases"),
+        api<{ purchases: Purchase[]; customers?: CustomerEvent[] }>("/api/purchases"),
       ])
-      return { apps: apps.apps, platforms: apps.platforms, imports: apps.imports ?? {}, changes: changes.changes, releases: releases.releases, events: releases.events, purchases: purchases.purchases }
+      return { apps: apps.apps, platforms: apps.platforms, imports: apps.imports ?? {}, changes: changes.changes, releases: releases.releases, events: releases.events, purchases: purchases.purchases, customers: purchases.customers ?? [] }
     },
   })
 }

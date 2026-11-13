@@ -2,7 +2,7 @@ import { localDay } from "./format"
 
 export type App = {
   id: number; slug: string; name: string; platforms: string[]; platformKeys: string[]; repos: string[]
-  website: string; appStore: string; playStore: string; ascId: string; playPackage: string
+  website: string; appStore: string; playStore: string; ascId: string; playPackage: string; appcast: string
   icon: string; iconAt: number; total: number; lastAt: number
 }
 export type Change = {
@@ -10,14 +10,16 @@ export type Change = {
   source: string; repo: string; sha: string | null; url: string; author: string; coauthors: string
   type: string; minor: boolean; marked: boolean; markedAt: number | null
 }
-export type Release = { id: number; appId: number; platform: string; store: string; track: string; version: string; build: string; status: string; url: string; created: number; updated: number }
-export type ReleaseEvent = { id: number; releaseId: number; at: number; status: string; first: number; dated: number; baseline: number; appId: number; platform: string; store: string; track: string; version: string; build: string; url: string }
+export type Release = { id: number; appId: number; platform: string; store: string; track: string; version: string; build: string; status: string; url: string; notes: string; created: number; updated: number }
+export type ReleaseEvent = { id: number; releaseId: number; at: number; status: string; first: number; dated: number; baseline: number; appId: number; platform: string; store: string; track: string; version: string; build: string; url: string; notes: string }
 export type Purchase = { appId: number; day: string; currency: string; revenue: number; transactions: number; subscriptions: number; trials: number; refunds: number; expired: number; cancellations: number | null; incomplete: number }
-export type AppsData = { apps: App[]; platforms: string[]; imports: Record<string, number>; changes: Change[]; releases: Release[]; events: ReleaseEvent[]; purchases: Purchase[] }
+/** One thing that happened to a RevenueCat customer: a trial, payment, renewal, cancellation, expiry, ... */
+export type CustomerEvent = { id: number; appId: number; at: number; kind: string; project: string; customer: string; product: string; period: string; store: string; country: string; usd: number; amount: number; currency: string }
+export type AppsData = { apps: App[]; platforms: string[]; imports: Record<string, number>; changes: Change[]; releases: Release[]; events: ReleaseEvent[]; purchases: Purchase[]; customers: CustomerEvent[] }
 
 export const PLATFORMS: Record<string, string> = { ios: "iOS", mac: "Mac", android: "Android", windows: "Windows", linux: "Linux", web: "Web" }
 export const PLATFORM_ORDER = Object.keys(PLATFORMS)
-export const STORES: Record<string, string> = { app_store: "App Store", testflight: "TestFlight", play: "Google Play" }
+export const STORES: Record<string, string> = { app_store: "App Store", testflight: "TestFlight", play: "Google Play", direct: "Direct download" }
 export const TRACKS: Record<string, string> = { production: "Production", beta: "Open testing", alpha: "Closed testing", internal: "Internal testing" }
 const RELEASE_STATUS: Record<string, string> = {
   READY_FOR_SALE: "Released", READY_FOR_DISTRIBUTION: "Released", PROCESSING_FOR_DISTRIBUTION: "Processing for release",
@@ -26,7 +28,7 @@ const RELEASE_STATUS: Record<string, string> = {
   REJECTED: "Rejected", METADATA_REJECTED: "Metadata rejected", DEVELOPER_REJECTED: "Pulled from review", INVALID_BINARY: "Invalid binary",
   REPLACED_WITH_NEW_VERSION: "Replaced by a newer version", REMOVED_FROM_SALE: "Removed from sale", DEVELOPER_REMOVED_FROM_SALE: "Removed from sale",
   NOT_APPLICABLE: "Not applicable", PROCESSING: "Processing", VALID: "Ready to test", FAILED: "Processing failed", INVALID: "Invalid", EXPIRED: "Expired",
-  completed: "Released", inProgress: "Rolling out", halted: "Halted", draft: "Draft",
+  completed: "Released", inProgress: "Rolling out", halted: "Halted", draft: "Draft", published: "Released", beta: "Beta",
 }
 export const LIVE = new Set(["READY_FOR_SALE", "READY_FOR_DISTRIBUTION"])
 export type Tone = "live" | "ready" | "pending" | "bad" | "neutral"
@@ -37,11 +39,11 @@ export function statusLabel(status: string) {
 }
 export function isProduction(r: { store: string; track: string; status: string }) {
   const word = String(r.status || "").split(" ")[0]
-  return (r.store === "app_store" && LIVE.has(word)) || (r.store === "play" && r.track === "production" && word === "completed")
+  return (r.store === "app_store" && LIVE.has(word)) || (r.store === "play" && r.track === "production" && word === "completed") || (r.store === "direct" && word === "published")
 }
 export function statusTone(status: string, release?: { store: string; track: string; status: string }): Tone {
   const word = String(status || "").split(" ")[0]
-  if (LIVE.has(word) || (word === "completed" && release?.track === "production")) return "live"
+  if (LIVE.has(word) || word === "published" || (word === "completed" && release?.track === "production")) return "live"
   if (["VALID", "completed", "ACCEPTED", "PENDING_DEVELOPER_RELEASE", "PENDING_APPLE_RELEASE"].includes(word)) return "ready"
   if (["IN_REVIEW", "WAITING_FOR_REVIEW", "READY_FOR_REVIEW", "PROCESSING", "PROCESSING_FOR_DISTRIBUTION", "inProgress"].includes(word)) return "pending"
   if (["REJECTED", "METADATA_REJECTED", "INVALID_BINARY", "FAILED", "INVALID", "halted"].includes(word)) return "bad"
@@ -52,25 +54,29 @@ export const platformsOf = (c: Pick<Change, "platforms">) => String(c.platforms 
 export const changeDay = (c: Pick<Change, "day" | "at">) => c.day || localDay(c.at)
 export const onPlatform = (platform: string, keys: string[]) => platform === "all" || keys.includes(platform)
 
-export type LogView = "all" | "releases" | "purchases"
+export type LogView = "all" | "changes" | "releases" | "purchases"
+export const LOG_VIEWS: LogView[] = ["all", "changes", "releases", "purchases"]
 export type MergedRelease = ReleaseEvent & { platforms: string[]; tracks: string[]; builds: string[] }
 export type LogItem =
   | { kind: "change"; day: string; at: number; item: Change }
   | { kind: "release"; day: string; at: number; item: MergedRelease; prod: boolean }
-  | { kind: "purchases"; day: string; at: number; item: Purchase }
+  | { kind: "customer"; day: string; at: number; item: CustomerEvent }
+
+/** The log platform a RevenueCat store belongs to; web and promotional purchases have none. */
+export function storePlatform(store: string) {
+  return ({ app_store: "ios", mac_app_store: "mac", play_store: "android" } as Record<string, string>)[store] ?? ""
+}
 
 /** Everything that happened in some apps, filtered by platform and view, before grouping by day. */
 export function timeline(data: AppsData, appIds: Set<number>, platform: string, view: LogView): LogItem[] {
   const items: LogItem[] = []
-  if (view === "all") for (const c of data.changes) if (appIds.has(c.appId) && onPlatform(platform, platformsOf(c))) items.push({ kind: "change", day: changeDay(c), at: Number(c.at), item: c })
+  if (view === "all" || view === "changes") for (const c of data.changes) if (appIds.has(c.appId) && onPlatform(platform, platformsOf(c))) items.push({ kind: "change", day: changeDay(c), at: Number(c.at), item: c })
   if (view === "all" || view === "releases")
     for (const e of data.events)
       if (!(e.baseline && !e.dated) && appIds.has(e.appId) && onPlatform(platform, [e.platform]))
         items.push({ kind: "release", day: localDay(e.at), at: Number(e.at), item: { ...e, platforms: [e.platform], tracks: e.store === "play" && e.track ? [e.track] : [], builds: e.build ? [e.build] : [] }, prod: isProduction(e) })
-  if ((view === "all" || view === "purchases") && platform === "all")
-    for (const p of data.purchases)
-      if (appIds.has(p.appId) && (p.revenue || p.transactions || p.trials || p.refunds || p.expired || p.cancellations))
-        items.push({ kind: "purchases", day: p.day, at: Date.parse(`${p.day}T23:59:59Z`), item: p })
+  if (view === "all" || view === "purchases")
+    for (const c of data.customers ?? []) if (appIds.has(c.appId) && (platform === "all" || storePlatform(c.store) === platform)) items.push({ kind: "customer", day: localDay(c.at), at: Number(c.at), item: c })
   return items
 }
 
@@ -86,32 +92,91 @@ export function mergeReleases(list: LogItem[]): LogItem[] {
     for (const t of e.tracks) if (!g.item.tracks.includes(t)) g.item.tracks.push(t)
     for (const b of e.builds) if (!g.item.builds.includes(b)) g.item.builds.push(b)
     if (!g.item.url && e.url) g.item.url = e.url
+    if (!g.item.notes && e.notes) g.item.notes = e.notes
     g.at = Math.max(g.at, x.at)
   }
   for (const g of groups.values()) { g.item.platforms.sort((a, b) => PLATFORM_ORDER.indexOf(a) - PLATFORM_ORDER.indexOf(b)); g.item.builds.sort((a, b) => Number(a) - Number(b)) }
   return out
 }
 
-/** Days newest first, each with its items newest first and release states merged. */
+/** A row of a day's timeline, newest first. */
+export type Entry =
+  | { kind: "change"; at: number; item: Change }
+  | { kind: "minor"; at: number; appId: number; items: Change[] }
+  | { kind: "milestone"; at: number; item: MergedRelease }
+  | { kind: "progress"; at: number; appId: number; steps: MergedRelease[] }
+  | { kind: "customer"; at: number; item: CustomerEvent }
+
+/**
+ * A day's items as timeline entries: production releases stand alone as milestones, the other store states of one
+ * version become a single row of steps, and minor changes in a row (docs, tooling, ...) of one app collapse together.
+ */
+export function entries(items: LogItem[]): Entry[] {
+  const merged = mergeReleases([...items].sort((a, b) => b.at - a.at))
+  const progress = new Map<string, Extract<Entry, { kind: "progress" }>>()
+  const out: Entry[] = []
+  for (const x of merged) {
+    if (x.kind === "release" && x.prod) out.push({ kind: "milestone", at: x.at, item: x.item })
+    else if (x.kind === "release") {
+      const key = [x.item.appId, x.item.store, x.item.version || x.item.builds.join(",")].join("|"), g = progress.get(key)
+      if (g) { g.steps.unshift(x.item); g.at = Math.max(g.at, x.at) } else { const entry = { kind: "progress" as const, at: x.at, appId: x.item.appId, steps: [x.item] }; progress.set(key, entry); out.push(entry) }
+    } else if (x.kind === "customer") out.push({ kind: "customer", at: x.at, item: x.item })
+    else if (x.item.minor) {
+      const last = out[out.length - 1]
+      if (last?.kind === "minor" && last.appId === x.item.appId) last.items.push(x.item)
+      else if (last?.kind === "change" && last.item.minor && last.item.appId === x.item.appId) out[out.length - 1] = { kind: "minor", at: last.at, appId: x.item.appId, items: [last.item, x.item] }
+      else out.push({ kind: "change", at: x.at, item: x.item })
+    } else out.push({ kind: "change", at: x.at, item: x.item })
+  }
+  return out
+}
+
+/** What a day adds up to, for its header. */
+export function daySummary(items: LogItem[], purchases: Purchase[]) {
+  const releases = new Set<string>(), count = (kinds: string[]) => items.filter((x) => x.kind === "customer" && kinds.includes(x.item.kind)).length
+  for (const x of items) if (x.kind === "release" && x.prod) releases.add([x.item.appId, x.item.store, x.item.version].join("|"))
+  const currency = purchases[0]?.currency ?? "USD"
+  return {
+    releases: releases.size,
+    changes: items.filter((x) => x.kind === "change").length,
+    revenue: purchases.length ? purchases.reduce((n, p) => n + (p.currency === currency ? p.revenue : 0), 0) : null,
+    currency, incomplete: purchases.some((p) => p.incomplete),
+    transactions: purchases.reduce((n, p) => n + p.transactions, 0), refunds: purchases.reduce((n, p) => n + p.refunds, 0),
+    subscribers: count(["new", "conversion", "purchase"]), trials: count(["trial"]), cancellations: count(["cancel", "trial_cancel"]),
+  }
+}
+
+/** Days newest first with their items. */
 export function byDay(items: LogItem[]) {
   const days = new Map<string, LogItem[]>()
   for (const x of items) { if (!days.has(x.day)) days.set(x.day, []); days.get(x.day)!.push(x) }
-  return [...days.entries()].sort(([a], [b]) => b.localeCompare(a)).map(([day, list]) => ({ day, items: mergeReleases(list.sort((a, b) => b.at - a.at)) }))
+  return [...days.entries()].sort(([a], [b]) => b.localeCompare(a)).map(([day, list]) => ({ day, items: list }))
 }
 
-/** A day's rows for one app: purchases, product changes, store updates, then minor changes collapsed per type when there are several. */
-export function arrange(items: LogItem[]) {
-  const purchases = items.filter((x) => x.kind === "purchases")
-  const product = items.filter((x) => x.kind === "change" && !x.item.minor)
-  const stores = items.filter((x) => x.kind === "release")
-  const minor = new Map<string, Change[]>()
-  for (const x of items) if (x.kind === "change" && x.item.minor) { const t = x.item.type || "feature"; if (!minor.has(t)) minor.set(t, []); minor.get(t)!.push(x.item) }
-  return { purchases, product, stores, minor: [...minor.entries()] }
+/** Daily RevenueCat figures of some apps that had any activity, keyed by day. */
+export function purchasesByDay(data: AppsData, appIds: Set<number>) {
+  const out = new Map<string, Purchase[]>()
+  for (const p of data.purchases) if (appIds.has(p.appId) && (p.revenue || p.transactions || p.trials || p.refunds)) { if (!out.has(p.day)) out.set(p.day, []); out.get(p.day)!.push(p) }
+  return out
+}
+
+/** A RevenueCat dashboard link to one customer. */
+export const customerUrl = (c: Pick<CustomerEvent, "project" | "customer">) => `https://app.revenuecat.com/projects/${encodeURIComponent(c.project)}/customers/${encodeURIComponent(c.customer)}`
+/** A short, stable name for a customer: anonymous IDs by their last characters, others as they are. */
+export function customerName(id: string) {
+  const anonymous = id.match(/^\$RCAnonymousID:([a-f0-9]+)$/i)
+  return anonymous ? `#${anonymous[1].slice(-6)}` : id.length > 24 ? `${id.slice(0, 22)}…` : id
+}
+/** A product name without the app's own name in front ("Captions Bro Yearly" → "Yearly"). */
+export function productName(product: string, appName = "") {
+  const trimmed = appName && product.toLowerCase().startsWith(appName.toLowerCase()) ? product.slice(appName.length).trim() : product
+  return trimmed || product
 }
 
 export function liveVersion(data: AppsData, app: App, platform: string) {
   const rel = data.releases.filter((x) => x.appId === app.id && x.platform === platform)
-  return platform === "android" ? rel.find((x) => x.store === "play" && x.track === "production") : rel.find((x) => x.store === "app_store" && LIVE.has(x.status))
+  if (platform === "android") return rel.find((x) => x.store === "play" && x.track === "production")
+  return rel.find((x) => x.store === "app_store" && LIVE.has(x.status)) ?? rel.find((x) => x.store === "direct" && x.status === "published")
 }
 
 export function platformRows(data: AppsData, app: App, platform: string) {
@@ -123,13 +188,61 @@ export function platformRows(data: AppsData, app: App, platform: string) {
   }
   const versions = rel.filter((r) => r.store === "app_store"), live = versions.find((r) => LIVE.has(r.status))
   const next = versions.find((r) => !LIVE.has(r.status) && !["REPLACED_WITH_NEW_VERSION", "REMOVED_FROM_SALE", "DEVELOPER_REMOVED_FROM_SALE"].includes(r.status) && (!live || r.created > live.created))
-  const build = rel.find((r) => r.store === "testflight")
-  if (!versions.length && !build) return []
-  return [{ label: "Live", release: live }, ...(next ? [{ label: "Next", release: next }] : []), { label: "TestFlight", release: build }]
+  const build = rel.find((r) => r.store === "testflight"), direct = rel.find((r) => r.store === "direct" && r.status === "published")
+  if (!versions.length && !build && !direct) return []
+  return [
+    ...(versions.length || build ? [{ label: "App Store", release: live }, ...(next ? [{ label: "Next", release: next }] : []), { label: "TestFlight", release: build }] : []),
+    ...(direct ? [{ label: "Direct download", release: direct }] : []),
+  ]
 }
 
 /** Which imports have stopped arriving, by how long each normally takes. */
 export function staleImports(imports: Record<string, number> | undefined, now = Date.now()) {
   const limits: [string, number, string][] = [["commits", 30, "commits"], ["releases", 45, "store releases"], ["purchases", 180, "purchases"]]
   return limits.filter(([key, minutes]) => imports?.[key] && now - imports[key] > minutes * 60000).map(([key, , label]) => ({ key, label, at: imports![key] }))
+}
+
+/** A commit's testing guide: where to go in the app, what to prepare, the steps and what should happen. */
+export type TestGuide = { none: string | null; where: string[]; setup: string[]; steps: string[]; expect: string[] }
+const GUIDE_HEAD = /^\s*(?:#{1,3}\s*)?(?:how to test|test plan|testing guide|test steps)\s*:?\s*(.*)$/i
+const NOTHING = /^(?:nothing(?: to test)?|no manual test(?:ing)?(?: needed)?|not user[- ]facing|n\/a|none)\b\s*[—–:,.-]?\s*/i
+
+/**
+ * Split a commit body into its description and its "How to test:" section, written as
+ * `Where:` / `Setup:` lines, numbered or bulleted steps and `Expect:` lines, or `How to test: nothing to test — reason`.
+ */
+export function splitGuide(details: string): { text: string; guide: TestGuide | null } {
+  const lines = String(details || "").split("\n")
+  const start = lines.findIndex((l) => GUIDE_HEAD.test(l) && (/:/.test(l) || /^\s*#/.test(l)))
+  if (start < 0) return { text: details, guide: null }
+  const guide: TestGuide = { none: null, where: [], setup: [], steps: [], expect: [] }
+  const listFor = (label: string) => label === "where" ? guide.where : /^(expect|result|check)/.test(label) ? guide.expect : guide.setup
+  const inline = lines[start].match(GUIDE_HEAD)![1].trim()
+  // `last` takes wrapped lines; `open` takes bullets after a label written on its own line ("Expect:" then "- ...").
+  let last: string[] | null = null, open: string[] | null = null
+  const add = (list: string[], value: string) => { list.push(value); last = list }
+  if (inline && NOTHING.test(inline)) guide.none = inline.replace(NOTHING, "").replace(/^./, (c) => c.toUpperCase()) || "Nothing to test by hand."
+  else if (inline) add(guide.steps, inline)
+  for (const raw of lines.slice(start + 1)) {
+    const line = raw.trim()
+    if (!line) continue
+    const labelled = line.match(/^(where|setup|needs|before|prepare|expect(?:ed)?|result|check)\s*:\s*(.*)$/i)
+    if (labelled) {
+      const list = listFor(labelled[1].toLowerCase()), value = labelled[2].trim()
+      if (value) { add(list, value); open = null } else { open = list; last = null }
+      continue
+    }
+    const item = line.match(/^(\d+[.)]|[-*•])\s+(.*)$/)
+    if (item) {
+      if (/^\d/.test(item[1])) open = null
+      add(open ?? guide.steps, item[2].trim())
+      continue
+    }
+    // A wrapped line continues the previous item.
+    const previous = last as string[] | null
+    if (previous?.length) previous[previous.length - 1] += ` ${line}`
+    else add(open ?? guide.steps, line)
+  }
+  if (!guide.none && !guide.where.length && !guide.steps.length && !guide.expect.length) return { text: details, guide: null }
+  return { text: lines.slice(0, start).join("\n").trim(), guide }
 }

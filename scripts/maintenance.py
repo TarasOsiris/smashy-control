@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Operator-side release deployer, metrics collector, encrypted backup uploader and app log importer (GitHub commits, App Store Connect, Google Play). No credentials enter the image."""
+"""Operator-side release deployer, metrics collector, encrypted backup uploader and app log importer (GitHub commits, App Store Connect, Google Play, Sparkle appcasts, RevenueCat). No credentials enter the image."""
 import base64,datetime,fcntl,hashlib,json,os,pathlib,re,shutil,subprocess,tarfile,tempfile,time,urllib.error,urllib.parse,urllib.request
 ROOT=pathlib.Path(__file__).resolve().parent.parent
 DEPLOY=json.loads((ROOT/'deployment.json').read_text())
@@ -216,13 +216,40 @@ def date_play_releases(state,app,items,now):
    except (subprocess.CalledProcessError,subprocess.TimeoutExpired,ValueError):continue
    cache[key]=hit
   if hit[0]:item['approxAt']=hit[0]
+SPARKLE='{http://www.andymatuschak.org/xml-namespaces/sparkle}'
+def release_notes(markup):
+ """Plain-text release notes from an appcast's HTML description: one line per list item or paragraph."""
+ import html
+ text=re.sub(r'(?is)<(script|style)\b.*?</\1>','',markup or '')
+ text=re.sub(r'(?i)<li[^>]*>','\n• ',text);text=re.sub(r'(?i)<(br|/p|/li|/h\d|/div)[^>]*>','\n',text)
+ text=html.unescape(re.sub(r'<[^>]+>','',text))
+ return '\n'.join(line.strip() for line in text.splitlines() if line.strip())[:4000]
+def appcast_releases(url):
+ """Direct-download Mac releases from a Sparkle appcast, with their publish dates and release notes."""
+ import email.utils,xml.etree.ElementTree as ET
+ root=ET.fromstring(download(url,5_000_000))
+ items=[]
+ for item in root.iter('item'):
+  enclosure=item.find('enclosure');attr=enclosure.attrib if enclosure is not None else {}
+  version=(item.findtext(SPARKLE+'shortVersionString') or attr.get(SPARKLE+'shortVersionString') or item.findtext('title') or '').strip()[:60]
+  build=(item.findtext(SPARKLE+'version') or attr.get(SPARKLE+'version') or '').strip()[:60]
+  if not version and not build:continue
+  try:at=int(email.utils.parsedate_to_datetime(item.findtext('pubDate') or '').timestamp()*1000)
+  except (TypeError,ValueError):at=0
+  channel=(item.findtext(SPARKLE+'channel') or '').strip()[:40]
+  link=next((l.strip() for l in (item.findtext(SPARKLE+'fullReleaseNotesLink'),item.findtext(SPARKLE+'releaseNotesLink'),attr.get('url')) if l and l.strip().startswith('https://')),'')
+  items.append({'key':'direct:'+re.sub(r'[^A-Za-z0-9._-]','',build or version)[:80],'platform':'mac','store':'direct','track':channel,'version':version,'build':build,'status':'beta' if channel else 'published','at':at,'url':link,'notes':release_notes(item.findtext('description') or '')})
+ return items
 def releases(state,now=None):
- """Record App Store Connect and Google Play release state for every app with store IDs."""
+ """Record App Store Connect, Google Play and appcast release state for every app with store IDs."""
  now=time.time() if now is None else now
- if now-state.get('releases_at',0)<RELEASES_EVERY or not STORES.exists():return
- config=json.loads(STORES.read_text());failed=[];token=None
+ if now-state.get('releases_at',0)<RELEASES_EVERY:return
+ config=json.loads(STORES.read_text()) if STORES.exists() else {};failed=[];token=None
  for app in json.loads(cli('--app-stores'))['apps']:
   items=[]
+  if (app.get('appcast') or '').startswith('https://'):
+   try:items+=appcast_releases(app['appcast'])
+   except (urllib.error.URLError,ValueError,OSError,SyntaxError):failed.append('appcast of '+str(app.get('slug')))
   if app.get('ascId') and 'asc' in config and re.fullmatch(r'[0-9]{1,15}',app['ascId']):
    try:items+=asc_releases(config['asc'],app['ascId'])
    except (urllib.error.URLError,ValueError,KeyError,OSError):failed.append('App Store '+app['ascId'])
@@ -312,13 +339,121 @@ def purchases(state,now=None):
   except (urllib.error.URLError,ValueError,KeyError,IndexError,OSError,subprocess.CalledProcessError):failed.append(slug)
  state['purchases_at']=now
  if failed:raise RuntimeError('Purchase import failed for '+', '.join(failed))
+CUSTOMERS_EVERY=1800
+CUSTOMER_STATUSES=('active','trialing','in_grace_period','in_billing_retry','expired')
+LIVE_SUBSCRIPTION={'active','trialing','in_grace_period','in_billing_retry'}
+PERIODS={'P1W':'week','P1M':'month','P2M':'2 months','P3M':'3 months','P6M':'6 months','P1Y':'year'}
+def rc_list(key,path,limit=2000):
+ """Every item of a paginated RevenueCat v2 list."""
+ items=[];url='https://api.revenuecat.com/v2'+path
+ while url and len(items)<limit:
+  if not url.startswith('https://api.revenuecat.com/v2/'):raise ValueError('Unexpected RevenueCat page link')
+  data=http_json(url,{'Authorization':'Bearer '+key});items+=data.get('items',[]);url=data.get('next_page')
+  time.sleep(0.12)
+ return items
+def rc_preview(key,project,status,sort,direction):
+ body=json.dumps({'rules':{'groups':[{'conditions':[{'field':'status','operator':'is','value':status}]}]}}).encode()
+ data=http_json('https://api.revenuecat.com/v2/projects/'+project+'/audiences/actions/preview?sort_by='+sort+'&sort_direction='+direction,{'Authorization':'Bearer '+key,'Content-Type':'application/json'},data=body,method='POST')
+ time.sleep(0.12)
+ return data.get('customer_sample',[]),int((data.get('stats') or {}).get('total_customers') or 0)
+def rc_customers(key,project):
+ """Customers who ever had a trial, subscription or purchase, keyed by ID with their status and total spend. Audience
+ previews return at most 50 customers each, so a status with more customers is also read in other sort orders; new
+ buyers are always among the most recently seen or first seen."""
+ found={}
+ for status in CUSTOMER_STATUSES:
+  sample,total=rc_preview(key,project,status,'last_seen_at','desc');seen=list(sample)
+  if total>len(sample):
+   for sort,direction in (('first_seen_at','desc'),('last_seen_at','asc'),('first_seen_at','asc'),('total_spent','desc')):seen+=rc_preview(key,project,status,sort,direction)[0]
+  for c in seen:
+   if c.get('app_user_id'):found[c['app_user_id']]=[c.get('status') or status,round(float(c.get('total_spent') or 0),2)]
+ return found
+def rc_products(key,project):
+ products={}
+ for p in rc_list(key,'/projects/'+project+'/products?limit=100'):
+  duration=(p.get('subscription') or {}).get('duration')
+  products[p.get('id')]={'name':(p.get('display_name') or p.get('store_identifier') or '')[:120],'period':PERIODS.get(duration,duration or ('lifetime' if p.get('type')=='non_consumable' else '')),'store_id':p.get('store_identifier') or '','one_time':p.get('type') in ('non_consumable','consumable')}
+ return products
+def gross(revenue):
+ return round(float((revenue or {}).get('gross') or 0),2),((revenue or {}).get('currency') or '')[:3]
+def subscription_events(key,project,customer,sub,products,previous,now,known):
+ """Events of one subscription: trial start, first payment (new or converted trial), renewals and expiry from its
+ transactions, plus cancellations, resumptions and billing problems noticed between imports. Returns events and the
+ state signature to remember."""
+ sid=sub['id'];product=products.get(sub.get('product_id'),{})
+ base={'customer':customer,'product':product.get('name',''),'period':product.get('period',''),'store':(sub.get('store') or '')[:40],'country':(sub.get('country') or '')[:2]}
+ status=sub.get('status');renew=sub.get('auto_renewal_status')
+ signature=[status,renew,sub.get('current_period_starts_at'),sub.get('ends_at')]
+ events=[];paid=bool(float((sub.get('total_revenue_in_usd') or {}).get('gross') or 0))
+ if previous is None or previous!=signature:
+  # RevenueCat lists transactions only for App Store and Play subscriptions; others count as one payment from their start.
+  if sub.get('store') in ('app_store','mac_app_store','play_store'):transactions=sorted(rc_list(key,'/projects/'+project+'/subscriptions/'+urllib.parse.quote(sid,safe='')+'/transactions'),key=lambda t:t.get('purchased_at') or 0)
+  else:transactions=[{'id':'start','purchased_at':sub.get('starts_at'),'revenue_in_usd':sub.get('total_revenue_in_usd'),'revenue_in_local_currency':sub.get('total_revenue_in_usd')}]
+  had_trial=False;paid=False
+  for t in transactions:
+   usd,_=gross(t.get('revenue_in_usd'));amount,currency=gross(t.get('revenue_in_local_currency'))
+   if not usd and not amount and not paid:kind='trial';had_trial=True
+   elif not paid:kind='conversion' if had_trial else 'new';paid=True
+   else:kind='renewal'
+   if t.get('purchased_at'):events.append({**base,'key':'txn:'+sid+':'+str(t.get('id'))[:60],'at':int(t['purchased_at']),'kind':kind,'usd':usd,'amount':amount,'currency':currency})
+  if status=='expired' and sub.get('ends_at'):events.append({**base,'key':'end:'+sid+':'+str(sub['ends_at']),'at':int(sub['ends_at']),'kind':'expire' if paid else 'trial_end'})
+ # Cancelling, resuming and billing trouble carry no date in RevenueCat: they are dated when an import first notices them.
+ if known:
+  was=previous or [None,'will_renew',None,None]
+  if status in LIVE_SUBSCRIPTION and renew=='will_not_renew' and was[1]!='will_not_renew':events.append({**base,'key':'cancel:'+sid+':'+str(sub.get('current_period_starts_at')),'at':int(now*1000),'kind':'cancel' if status!='trialing' else 'trial_cancel'})
+  if previous and status in LIVE_SUBSCRIPTION and renew=='will_renew' and was[1]=='will_not_renew':events.append({**base,'key':'resume:'+sid+':'+str(int(now)),'at':int(now*1000),'kind':'resume'})
+  if status in ('in_grace_period','in_billing_retry') and was[0] not in ('in_grace_period','in_billing_retry'):events.append({**base,'key':'billing:'+sid+':'+str(sub.get('current_period_starts_at')),'at':int(now*1000),'kind':'billing'})
+ return events,signature
+def customer_events(key,project,products,cache,now):
+ """New customer events of one RevenueCat project. The cache remembers each subscription's last state, so only changed
+ subscriptions are read again; a project's first import records history without guessing when past cancellations happened."""
+ known=bool(cache.get('ready'));subs=cache.setdefault('subs',{});spend=cache.setdefault('customers',{})
+ events=[];one_time=any(p['one_time'] for p in products.values())
+ for customer,(status,total) in rc_customers(key,project).items():
+  live=any(v['customer']==customer and v['signature'][0] in LIVE_SUBSCRIPTION for v in subs.values())
+  # Lapsed customers whose spend has not changed have nothing new.
+  if status=='expired' and not live and spend.get(customer)==[status,total]:continue
+  q=urllib.parse.quote(customer,safe='')
+  for sub in rc_list(key,'/projects/'+project+'/customers/'+q+'/subscriptions'):
+   if sub.get('environment')!='production' or not sub.get('id') or sub.get('store')=='promotional':continue
+   found,signature=subscription_events(key,project,customer,sub,products,(subs.get(sub['id']) or {}).get('signature'),now,known)
+   events+=found;subs[sub['id']]={'customer':customer,'signature':signature}
+  if one_time:
+   for p in rc_list(key,'/projects/'+project+'/customers/'+q+'/purchases'):
+    if p.get('environment')!='production' or not p.get('purchased_at'):continue
+    product=products.get(p.get('product_id'),{});usd,_=gross(p.get('revenue_in_usd'))
+    events.append({'key':'buy:'+str(p.get('id'))[:80],'at':int(p['purchased_at']),'kind':'refund' if p.get('status')=='refunded' else 'purchase','customer':customer,'product':product.get('name',''),'period':product.get('period',''),'store':(p.get('store') or '')[:40],'country':(p.get('country') or '')[:2],'usd':usd,'amount':usd,'currency':'USD'})
+  spend[customer]=[status,total]
+ cache['ready']=True
+ return events
+def customers(state,now=None):
+ """Import what happened to each RevenueCat customer (trials, subscriptions, renewals, cancellations, expiries, one-time purchases)."""
+ now=time.time() if now is None else now
+ if now-state.get('customers_at',0)<CUSTOMERS_EVERY:return
+ projects=state.setdefault('rc_projects',{});caches=state.setdefault('rc_customers',{});failed=[]
+ for app in json.loads(cli('--app-stores'))['apps']:
+  slug=app.get('slug','')
+  if not re.fullmatch(r'[a-z0-9-]{1,80}',slug):continue
+  path=RC_KEYS/('revenuecat-'+slug+'.secret')
+  if not path.exists():continue
+  try:
+   key=path.read_text().strip()
+   if slug not in projects:projects[slug]=rc_get(key,'/projects')['items'][0]['id']
+   # Work on a copy so a failed import is retried in full next time.
+   cache=json.loads(json.dumps(caches.get(slug,{})))
+   events=customer_events(key,projects[slug],rc_products(key,projects[slug]),cache,now)
+   for start in range(0,len(events),2000):cli('--customers-import',data=json.dumps({'app':app['id'],'project':projects[slug],'events':events[start:start+2000]}))
+   caches[slug]=cache
+  except (urllib.error.URLError,ValueError,KeyError,IndexError,TypeError,OSError,subprocess.CalledProcessError):failed.append(slug)
+ state['customers_at']=now
+ if failed:raise RuntimeError('Customer import failed for '+', '.join(failed))
 def main():
  with (STATE/'lock').open('w') as lock:
   try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
   except BlockingIOError:return
   state_path=STATE/'maintenance.json';state=json.loads(state_path.read_text()) if state_path.exists() else {}
   errors=[]
-  for label,task in [('deployment',lambda:deploy(state)),('metrics',metrics),('backup-upload',backups),('commit-import',lambda:changes(state)),('release-import',lambda:releases(state)),('icons',lambda:icons(state)),('purchases',lambda:purchases(state))]:
+  for label,task in [('deployment',lambda:deploy(state)),('metrics',metrics),('backup-upload',backups),('commit-import',lambda:changes(state)),('release-import',lambda:releases(state)),('icons',lambda:icons(state)),('purchases',lambda:purchases(state)),('customers',lambda:customers(state))]:
    try:task()
    except Exception as error:errors.append(label+': '+type(error).__name__)
   temp=STATE/'state.tmp';temp.write_text(json.dumps(state));temp.replace(state_path)

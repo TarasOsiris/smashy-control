@@ -183,6 +183,40 @@ class AppLogTest {
         }
     }
 
+    @Test fun `customer events are keyed, validated and listed newest first`() {
+        Store(":memory:").use { db ->
+            val log = AppLog(db); val captions = log.apps().first { it.str("name") == "Captions Bro" }.long("id")
+            val now = System.currentTimeMillis()
+            fun event(key: String, kind: String, at: Long, usd: Double = 0.0) = obj("key" to key, "kind" to kind, "at" to at, "customer" to "\$RCAnonymousID:abc", "product" to "Captions Bro Yearly", "period" to "year", "store" to "app_store", "country" to "us", "usd" to usd, "amount" to usd, "currency" to "usd")
+            assertEquals(3, log.importCustomers(obj("app" to captions, "project" to "projf6cc2c24", "events" to listOf(
+                event("txn:sub1:1", "trial", now - 3_000), event("txn:sub1:2", "conversion", now - 2_000, 19.99), event("cancel:sub1:1", "cancel", now - 1_000),
+                event("bad key!", "trial", now), event("txn:sub1:3", "teleport", now), event("txn:sub1:4", "trial", 0)))))
+            // Re-importing the same key updates the event instead of adding another.
+            log.importCustomers(obj("app" to captions, "project" to "projf6cc2c24", "events" to listOf(event("txn:sub1:2", "conversion", now - 2_000, 21.0))))
+            val events = log.customerEvents(captions)
+            assertEquals(listOf("cancel", "conversion", "trial"), events.map { it.str("kind") })
+            val paid = events[1]
+            assertEquals(21.0, paid["usd"]!!.jsonPrimitive.double); assertEquals("f6cc2c24", paid.str("project")); assertEquals("US", paid.str("country")); assertEquals("USD", paid.str("currency"))
+            assertEquals("\$RCAnonymousID:abc", paid.str("customer"))
+            assertFailsWith<IllegalArgumentException> { log.importCustomers(obj("app" to captions, "project" to "../x", "events" to emptyList<String>())) }
+            assertFailsWith<NoSuchElementException> { log.importCustomers(obj("app" to 999, "project" to "proj1234ab", "events" to emptyList<String>())) }
+        }
+    }
+
+    @Test fun `direct downloads from an appcast are production releases with notes`() {
+        Store(":memory:").use { db ->
+            val log = AppLog(db); val screenshot = log.apps().first { it.str("name") == "Screenshot Bro" }
+            assertEquals("https://screenshotbro.app/appcast.xml", screenshot.str("appcast"))
+            assertEquals("https://screenshotbro.app/appcast.xml", log.storeIds().first { it.str("slug") == "screenshot-bro" }.str("appcast"))
+            val id = screenshot.long("id")
+            assertEquals(1, log.importReleases(obj("app" to id, "releases" to listOf(obj("key" to "direct:170", "platform" to "mac", "store" to "direct", "version" to "4.28", "build" to "170", "status" to "published", "at" to 1_794_236_256_000L, "url" to "https://screenshotbro.app/changelog", "notes" to "• Experiments upload")))))
+            val e = log.releaseEvents(id, 10).single()
+            assertEquals(1L, e.long("dated")); assertEquals(1_794_236_256_000L, e.long("at")); assertEquals("• Experiments upload", e.str("notes"))
+            assertEquals("• Experiments upload", log.releases(id).single().str("notes"))
+            assertFailsWith<IllegalArgumentException> { log.update(id, JsonObject(screenshot + ("appcast" to JsonPrimitive("http://insecure.example/appcast.xml")))) }
+        }
+    }
+
     @Test fun `store releases keep their history of status changes`() {
         Store(":memory:").use { db ->
             val log = AppLog(db)

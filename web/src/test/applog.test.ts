@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { arrange, byDay, isProduction, staleImports, statusLabel, statusTone, timeline, type AppsData } from "@/lib/applog"
+import { byDay, customerName, customerUrl, daySummary, entries, isProduction, liveVersion, platformRows, productName, splitGuide, staleImports, statusLabel, statusTone, timeline, type AppsData } from "@/lib/applog"
 import { apps, changes, purchases, releases } from "./fixtures"
 
 const data = (): AppsData => ({ ...apps(), ...changes(), ...releases(), ...purchases() } as unknown as AppsData)
@@ -12,28 +12,51 @@ describe("app log", () => {
     expect(statusTone("WAITING_FOR_REVIEW")).toBe("pending")
     expect(isProduction({ store: "play", track: "production", status: "completed" })).toBe(true)
     expect(isProduction({ store: "play", track: "internal", status: "completed" })).toBe(false)
+    expect(isProduction({ store: "direct", track: "", status: "published" })).toBe(true)
+    expect(statusLabel("published")).toBe("Released")
   })
   it("filters the timeline by platform and view, skipping undated baseline releases", () => {
     const all = timeline(data(), new Set([1, 2]), "all", "all")
-    expect(all.filter((x) => x.kind === "release").map((x) => x.item.id)).toEqual([21, 22])
-    expect(all.some((x) => x.kind === "purchases")).toBe(true)
+    expect(all.filter((x) => x.kind === "release").map((x) => x.item.id).sort()).toEqual([21, 22, 24, 25])
+    expect(all.filter((x) => x.kind === "customer")).toHaveLength(3)
     const android = timeline(data(), new Set([1, 2]), "android", "all")
-    expect(android.map((x) => x.kind)).toEqual(["change", "release"])
-    expect(timeline(data(), new Set([1]), "ios", "purchases")).toEqual([])
+    expect(android.map((x) => x.kind)).toEqual(["change", "release", "customer"])
+    expect(timeline(data(), new Set([1]), "mac", "purchases")).toEqual([])
     expect(timeline(data(), new Set([1]), "all", "releases").every((x) => x.kind === "release")).toBe(true)
+    expect(timeline(data(), new Set([1]), "all", "changes").every((x) => x.kind === "change")).toBe(true)
   })
-  it("merges the same release state and arranges a day's rows", () => {
+  it("turns a day into milestones, version steps and collapsed minor changes", () => {
     const d = data()
     d.events.push({ ...d.events[0], id: 30, platform: "mac" })
     const today = byDay(timeline(d, new Set([1]), "all", "all"))[0]
-    const merged = today.items.filter((x) => x.kind === "release")
-    expect(merged).toHaveLength(1)
-    expect(merged[0].kind === "release" && merged[0].item.platforms).toEqual(["ios", "mac"])
-    const old = byDay(timeline(d, new Set([1]), "all", "all")).find((g) => g.day === "2026-01-05")!
-    const rows = arrange(old.items)
-    expect(rows.product.map((x) => x.kind === "change" && x.item.title)).toEqual(["Old marked change"])
-    expect(rows.minor).toEqual([["aso", expect.any(Array)]])
-    expect(rows.minor[0][1]).toHaveLength(2)
+    const rows = entries(today.items)
+    const progress = rows.filter((r) => r.kind === "progress")
+    expect(progress).toHaveLength(1)
+    expect(progress[0].kind === "progress" && progress[0].steps.map((s) => s.status)).toEqual(["READY_FOR_REVIEW", "WAITING_FOR_REVIEW"])
+    expect(progress[0].kind === "progress" && progress[0].steps[1].platforms).toEqual(["ios", "mac"])
+    // Newest first, whatever the kind.
+    expect(rows.map((r) => r.at)).toEqual([...rows.map((r) => r.at)].sort((a, b) => b - a))
+    const old = entries(byDay(timeline(d, new Set([1]), "all", "all")).find((g) => g.day === "2026-01-05")!.items)
+    expect(old.map((r) => r.kind)).toEqual(["change", "minor"])
+    expect(old[1].kind === "minor" && old[1].items).toHaveLength(2)
+    const direct = entries(timeline(d, new Set([1]), "mac", "releases")).find((r) => r.kind === "milestone")
+    expect(direct?.kind === "milestone" && direct.item.notes).toMatch(/Faster export/)
+  })
+  it("adds up a day for its header", () => {
+    const d = data(), today = byDay(timeline(d, new Set([1]), "all", "all"))[0]
+    expect(daySummary(today.items, d.purchases)).toMatchObject({ releases: 0, changes: 2, revenue: 50.94, subscribers: 1, cancellations: 1, incomplete: true })
+  })
+  it("names customers and links them to RevenueCat", () => {
+    expect(customerName("$RCAnonymousID:004264b7a623430aab5ad041d7e2348a")).toBe("#e2348a")
+    expect(customerName("user-42")).toBe("user-42")
+    expect(customerUrl({ project: "f6cc2c24", customer: "$RCAnonymousID:00ab" })).toBe("https://app.revenuecat.com/projects/f6cc2c24/customers/%24RCAnonymousID%3A00ab")
+    expect(productName("Captions Bro Yearly", "Captions Bro")).toBe("Yearly")
+    expect(productName("Lifetime", "Captions Bro")).toBe("Lifetime")
+  })
+  it("shows direct downloads beside the Mac App Store", () => {
+    const d = data(), app = d.apps[0]
+    expect(liveVersion(d, app, "mac")?.version).toBe("1.13")
+    expect(platformRows(d, app, "mac").map((r) => r.label)).toEqual(["Direct download"])
   })
   it("shows Play releases dated by their version-bump commit", () => {
     const d = data(); d.events[2] = { ...d.events[2], dated: 2, baseline: 0 }
@@ -42,5 +65,37 @@ describe("app log", () => {
   })
   it("reports imports that stopped arriving", () => {
     expect(staleImports(apps().imports).map((s) => s.label)).toEqual(["store releases"])
+  })
+})
+
+describe("testing guides", () => {
+  it("splits a commit body into its description and how to test it", () => {
+    const { text, guide } = splitGuide([
+      "Seeking no longer leaves the highlight behind.", "",
+      "How to test:",
+      "Where: iOS › Editor › open a project with captions › Style › Karaoke",
+      "Where: Mac › same project, Style in the inspector",
+      "Setup: a project with at least 30 seconds of captions",
+      "1. Play the video and drag the scrubber to the middle.",
+      "2. Press Play again and watch the",
+      "   highlighted word.",
+      "Expect:",
+      "- The highlight follows the voice right away.",
+      "- No word stays lit after the seek.",
+    ].join("\n"))
+    expect(text).toBe("Seeking no longer leaves the highlight behind.")
+    expect(guide).toEqual({
+      none: null,
+      where: ["iOS › Editor › open a project with captions › Style › Karaoke", "Mac › same project, Style in the inspector"],
+      setup: ["a project with at least 30 seconds of captions"],
+      steps: ["Play the video and drag the scrubber to the middle.", "Press Play again and watch the highlighted word."],
+      expect: ["The highlight follows the voice right away.", "No word stays lit after the seek."],
+    })
+  })
+  it("understands commits with nothing to test and bodies without a guide", () => {
+    expect(splitGuide("Refactor the store\n\nHow to test: nothing to test — internal refactor").guide?.none).toBe("Internal refactor")
+    expect(splitGuide("How to test: n/a").guide?.none).toBe("Nothing to test by hand.")
+    expect(splitGuide("We should test this later.\nTesting the waters").guide).toBeNull()
+    expect(splitGuide("Plain body").text).toBe("Plain body")
   })
 })

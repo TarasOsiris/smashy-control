@@ -5,8 +5,9 @@ import io.ktor.server.routing.*
 import kotlinx.serialization.json.*
 
 /**
- * The full log of each app: every change (imported from GitHub commits), what still
- * which ones the owner has marked, and every App Store, TestFlight and Google Play release with its status history.
+ * The full log of each app: every change (imported from GitHub commits) and which ones are marked, every App Store,
+ * TestFlight, Google Play and direct-download (Sparkle appcast) release with its status history, daily RevenueCat
+ * figures and each customer's purchases, renewals, cancellations and expiries.
  * Changes and releases are tagged by platform (iOS, Mac, Android, ...). Store and GitHub data are
  * collected by the host timer and handed to the panel through its CLI; no store credentials enter the panel.
  */
@@ -15,7 +16,9 @@ class AppLog(private val db: Store) {
         /** Device platforms an app can list, and the log platform each belongs to. */
         val devices = linkedMapOf("iPhone" to "ios", "iPad" to "ios", "Watch" to "ios", "Mac" to "mac", "Android" to "android", "Windows" to "windows", "Linux" to "linux", "Web" to "web")
         val platformKeys = listOf("ios", "mac", "android", "windows", "linux", "web")
-        val stores = setOf("app_store", "testflight", "play")
+        val stores = setOf("app_store", "testflight", "play", "direct")
+        /** Customer events from RevenueCat: what happened to one subscriber or buyer. */
+        val customerKinds = setOf("trial", "new", "conversion", "renewal", "purchase", "cancel", "resume", "billing", "expire", "trial_end", "refund")
         private val imports = listOf("commits", "releases", "purchases")
         private val repo = Regex("[A-Za-z0-9_.-]{1,39}/[A-Za-z0-9_.-]{1,100}")
         private val sha = Regex("[a-f0-9]{40}")
@@ -80,7 +83,7 @@ class AppLog(private val db: Store) {
                 "ascId" to "6770987720", "playPackage" to "com.smashyapps.captionsbro"),
             obj("name" to "Screenshot Bro", "platforms" to listOf("iPhone", "iPad", "Mac"), "repos" to listOf("TarasOsiris/screenshot-mac"),
                 "website" to "https://screenshotbro.app/", "appStore" to "https://apps.apple.com/us/app/screenshot-bro-mockup-maker/id6760177675", "playStore" to "",
-                "ascId" to "6760177675", "playPackage" to ""),
+                "ascId" to "6760177675", "playPackage" to "", "appcast" to "https://screenshotbro.app/appcast.xml"),
             obj("name" to "Tennis Tracker", "platforms" to listOf("iPhone", "iPad", "Android"), "repos" to listOf("TarasOsiris/Tennis-tacker"),
                 "website" to "https://tennisapp.smashyapps.com/", "appStore" to "https://apps.apple.com/us/app/tennis-tracker-match-log/id6821315884", "playStore" to "https://play.google.com/store/apps/details?id=xyz.tleskiv.tennis",
                 "ascId" to "6821315884", "playPackage" to "xyz.tleskiv.tennis"),
@@ -101,12 +104,16 @@ class AppLog(private val db: Store) {
         val appColumns = db.rows("PRAGMA table_info(apps)").map { it.str("name") }
         if ("icon" !in appColumns) db.execute("ALTER TABLE apps ADD COLUMN icon TEXT NOT NULL DEFAULT ''")
         if ("icon_at" !in appColumns) db.execute("ALTER TABLE apps ADD COLUMN icon_at INTEGER NOT NULL DEFAULT 0")
+        if ("appcast" !in appColumns) db.execute("ALTER TABLE apps ADD COLUMN appcast TEXT NOT NULL DEFAULT ''")
         val changeColumns = db.rows("PRAGMA table_info(app_changes)").map { it.str("name") }
         if ("author" !in changeColumns) db.execute("ALTER TABLE app_changes ADD COLUMN author TEXT NOT NULL DEFAULT ''")
         if ("coauthors" !in changeColumns) db.execute("ALTER TABLE app_changes ADD COLUMN coauthors TEXT NOT NULL DEFAULT ''")
         db.execute("CREATE TABLE IF NOT EXISTS app_releases(id INTEGER PRIMARY KEY, app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, key TEXT NOT NULL, platform TEXT NOT NULL, store TEXT NOT NULL, track TEXT NOT NULL DEFAULT '', version TEXT NOT NULL DEFAULT '', build TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, url TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, updated INTEGER NOT NULL, UNIQUE(app_id, key))")
         db.execute("CREATE TABLE IF NOT EXISTS app_release_events(id INTEGER PRIMARY KEY, release_id INTEGER NOT NULL REFERENCES app_releases(id) ON DELETE CASCADE, at INTEGER NOT NULL, status TEXT NOT NULL, first INTEGER NOT NULL, dated INTEGER NOT NULL)")
         db.execute("CREATE INDEX IF NOT EXISTS app_release_events_by_time ON app_release_events(at)")
+        if ("notes" !in db.rows("PRAGMA table_info(app_releases)").map { it.str("name") }) db.execute("ALTER TABLE app_releases ADD COLUMN notes TEXT NOT NULL DEFAULT ''")
+        db.execute("CREATE TABLE IF NOT EXISTS app_customer_events(id INTEGER PRIMARY KEY, app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, key TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, project TEXT NOT NULL, customer TEXT NOT NULL, product TEXT NOT NULL DEFAULT '', period TEXT NOT NULL DEFAULT '', store TEXT NOT NULL DEFAULT '', country TEXT NOT NULL DEFAULT '', usd REAL NOT NULL DEFAULT 0, amount REAL NOT NULL DEFAULT 0, currency TEXT NOT NULL DEFAULT '', updated INTEGER NOT NULL, UNIQUE(app_id, key))")
+        db.execute("CREATE INDEX IF NOT EXISTS app_customer_events_by_time ON app_customer_events(at)")
         db.execute("CREATE TABLE IF NOT EXISTS app_purchases(app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, day TEXT NOT NULL, currency TEXT NOT NULL, revenue REAL NOT NULL, transactions INTEGER NOT NULL, subscriptions INTEGER NOT NULL, trials INTEGER NOT NULL, refunds INTEGER NOT NULL, incomplete INTEGER NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY(app_id, day))")
         val purchaseColumns = db.rows("PRAGMA table_info(app_purchases)").map { it.str("name") }
         if ("expired" !in purchaseColumns) db.execute("ALTER TABLE app_purchases ADD COLUMN expired INTEGER NOT NULL DEFAULT 0")
@@ -120,6 +127,8 @@ class AppLog(private val db: Store) {
         if (db.setting("app_marks") != "1") { db.execute("UPDATE app_changes SET testing='none' WHERE testing<>'passed'"); db.setting("app_marks", "1") }
         // Import freshness starts counting from the first start of this version, so a timer that never runs is noticed.
         imports.forEach { if (db.setting("import_${it}_at") == null) db.setting("import_${it}_at", System.currentTimeMillis().toString()) }
+        // Screenshot Bro also ships outside the Mac App Store; its Sparkle appcast lists those releases.
+        if (db.setting("appcast_seeded") == null) { db.execute("UPDATE apps SET appcast='https://screenshotbro.app/appcast.xml' WHERE slug='screenshot-bro' AND appcast=''"); db.setting("appcast_seeded", "1") }
         // Seed once: deleting a seeded app must not bring it back on the next start.
         if (db.setting("apps_seeded") == null) {
             if (db.rows("SELECT COUNT(*) n FROM apps").single().long("n") == 0L) seeds.forEach(::create)
@@ -149,7 +158,7 @@ class AppLog(private val db: Store) {
         require(r.size <= 6 && r.all { repo.matches(it) }) { "Repositories must look like owner/name (up to six)." }
         val asc = value.str("ascId").trim(); require(asc.matches(Regex("[0-9]{0,15}"))) { "The App Store app ID is the number in the App Store link." }
         val play = value.str("playPackage").trim(); require(play.matches(Regex("([A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+)?")) && play.length <= 150) { "The Google Play package looks like com.example.app." }
-        return listOf(name, p.joinToString(","), r.joinToString(","), url(value.str("website"), "Website"), url(value.str("appStore"), "App Store link"), url(value.str("playStore"), "Google Play link"), asc, play)
+        return listOf(name, p.joinToString(","), r.joinToString(","), url(value.str("website"), "Website"), url(value.str("appStore"), "App Store link"), url(value.str("playStore"), "Google Play link"), asc, play, url(value.str("appcast"), "Appcast"))
     }
 
     private fun shape(row: JsonObject) = buildJsonObject {
@@ -159,13 +168,13 @@ class AppLog(private val db: Store) {
         put("platformKeys", JsonArray(keys(devices).map(::JsonPrimitive)))
         put("repos", JsonArray(split(row.str("repos")).map(::JsonPrimitive)))
         put("website", row.str("website")); put("appStore", row.str("app_store")); put("playStore", row.str("play_store"))
-        put("ascId", row.str("asc_id")); put("playPackage", row.str("play_package")); put("created", row.long("created"))
+        put("ascId", row.str("asc_id")); put("playPackage", row.str("play_package")); put("appcast", row.str("appcast")); put("created", row.long("created"))
         put("icon", row.str("icon")); put("iconAt", row.long("icon_at"))
         listOf("total", "lastAt").forEach { k -> put(k, row[k] ?: JsonPrimitive(0)) }
     }
 
     fun apps(): List<JsonObject> = db.rows(
-        "SELECT a.id, a.slug, a.name, a.platforms, a.repos, a.website, a.app_store, a.play_store, a.asc_id, a.play_package, a.created, a.icon, a.icon_at, COUNT(c.id) total, COALESCE(MAX(c.at),0) lastAt " +
+        "SELECT a.id, a.slug, a.name, a.platforms, a.repos, a.website, a.app_store, a.play_store, a.asc_id, a.play_package, a.appcast, a.created, a.icon, a.icon_at, COUNT(c.id) total, COALESCE(MAX(c.at),0) lastAt " +
             "FROM apps a LEFT JOIN app_changes c ON c.app_id=a.id AND c.hidden=0 GROUP BY a.id ORDER BY a.name COLLATE NOCASE"
     ).map(::shape)
 
@@ -177,13 +186,13 @@ class AppLog(private val db: Store) {
         val base = slug(f[0] as String)
         var candidate = base; var n = 2
         while (db.rows("SELECT id FROM apps WHERE slug=?", candidate).isNotEmpty()) candidate = "$base-${n++}"
-        db.execute("INSERT INTO apps(slug,name,platforms,repos,website,app_store,play_store,asc_id,play_package,created) VALUES(?,?,?,?,?,?,?,?,?,?)", candidate, *f.toTypedArray(), System.currentTimeMillis())
+        db.execute("INSERT INTO apps(slug,name,platforms,repos,website,app_store,play_store,asc_id,play_package,appcast,created) VALUES(?,?,?,?,?,?,?,?,?,?,?)", candidate, *f.toTypedArray(), System.currentTimeMillis())
         app(db.rows("SELECT id FROM apps WHERE slug=?", candidate).single().long("id"))
     }
 
     fun update(id: Long, value: JsonObject): JsonObject {
         val f = fields(value)
-        require(db.execute("UPDATE apps SET name=?,platforms=?,repos=?,website=?,app_store=?,play_store=?,asc_id=?,play_package=? WHERE id=?", *f.toTypedArray(), id) == 1) { "App not found." }
+        require(db.execute("UPDATE apps SET name=?,platforms=?,repos=?,website=?,app_store=?,play_store=?,asc_id=?,play_package=?,appcast=? WHERE id=?", *f.toTypedArray(), id) == 1) { "App not found." }
         return app(id)
     }
 
@@ -267,8 +276,8 @@ class AppLog(private val db: Store) {
     }
 
     /** Store identifiers of every app, for the host release, icon and purchase importers. */
-    fun storeIds(): List<JsonObject> = db.rows("SELECT id, slug, asc_id, play_package, repos FROM apps")
-        .map { obj("id" to it.long("id"), "slug" to it.str("slug"), "ascId" to it.str("asc_id"), "playPackage" to it.str("play_package"), "repos" to split(it.str("repos"))) }
+    fun storeIds(): List<JsonObject> = db.rows("SELECT id, slug, asc_id, play_package, appcast, repos FROM apps")
+        .map { obj("id" to it.long("id"), "slug" to it.str("slug"), "ascId" to it.str("asc_id"), "playPackage" to it.str("play_package"), "appcast" to it.str("appcast"), "repos" to split(it.str("repos"))) }
 
     /** Daily purchase figures from RevenueCat; days are re-imported while they are incomplete. */
     fun importPurchases(value: JsonObject): Int {
@@ -292,6 +301,41 @@ class AppLog(private val db: Store) {
                     if ((d["incomplete"] as? JsonPrimitive)?.booleanOrNull == true) 1 else 0, now, count(d, "expired").toLong(), setToCancel)
             }
         }
+    }
+
+    /**
+     * What happened to individual RevenueCat customers (trials, new subscriptions, renewals, cancellations, expiries,
+     * one-time purchases), computed by the host from each paying customer's subscriptions. Events are keyed, so
+     * re-imports update them in place.
+     */
+    fun importCustomers(value: JsonObject): Int {
+        val appId = value.long("app")
+        if (db.rows("SELECT id FROM apps WHERE id=?", appId).isEmpty()) throw NoSuchElementException("App not found.")
+        val project = value.str("project"); require(project.matches(Regex("(proj)?[a-f0-9]{6,20}"))) { "Invalid RevenueCat project." }
+        val events = (value["events"] as? JsonArray).orEmpty().map { it.jsonObject }
+        require(events.size <= 5000) { "Too many events in one import." }
+        val now = System.currentTimeMillis()
+        fun text(e: JsonObject, key: String, max: Int) = e.str(key).trim().take(max)
+        fun amount(e: JsonObject, key: String) = ((e[key] as? JsonPrimitive)?.doubleOrNull ?: 0.0).takeIf { it.isFinite() && it in -100_000.0..100_000.0 } ?: 0.0
+        stamp("purchases")
+        return db.atomic {
+            events.sumOf { e ->
+                val key = e.str("key"); val kind = e.str("kind"); val customer = e.str("customer"); val at = e.long("at")
+                if (!releaseKey.matches(key) || kind !in customerKinds || customer.isEmpty() || customer.length > 300 || at !in 1..(now + 86_400_000)) return@sumOf 0
+                val currency = text(e, "currency", 3).uppercase().takeIf { it.matches(Regex("[A-Z]{3}")) }.orEmpty()
+                db.execute("INSERT INTO app_customer_events(app_id,key,at,kind,project,customer,product,period,store,country,usd,amount,currency,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) " +
+                    "ON CONFLICT(app_id,key) DO UPDATE SET at=excluded.at, kind=excluded.kind, project=excluded.project, customer=excluded.customer, product=excluded.product, period=excluded.period, store=excluded.store, " +
+                    "country=excluded.country, usd=excluded.usd, amount=excluded.amount, currency=excluded.currency, updated=excluded.updated",
+                    appId, key, at, kind, project.removePrefix("proj"), customer, text(e, "product", 120), text(e, "period", 20), text(e, "store", 40), text(e, "country", 2).uppercase(), amount(e, "usd"), amount(e, "amount"), currency, now)
+            }
+        }
+    }
+
+    /** Recent customer events, newest first. */
+    fun customerEvents(app: Long?): List<JsonObject> {
+        val since = System.currentTimeMillis() - 180L * 86_400_000
+        val sql = "SELECT id, app_id appId, at, kind, project, customer, product, period, store, country, usd, amount, currency FROM app_customer_events WHERE at>=? ${if (app == null) "" else "AND app_id=?"} ORDER BY at DESC LIMIT 4000"
+        return if (app == null) db.rows(sql, since) else db.rows(sql, since, app)
     }
 
     /**
@@ -331,15 +375,16 @@ class AppLog(private val db: Store) {
                 if (!releaseKey.matches(key) || platform !in platformKeys || store !in stores || status.isEmpty() || status.length > 60) continue
                 val track = r.str("track").take(40); val version = r.str("version").take(60); val build = r.str("build").take(60)
                 val link = r.str("url").takeIf { it.startsWith("https://") && it.length <= 300 }.orEmpty()
+                val notes = r.str("notes").trim().take(4000)
                 val dated = r.long("at") > 0; val at = if (dated) r.long("at").coerceAtMost(now) else now
                 val releasedAt = r.long("releasedAt").takeIf { it in 1..now }
                 val existing = db.rows("SELECT id, status FROM app_releases WHERE app_id=? AND key=?", appId, key).firstOrNull()
                 if (existing == null) {
-                    db.execute("INSERT INTO app_releases(app_id,key,platform,store,track,version,build,status,url,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?)", appId, key, platform, store, track, version, build, status, link, at, now)
+                    db.execute("INSERT INTO app_releases(app_id,key,platform,store,track,version,build,status,url,created,updated,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", appId, key, platform, store, track, version, build, status, link, at, now, notes)
                     val id = db.rows("SELECT last_insert_rowid() id").single().long("id")
                     db.execute("INSERT INTO app_release_events(release_id,at,status,first,dated,baseline) VALUES(?,?,?,1,?,?)", id, at, status, if (dated) 1 else 0, if (store in tracked) 0 else 1); events++
                 } else {
-                    db.execute("UPDATE app_releases SET track=?,version=?,build=?,url=?,status=?,updated=? WHERE id=?", track, version, build, link, status, now, existing.long("id"))
+                    db.execute("UPDATE app_releases SET track=?,version=?,build=?,url=?,status=?,updated=?,notes=? WHERE id=?", track, version, build, link, status, now, notes, existing.long("id"))
                     if (existing.str("status") != status) { db.execute("INSERT INTO app_release_events(release_id,at,status,first,dated) VALUES(?,?,?,0,1)", existing.long("id"), now, status); events++ }
                 }
                 // Releases found on the first import with no store date take their version-bump commit's date, marked approximate (dated=2).
@@ -353,12 +398,12 @@ class AppLog(private val db: Store) {
     }
 
     fun releases(app: Long?): List<JsonObject> {
-        val sql = "SELECT id, app_id appId, platform, store, track, version, build, status, url, created, updated FROM app_releases ${if (app == null) "" else "WHERE app_id=?"} ORDER BY created DESC LIMIT 1000"
+        val sql = "SELECT id, app_id appId, platform, store, track, version, build, status, url, notes, created, updated FROM app_releases ${if (app == null) "" else "WHERE app_id=?"} ORDER BY created DESC LIMIT 1000"
         return if (app == null) db.rows(sql) else db.rows(sql, app)
     }
 
     fun releaseEvents(app: Long?, limit: Int): List<JsonObject> {
-        val sql = "SELECT e.id, e.release_id releaseId, e.at, e.status, e.first, e.dated, e.baseline, r.app_id appId, r.platform, r.store, r.track, r.version, r.build, r.url " +
+        val sql = "SELECT e.id, e.release_id releaseId, e.at, e.status, e.first, e.dated, e.baseline, r.app_id appId, r.platform, r.store, r.track, r.version, r.build, r.url, r.notes " +
             "FROM app_release_events e JOIN app_releases r ON r.id=e.release_id ${if (app == null) "" else "WHERE r.app_id=?"} ORDER BY e.at DESC LIMIT ?"
         return if (app == null) db.rows(sql, limit.coerceIn(1, 2000)) else db.rows(sql, app, limit.coerceIn(1, 2000))
     }
@@ -372,7 +417,7 @@ fun Route.appLogRoutes(log: AppLog, db: Store) {
     post("/api/apps/{id}") { val a = log.update(call.id(), call.input()); db.audit(db.owner().orEmpty(), "app:${a.str("slug")}", "app", "saved"); call.json(a) }
     post("/api/apps/{id}/delete") { val a = log.app(call.id()); log.delete(call.id()); db.audit(db.owner().orEmpty(), "app:${a.str("slug")}", "app", "deleted"); call.json(obj("ok" to true)) }
     get("/api/changes") { call.json(obj("changes" to log.changes(call.app(), call.request.queryParameters["limit"]?.toIntOrNull() ?: 400))) }
-    get("/api/purchases") { call.json(obj("purchases" to log.purchases(call.app()))) }
+    get("/api/purchases") { val app = call.app(); call.json(obj("purchases" to log.purchases(app), "customers" to log.customerEvents(app))) }
     get("/api/releases") { val app = call.app(); call.json(obj("releases" to log.releases(app), "events" to log.releaseEvents(app, call.request.queryParameters["limit"]?.toIntOrNull() ?: 600))) }
     post("/api/changes/{id}") {
         val input = call.input()

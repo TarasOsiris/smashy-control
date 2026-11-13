@@ -196,3 +196,58 @@ class PlayDateTest(unittest.TestCase):
 
 
 if __name__=='__main__':unittest.main()
+
+
+class AppcastTest(unittest.TestCase):
+    def test_appcast_items_become_dated_direct_releases_with_notes(self):
+        feed=b'''<?xml version="1.0"?><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel>
+<item><title>4.28</title><pubDate>Mon, 09 Nov 2026 16:10:56 +0200</pubDate><sparkle:fullReleaseNotesLink>https://screenshotbro.app/changelog</sparkle:fullReleaseNotesLink>
+<sparkle:version>170</sparkle:version><sparkle:shortVersionString>4.28</sparkle:shortVersionString>
+<description><![CDATA[<ul><li>Experiments &amp; uploads</li><li>Collapse rows</li></ul><script>x()</script>]]></description>
+<enclosure url="https://downloads.screenshotbro.app/ScreenshotBro-4.28-170.dmg" length="1" type="application/octet-stream"/></item>
+<item><title>Beta</title><sparkle:channel>beta</sparkle:channel><enclosure url="http://insecure/x.dmg" sparkle:version="171" sparkle:shortVersionString="4.29b1"/></item>
+<item><title></title></item>
+</channel></rss>'''
+        with patch.object(maintenance,'download',return_value=feed):
+            items=maintenance.appcast_releases('https://screenshotbro.app/appcast.xml')
+        self.assertEqual(items[0],{'key':'direct:170','platform':'mac','store':'direct','track':'','version':'4.28','build':'170','status':'published','at':1794233456000,'url':'https://screenshotbro.app/changelog','notes':'• Experiments & uploads\n• Collapse rows'})
+        self.assertEqual((items[1]['version'],items[1]['build'],items[1]['status'],items[1]['track'],items[1]['url'],items[1]['at']),('4.29b1','171','beta','beta','',0))
+        self.assertEqual(len(items),2)
+
+
+class CustomerEventTest(unittest.TestCase):
+    def setUp(self):
+        self.products={'prodY':{'name':'Captions Bro Yearly','period':'year','store_id':'yearly','one_time':False}}
+        self.subs={'sub1':{'id':'sub1','product_id':'prodY','store':'app_store','country':'US','environment':'production','status':'active','auto_renewal_status':'will_renew','current_period_starts_at':2000,'ends_at':None,'total_revenue_in_usd':{'gross':19.99}}}
+        self.transactions={'sub1':[{'id':'t2','purchased_at':2000,'revenue_in_usd':{'gross':19.99,'currency':'USD'},'revenue_in_local_currency':{'gross':18.99,'currency':'EUR'}},{'id':'t1','purchased_at':1000,'revenue_in_usd':{'gross':0},'revenue_in_local_currency':{'gross':0}}]}
+        self.calls=[]
+    def rc_list(self,key,path,limit=2000):
+        self.calls.append(path)
+        if path.endswith('/subscriptions'):return list(self.subs.values())
+        if '/transactions' in path:return self.transactions[path.split('/subscriptions/')[1].split('/')[0]]
+        return []
+    def run_import(self,cache,now):
+        with patch.object(maintenance,'rc_list',side_effect=self.rc_list),patch.object(maintenance,'rc_customers',return_value={'$RCAnonymousID:abc':['active',19.99]}):
+            return maintenance.customer_events('sk','projf6cc2c24',self.products,cache,now)
+    def test_history_then_changes_between_imports(self):
+        cache={}
+        events=self.run_import(cache,now=5)
+        self.assertEqual([(e['kind'],e['at'],e['usd'],e['amount'],e['currency']) for e in events],[('trial',1000,0,0,''),('conversion',2000,19.99,18.99,'EUR')])
+        self.assertEqual(events[1]['key'],'txn:sub1:t2');self.assertEqual(events[1]['product'],'Captions Bro Yearly');self.assertEqual(events[1]['customer'],'$RCAnonymousID:abc')
+        # Nothing changed: the subscription's transactions are not read again.
+        self.calls.clear();self.assertEqual(self.run_import(cache,now=6),[]);self.assertFalse(any('/transactions' in c for c in self.calls))
+        # Auto-renew turned off: a cancellation dated when the import noticed it.
+        self.subs['sub1']['auto_renewal_status']='will_not_renew'
+        events=self.run_import(cache,now=7)
+        self.assertEqual([(e['kind'],e['at']) for e in events if e['kind']=='cancel'],[('cancel',7000)])
+        # The subscription then lapses: an expiry at its end date.
+        self.subs['sub1'].update(status='expired',ends_at=9000)
+        events=self.run_import(cache,now=10)
+        self.assertEqual([(e['kind'],e['at']) for e in events if e['kind'] in ('expire','trial_end')],[('expire',9000)])
+    def test_first_import_does_not_invent_cancellation_dates(self):
+        self.subs['sub1']['auto_renewal_status']='will_not_renew'
+        self.assertNotIn('cancel',[e['kind'] for e in self.run_import({},now=5)])
+    def test_promotional_and_sandbox_subscriptions_are_skipped(self):
+        self.subs['sub2']={**self.subs['sub1'],'id':'sub2','store':'promotional'};self.subs['sub3']={**self.subs['sub1'],'id':'sub3','environment':'sandbox'}
+        events=self.run_import({},now=5)
+        self.assertEqual({e['key'].split(':')[1] for e in events},{'sub1'})

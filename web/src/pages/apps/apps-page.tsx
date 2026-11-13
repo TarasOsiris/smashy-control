@@ -1,5 +1,5 @@
 import { Apple, CircleAlert, FolderGit2, Globe, Pencil, Play, Plus, RefreshCw } from "lucide-react"
-import { PLATFORM_ORDER, PLATFORMS, isProduction, liveVersion, platformRows, staleImports, statusLabel, statusTone, timeline, type App, type AppsData, type LogView } from "@/lib/applog"
+import { LOG_VIEWS, PLATFORM_ORDER, PLATFORMS, isProduction, liveVersion, platformRows, staleImports, statusLabel, statusTone, timeline, type App, type AppsData, type LogView } from "@/lib/applog"
 import { relative } from "@/lib/format"
 import { useAppsData, useRefreshAll } from "@/lib/queries"
 import { href, navigate, useRoute } from "@/lib/router"
@@ -46,7 +46,7 @@ function useLogParams(keys: string[]) {
   const raw = params.get("platform") ?? "all"
   const platform = raw === "all" || keys.includes(raw) ? raw : "all"
   const show = params.get("show")
-  const view: LogView = show === "releases" || show === "purchases" ? show : "all"
+  const view: LogView = LOG_VIEWS.includes(show as LogView) ? (show as LogView) : "all"
   const set = (next: { platform?: string; show?: LogView }) => {
     const p = new URLSearchParams(params)
     const nextPlatform = next.platform ?? platform, nextView = next.show ?? view
@@ -77,13 +77,13 @@ function Dashboard({ data }: { data: AppsData }) {
   const { isOwner } = useSession()
   const keys = PLATFORM_ORDER.filter((k) => data.apps.some((a) => a.platformKeys.includes(k)))
   const { platform, view, set } = useLogParams(keys)
-  const apps = data.apps.filter((a) => platform === "all" || a.platformKeys.includes(platform))
+  const apps = data.apps.filter((a) => platform === "all" || a.platformKeys.includes(platform)), ids = new Set(apps.map((a) => a.id))
   return (
     <>
       <PageHeader title="Apps" actions={<><RefreshButton />{isOwner && <AppFormDialog trigger={<Button><Plus /> Add app</Button>} />}</>} />
       <div className="mb-8 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">{apps.map((a) => <AppCard key={a.id} app={a} data={data} />)}</div>
       <LogToolbar platforms={keys} platform={platform} view={view} onPlatform={(p) => set({ platform: p })} onView={(v) => set({ show: v })} />
-      <DailyLog items={timeline(data, new Set(apps.map((a) => a.id)), platform, view)} data={data} perApp view={view} platform={platform} />
+      <DailyLog key={`${platform}-${view}`} items={timeline(data, ids, platform, view)} data={data} perApp view={view} platform={platform} appIds={ids} />
     </>
   )
 }
@@ -99,7 +99,7 @@ function PlatformCard({ app, data, platform, selected, onSelect }: { app: App; d
             <span className="text-muted-foreground">{label}</span>
             {release ? <span className="flex flex-wrap items-baseline justify-end gap-1.5"><b className="font-semibold">{release.version || "—"}</b>{release.build && <span className="text-muted-foreground">({release.build})</span>}{!isProduction(release) && <StatusPill tone={statusTone(release.status, release)}>{statusLabel(release.status)}</StatusPill>}</span> : <span className="text-muted-foreground">—</span>}
           </div>
-        )) : <p className="text-sm text-muted-foreground">{platform === "android" ? (app.playPackage ? "Waiting for Google Play." : "Add the Play package in the app's settings.") : (app.ascId ? "Waiting for App Store Connect." : "Add the App Store ID in the app's settings.")}</p>}
+        )) : <p className="text-sm text-muted-foreground">{platform === "android" ? (app.playPackage ? "Waiting for Google Play." : "Add the Play package in the app's settings.") : (app.ascId || app.appcast ? "Waiting for the next store import." : "Add the App Store ID or an appcast in the app's settings.")}</p>}
       </Card>
     </button>
   )
@@ -112,7 +112,7 @@ function LinkButton({ url, label, icon, text }: { url: string; label: string; ic
 
 function AppDetail({ app, data }: { app: App; data: AppsData }) {
   const { isOwner } = useSession()
-  const { platform, view, set } = useLogParams(app.platformKeys)
+  const { platform, view, set } = useLogParams(app.platformKeys), ids = new Set([app.id])
   const actions = (
     <>
       {app.website && <LinkButton url={app.website} label="Website" icon={<Globe />} />}
@@ -129,7 +129,7 @@ function AppDetail({ app, data }: { app: App; data: AppsData }) {
         {app.platformKeys.map((k) => <PlatformCard key={k} app={app} data={data} platform={k} selected={platform === k} onSelect={() => set({ platform: platform === k ? "all" : k })} />)}
       </div>
       <LogToolbar platforms={app.platformKeys} platform={platform} view={view} onPlatform={(p) => set({ platform: p })} onView={(v) => set({ show: v })} />
-      <DailyLog items={timeline(data, new Set([app.id]), platform, view)} data={data} perApp={false} view={view} platform={platform} />
+      <DailyLog key={`${app.id}-${platform}-${view}`} items={timeline(data, ids, platform, view)} data={data} perApp={false} view={view} platform={platform} appIds={ids} />
     </>
   )
 }
