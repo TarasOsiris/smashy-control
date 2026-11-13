@@ -57,18 +57,20 @@ function useLogParams(keys: string[]) {
   return { platform, view, set }
 }
 
+/** One compact pill per app: icon, name and the live version on each platform. */
 function AppCard({ app, data }: { app: App; data: AppsData }) {
   return (
-    <a href={href("apps", { app: app.slug })} className="app-card group">
-      <Card className="h-full gap-3 p-4 transition-colors group-hover:border-foreground/20">
-        <div className="flex items-center gap-3"><AppIcon app={app} className="size-10" /><strong className="font-semibold">{app.name}</strong></div>
-        <div className="live-versions flex flex-wrap gap-1.5">
+    <a href={href("apps", { app: app.slug })} className="app-card flex min-w-0 shrink-0 items-center gap-2.5 rounded-lg border bg-card py-1.5 pr-3 pl-1.5 transition-colors hover:border-foreground/20 hover:bg-muted/40">
+      <AppIcon app={app} className="size-8 rounded-md text-[9px]" />
+      <span className="min-w-0">
+        <span className="block truncate text-sm font-medium leading-tight">{app.name}</span>
+        <span className="live-versions mt-0.5 flex flex-wrap gap-x-2 text-[11px] leading-tight text-muted-foreground">
           {app.platformKeys.map((k) => {
             const live = liveVersion(data, app, k)
-            return <span key={k} className={cn("rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset", live ? "bg-emerald-500/10 text-emerald-800 ring-emerald-500/20 dark:text-emerald-200" : "bg-muted text-muted-foreground ring-border")}><span className="font-normal opacity-75">{PLATFORMS[k]}</span> {live?.version ?? "—"}</span>
+            return <span key={k} className="whitespace-nowrap">{PLATFORMS[k]} <span className={cn("tabular-nums", live && "font-medium text-foreground")}>{live?.version ?? "—"}</span></span>
           })}
-        </div>
-      </Card>
+        </span>
+      </span>
     </a>
   )
 }
@@ -81,7 +83,7 @@ function Dashboard({ data }: { data: AppsData }) {
   return (
     <>
       <PageHeader title="Apps" actions={<><RefreshButton />{isOwner && <AppFormDialog trigger={<Button><Plus /> Add app</Button>} />}</>} />
-      <div className="mb-8 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">{apps.map((a) => <AppCard key={a.id} app={a} data={data} />)}</div>
+      <nav aria-label="Apps" className="mb-6 flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none] sm:flex-wrap sm:overflow-visible sm:pb-0">{apps.map((a) => <AppCard key={a.id} app={a} data={data} />)}</nav>
       <LogToolbar platforms={keys} platform={platform} view={view} onPlatform={(p) => set({ platform: p })} onView={(v) => set({ show: v })} />
       <DailyLog key={`${platform}-${view}`} items={timeline(data, ids, platform, view)} data={data} perApp view={view} platform={platform} appIds={ids} />
     </>
@@ -140,7 +142,7 @@ export function AppsPage() {
   if (!query.data) {
     if (query.error) return <><PageHeader title="Apps" actions={<RefreshButton />} /><Alert variant="destructive"><CircleAlert /><AlertDescription>{query.error.message}</AlertDescription></Alert></>
     return (
-      <div aria-busy="true"><Skeleton className="mb-6 h-8 w-40" /><div className="mb-8 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-28 rounded-xl" />)}</div><Skeleton className="h-64 rounded-xl" /></div>
+      <div aria-busy="true"><Skeleton className="mb-6 h-8 w-40" /><div className="mb-6 flex flex-wrap gap-2">{[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-12 w-56 rounded-lg" />)}</div><Skeleton className="h-64 rounded-xl" /></div>
     )
   }
   const app = slug ? query.data.apps.find((a) => a.slug === slug) : undefined
