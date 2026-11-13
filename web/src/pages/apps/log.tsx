@@ -97,7 +97,10 @@ function Row({ at, node, tint, children, last, approx }: { at: number | null; no
       <span className="pt-1.5 text-right text-[11px] tabular-nums text-muted-foreground sm:whitespace-nowrap sm:text-xs">{approx ?? (at ? clock(at) : "")}</span>
       <span className="relative flex justify-center">
         {!last && <span aria-hidden className="absolute top-2 -bottom-2 w-px bg-border" />}
-        <span className={cn("relative z-[1] grid size-7 place-items-center rounded-full ring-1 ring-inset outline-4 outline-background sm:size-8", tint)}><Icon className="size-3.5 sm:size-4" /></span>
+        {/* The opaque backing keeps the line from showing through the tinted circle. */}
+        <span className="relative z-[1] rounded-full bg-background outline-4 outline-background">
+          <span className={cn("grid size-7 place-items-center rounded-full ring-1 ring-inset sm:size-8", tint)}><Icon className="size-3.5 sm:size-4" /></span>
+        </span>
       </span>
       <div className={cn("min-w-0 pb-4", last && "pb-1")}>{children}</div>
     </li>
