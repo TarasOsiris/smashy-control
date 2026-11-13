@@ -222,7 +222,7 @@ def icons(state,now=None):
  if failed:raise RuntimeError('Icon refresh failed for apps '+', '.join(failed))
 PURCHASES_EVERY=3600
 RC_KEYS=pathlib.Path.home()/'.secrets/project-admin'
-RC_CHARTS={'revenue':{'Revenue':'revenue','Transactions':'transactions'},'trials_new':{'New Trials':'trials'},'actives_new':{'Total Paid Subscriptions':'subscriptions'},'refund_rate':{'Refunded Transactions':'refunds'}}
+RC_CHARTS={'revenue':{'Revenue':'revenue','Transactions':'transactions'},'trials_new':{'New Trials':'trials'},'actives_new':{'Total Paid Subscriptions':'subscriptions'},'refund_rate':{'Refunded Transactions':'refunds'},'churn':{'Churned Actives':'expired'}}
 def rc_get(key,path):return http_json('https://api.revenuecat.com/v2'+path,{'Authorization':'Bearer '+key})
 def purchase_days(key,project,start,end):
  """Daily revenue, transactions, new paid subscriptions, trials and refunds from RevenueCat charts."""
@@ -253,6 +253,14 @@ def purchases(state,now=None):
    if slug not in projects:projects[slug]=rc_get(key,'/projects')['items'][0]['id']
    start=time.strftime('%Y-%m-%d',time.gmtime(now-(14 if state.get('purchases_at') else 60)*86400));end=time.strftime('%Y-%m-%d',time.gmtime(now))
    currency,days=purchase_days(key,projects[slug],start,end)
+   # RevenueCat only reports the current "set to cancel" count; keep one snapshot per day so the panel can derive cancellations.
+   status=rc_get(key,'/projects/'+projects[slug]+'/charts/subscription_status')
+   names=[m.get('display_name') for m in status.get('measures',[])]
+   cancel=next((v.get('value') for v in status.get('values',[]) if v.get('measure') is not None and v['measure']<len(names) and names[v['measure']]=='Active Subscriptions Set to Cancel'),None)
+   if cancel is not None:
+    today=time.strftime('%Y-%m-%d',time.gmtime(now));entry=next((d for d in days if d['day']==today),None)
+    if entry is None:entry={'day':today,'incomplete':True};days.append(entry)
+    entry['setToCancel']=int(cancel)
    if days:cli('--purchases-import',data=json.dumps({'app':app['id'],'currency':currency,'days':days}))
   except (urllib.error.URLError,ValueError,KeyError,IndexError,OSError,subprocess.CalledProcessError):failed.append(slug)
  state['purchases_at']=now

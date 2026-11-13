@@ -169,6 +169,13 @@ class AppLogTest {
             log.importPurchases(obj("app" to captions, "currency" to "usd", "days" to listOf(day(50.94, false))))
             val p = log.purchases(captions).single()
             assertEquals(50.94, p["revenue"]!!.jsonPrimitive.double); assertEquals(6L, p.long("transactions")); assertEquals(0L, p.long("incomplete")); assertEquals("USD", p.str("currency"))
+            // Cancellations come from consecutive "set to cancel" snapshots plus expirations, and snapshots survive later imports.
+            log.importPurchases(obj("app" to captions, "days" to listOf(obj("day" to "2026-11-14", "setToCancel" to 12, "expired" to 0))))
+            log.importPurchases(obj("app" to captions, "days" to listOf(obj("day" to "2026-11-15", "setToCancel" to 13, "expired" to 2))))
+            log.importPurchases(obj("app" to captions, "days" to listOf(obj("day" to "2026-11-14", "revenue" to 3, "expired" to 0))))
+            val byDay = log.purchases(captions).associateBy { it.str("day") }
+            assertEquals(12L, byDay.getValue("2026-11-14").long("setToCancel")); assertEquals(3L, byDay.getValue("2026-11-15").long("cancellations"))
+            assertEquals(JsonNull, byDay.getValue("2026-11-14")["cancellations"]); assertEquals(2L, byDay.getValue("2026-11-15").long("expired"))
             assertFailsWith<IllegalArgumentException> { log.importPurchases(obj("app" to captions, "days" to listOf(obj("day" to "today", "revenue" to 1)))) }
             assertFailsWith<IllegalArgumentException> { log.importPurchases(obj("app" to captions, "days" to listOf(obj("day" to "2026-11-13", "revenue" to -1)))) }
         }

@@ -107,6 +107,9 @@ class AppLog(private val db: Store) {
         db.execute("CREATE TABLE IF NOT EXISTS app_release_events(id INTEGER PRIMARY KEY, release_id INTEGER NOT NULL REFERENCES app_releases(id) ON DELETE CASCADE, at INTEGER NOT NULL, status TEXT NOT NULL, first INTEGER NOT NULL, dated INTEGER NOT NULL)")
         db.execute("CREATE INDEX IF NOT EXISTS app_release_events_by_time ON app_release_events(at)")
         db.execute("CREATE TABLE IF NOT EXISTS app_purchases(app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, day TEXT NOT NULL, currency TEXT NOT NULL, revenue REAL NOT NULL, transactions INTEGER NOT NULL, subscriptions INTEGER NOT NULL, trials INTEGER NOT NULL, refunds INTEGER NOT NULL, incomplete INTEGER NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY(app_id, day))")
+        val purchaseColumns = db.rows("PRAGMA table_info(app_purchases)").map { it.str("name") }
+        if ("expired" !in purchaseColumns) db.execute("ALTER TABLE app_purchases ADD COLUMN expired INTEGER NOT NULL DEFAULT 0")
+        if ("set_to_cancel" !in purchaseColumns) db.execute("ALTER TABLE app_purchases ADD COLUMN set_to_cancel INTEGER")
         if ("baseline" !in db.rows("PRAGMA table_info(app_release_events)").map { it.str("name") }) {
             db.execute("ALTER TABLE app_release_events ADD COLUMN baseline INTEGER NOT NULL DEFAULT 0")
             // Before this column existed only the first import recorded undated releases: they are that baseline.
@@ -271,15 +274,32 @@ class AppLog(private val db: Store) {
         return db.atomic {
             days.sumOf { d ->
                 val date = d.str("day"); require(day.matches(date)) { "Invalid day." }
-                db.execute("INSERT OR REPLACE INTO app_purchases VALUES(?,?,?,?,?,?,?,?,?,?)", appId, date, currency, count(d, "revenue"), count(d, "transactions").toLong(), count(d, "subscriptions").toLong(),
-                    count(d, "trials").toLong(), count(d, "refunds").toLong(), if ((d["incomplete"] as? JsonPrimitive)?.booleanOrNull == true) 1 else 0, now)
+                val setToCancel = (d["setToCancel"] as? JsonPrimitive)?.longOrNull?.also { require(it >= 0) { "Invalid setToCancel." } }
+                // A day's "set to cancel" snapshot survives later imports that do not carry one.
+                db.execute("INSERT INTO app_purchases(app_id,day,currency,revenue,transactions,subscriptions,trials,refunds,incomplete,updated,expired,set_to_cancel) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) " +
+                    "ON CONFLICT(app_id,day) DO UPDATE SET currency=excluded.currency, revenue=excluded.revenue, transactions=excluded.transactions, subscriptions=excluded.subscriptions, trials=excluded.trials, refunds=excluded.refunds, " +
+                    "incomplete=excluded.incomplete, updated=excluded.updated, expired=excluded.expired, set_to_cancel=COALESCE(excluded.set_to_cancel, app_purchases.set_to_cancel)",
+                    appId, date, currency, count(d, "revenue"), count(d, "transactions").toLong(), count(d, "subscriptions").toLong(), count(d, "trials").toLong(), count(d, "refunds").toLong(),
+                    if ((d["incomplete"] as? JsonPrimitive)?.booleanOrNull == true) 1 else 0, now, count(d, "expired").toLong(), setToCancel)
             }
         }
     }
 
+    /**
+     * Daily purchase figures. RevenueCat has no daily cancellation chart, so cancellations (auto-renew turned off) are
+     * estimated from consecutive days' "set to cancel" snapshots: the change in that count plus the subscriptions that expired.
+     */
     fun purchases(app: Long?): List<JsonObject> {
-        val sql = "SELECT app_id appId, day, currency, revenue, transactions, subscriptions, trials, refunds, incomplete FROM app_purchases ${if (app == null) "" else "WHERE app_id=?"} ORDER BY day DESC LIMIT 2000"
-        return if (app == null) db.rows(sql) else db.rows(sql, app)
+        val sql = "SELECT app_id appId, day, currency, revenue, transactions, subscriptions, trials, refunds, expired, set_to_cancel setToCancel, incomplete FROM app_purchases ${if (app == null) "" else "WHERE app_id=?"} ORDER BY app_id, day LIMIT 5000"
+        val rows = if (app == null) db.rows(sql) else db.rows(sql, app)
+        val previous = mutableMapOf<Long, JsonObject>()
+        return rows.map { row ->
+            val before = previous[row.long("appId")]; previous[row.long("appId")] = row
+            val now = (row["setToCancel"] as? JsonPrimitive)?.longOrNull; val then = (before?.get("setToCancel") as? JsonPrimitive)?.longOrNull
+            val consecutive = before != null && java.time.LocalDate.parse(before.str("day")).plusDays(1).toString() == row.str("day")
+            val cancellations = if (now != null && then != null && consecutive) (now - then + row.long("expired")).coerceAtLeast(0) else null
+            JsonObject(row + ("cancellations" to (cancellations?.let(::JsonPrimitive) ?: JsonNull)))
+        }.sortedByDescending { it.str("day") }
     }
 
     /**

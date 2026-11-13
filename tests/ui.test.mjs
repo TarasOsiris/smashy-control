@@ -250,7 +250,7 @@ const releaseList=()=>({releases:[
  {id:3,appId:1,platform:'android',store:'play',track:'production',version:'0.1.18',build:'27',status:'completed',url:'',created:Date.now()-2*86400000,updated:Date.now()}],
  events:[{id:21,releaseId:2,at:Date.now()-60000,status:'WAITING_FOR_REVIEW',first:0,dated:1,appId:1,platform:'ios',store:'app_store',track:'App Store',version:'1.12',build:'',url:'https://appstoreconnect.apple.com/apps/6770987720/distribution'},
   {id:22,releaseId:3,at:Date.now()-2*86400000,status:'completed',first:1,dated:0,appId:1,platform:'android',store:'play',track:'production',version:'0.1.18',build:'27',url:''}]});
-function withApps(control){control.handler=path=>{if(path==='/api/apps')return response(structuredClone(appList));if(path.startsWith('/api/changes?'))return response(changeList());if(path.startsWith('/api/releases'))return response(releaseList());if(path.startsWith('/api/purchases'))return response({purchases:[{appId:1,day:new Date().toISOString().slice(0,10),currency:'USD',revenue:50.94,transactions:6,subscriptions:2,trials:1,refunds:0,incomplete:1},{appId:2,day:'2026-01-04',currency:'USD',revenue:0,transactions:0,subscriptions:0,trials:0,refunds:0,incomplete:0}]});if(path==='/api/changes'||path.startsWith('/api/changes/'))return response({id:99,ok:true,updated:1});};}
+function withApps(control){control.handler=path=>{if(path==='/api/apps')return response(structuredClone(appList));if(path.startsWith('/api/changes?'))return response(changeList());if(path.startsWith('/api/releases'))return response(releaseList());if(path.startsWith('/api/purchases'))return response({purchases:[{appId:1,day:new Date().toISOString().slice(0,10),currency:'USD',revenue:50.94,transactions:6,subscriptions:2,trials:1,refunds:0,expired:1,cancellations:3,incomplete:1},{appId:2,day:'2026-01-04',currency:'USD',revenue:0,transactions:0,subscriptions:0,trials:0,refunds:0,incomplete:0}]});if(path==='/api/changes'||path.startsWith('/api/changes/'))return response({id:99,ok:true,updated:1});};}
 test('apps dashboard is the home page with store icons, live versions and an escaped log separated by platform',async()=>{
  const {w,dom,control}=setup('');withApps(control);try{
   await ready(w,'.app-card');assert.equal(w.document.querySelector('#crumb-root').textContent,'Apps');
@@ -296,7 +296,7 @@ test('every change can be marked, and minor changes collapse per type',async()=>
 test('daily purchases appear per app, have their own view and only under all platforms',async()=>{
  const {w,dom,control}=setup('#apps?app=captions-bro');withApps(control);try{
   await ready(w,'.purchases-row');const row=w.document.querySelector('.purchases-row');
-  assert.match(row.textContent,/Purchases\$50\.94.*6 purchases.*2 new subscriptions.*1 trial.*so far/);assert.doesNotMatch(row.textContent,/refund/);
+  assert.match(row.textContent,/Purchases\$50\.94.*6 purchases.*2 new subscriptions.*1 trial.*3 cancellations.*1 expired.*so far/);assert.doesNotMatch(row.textContent,/refund/);
   assert.equal(row,w.document.querySelector('.change-list .change-row'));
   click(w,'[data-log-filter="purchases"]');assert.match(w.location.hash,/show=purchases/);assert.equal(w.document.querySelectorAll('.change-row').length,1);
   click(w,'.platform-toggle [data-platform="ios"]');assert.equal(w.document.querySelector('.purchases-row'),null);assert.match(w.document.querySelector('#main').textContent,/Purchases cover all platforms/);

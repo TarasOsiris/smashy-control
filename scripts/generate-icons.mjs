@@ -17,7 +17,7 @@ const selected = {
  trash:'trash', edit:'pencil', monitor:'monitor', sun:'sun', moon:'moon',
  sparkles:'sparkles', bug:'bug', gauge:'gauge', palette:'palette', languages:'languages', dollar:'badge-dollar-sign',
  tag:'tag', code:'code', testtube:'test-tube-diagonal', book:'book-open', megaphone:'megaphone', undo:'undo-2',
- rocket:'rocket', chevron:'chevron-down', branch:'git-branch', apple:'apple', package:'package', hammer:'hammer', trending:'trending-up', user:'user', apps:'layout-grid', dbbackup:'database-backup', circle:'circle', circlecheck:'circle-check', checks:'check-check', wrench:'wrench', plane:'plane', repo:'folder-git-2', bot:'bot', receipt:'receipt', userplus:'user-plus', hourglass:'hourglass',
+ rocket:'rocket', chevron:'chevron-down', branch:'git-branch', apple:'apple', package:'package', hammer:'hammer', trending:'trending-up', user:'user', apps:'layout-grid', dbbackup:'database-backup', circle:'circle', circlecheck:'circle-check', checks:'check-check', wrench:'wrench', plane:'plane', repo:'folder-git-2', bot:'bot', receipt:'receipt', userplus:'user-plus', hourglass:'hourglass', userminus:'user-minus', cancel:'circle-x',
 };
 const attribute = value => String(value).replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;');
 const icons = Object.fromEntries(Object.entries(selected).map(([name, source]) => {

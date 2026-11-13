@@ -116,6 +116,8 @@ const icons = {
  "receipt": "<path d=\"M12 17V7\"/><path d=\"M16 8h-6a2 2 0 0 0 0 4h4a2 2 0 0 1 0 4H8\"/><path d=\"M4 3a1 1 0 0 1 1-1 1.3 1.3 0 0 1 .7.2l.933.6a1.3 1.3 0 0 0 1.4 0l.934-.6a1.3 1.3 0 0 1 1.4 0l.933.6a1.3 1.3 0 0 0 1.4 0l.933-.6a1.3 1.3 0 0 1 1.4 0l.934.6a1.3 1.3 0 0 0 1.4 0l.933-.6A1.3 1.3 0 0 1 19 2a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1 1.3 1.3 0 0 1-.7-.2l-.933-.6a1.3 1.3 0 0 0-1.4 0l-.934.6a1.3 1.3 0 0 1-1.4 0l-.933-.6a1.3 1.3 0 0 0-1.4 0l-.933.6a1.3 1.3 0 0 1-1.4 0l-.934-.6a1.3 1.3 0 0 0-1.4 0l-.933.6a1.3 1.3 0 0 1-.7.2 1 1 0 0 1-1-1z\"/>",
  "userplus": "<path d=\"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2\"/><circle cx=\"9\" cy=\"7\" r=\"4\"/><line x1=\"19\" x2=\"19\" y1=\"8\" y2=\"14\"/><line x1=\"22\" x2=\"16\" y1=\"11\" y2=\"11\"/>",
  "hourglass": "<path d=\"M5 22h14\"/><path d=\"M5 2h14\"/><path d=\"M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22\"/><path d=\"M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2\"/>",
+ "userminus": "<path d=\"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2\"/><circle cx=\"9\" cy=\"7\" r=\"4\"/><line x1=\"22\" x2=\"16\" y1=\"11\" y2=\"11\"/>",
+ "cancel": "<circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"m15 9-6 6\"/><path d=\"m9 9 6 6\"/>",
  "paddle": "<path d=\"M15.5 15.5c3-1.3 5.2-4.8 3-9s-6.6-5-10-3-5 6.8-2.7 10L3 18l3 3 4.5-3.8c1.8.6 3.5.1 5-1.7Z\"/><path d=\"m6 9 10 7\"/><circle cx=\"20\" cy=\"20\" r=\"2\"/>"
 };
 const icon = name => {
@@ -672,7 +674,7 @@ function timeline(apps){
  const ids=new Set(apps.map(a=>Number(a.id))),view=state.logFilter,items=[];
  if(view==='all')for(const c of state.changes)if(ids.has(Number(c.appId))&&onPlatform(platformsOf(c))&&view==='all')items.push({kind:'change',day:changeDay(c),at:Number(c.at),item:c});
  if(view==='all'||view==='releases')for(const e of state.releaseEvents)if(!(Number(e.baseline)&&!Number(e.dated))&&ids.has(Number(e.appId))&&onPlatform([e.platform]))items.push({kind:'release',day:localDay(e.at),at:Number(e.at),item:e});
- if((view==='all'||view==='purchases')&&state.platform==='all')for(const p of state.purchases)if(ids.has(Number(p.appId))&&(Number(p.revenue)||Number(p.transactions)||Number(p.trials)||Number(p.refunds)))items.push({kind:'purchases',day:p.day,at:Date.parse(`${p.day}T23:59:59Z`),item:p});
+ if((view==='all'||view==='purchases')&&state.platform==='all')for(const p of state.purchases)if(ids.has(Number(p.appId))&&(Number(p.revenue)||Number(p.transactions)||Number(p.trials)||Number(p.refunds)||Number(p.expired)||Number(p.cancellations)))items.push({kind:'purchases',day:p.day,at:Date.parse(`${p.day}T23:59:59Z`),item:p});
  return items;
 }
 const TYPES={feature:['Feature','sparkles'],fix:['Fix','bug'],perf:['Performance','gauge'],ui:['Design','palette'],l10n:['Localization','languages'],aso:['ASO','search'],monetization:['Monetization','dollar'],release:['Version','tag'],refactor:['Refactor','code'],tests:['Tests','testtube'],docs:['Docs','book'],tooling:['Tooling','wrench'],marketing:['Marketing','megaphone'],revert:['Revert','undo']};
@@ -785,8 +787,8 @@ function changeRow(c,showApp){
 }
 function purchasesRow(p){
  const money=new Intl.NumberFormat(undefined,{style:'currency',currency:p.currency||'USD',maximumFractionDigits:2}).format(Number(p.revenue)||0);
- const part=(ic,n,word,title)=>Number(n)?`<span class="purchase-part" title="${esc(title)}">${icon(ic)}${plural(n,word)}</span>`:'';
- return `<article class="change-row purchases-row"><div class="change-main"><div class="change-title">${chip('purchases','Purchases','dollar')}<strong>${esc(money)}</strong>${part('receipt',p.transactions,'purchase','Paid transactions')}${part('userplus',p.subscriptions,'new subscription','New paid subscriptions')}${part('hourglass',p.trials,'trial','Trials started')}${part('undo',p.refunds,'refund','Refunded transactions')}${Number(p.incomplete)?'<span class="muted">so far</span>':''}</div></div></article>`;
+ const part=(ic,n,word,title)=>Number(n)?`<span class="purchase-part" title="${esc(title)}">${icon(ic)}${word==='expired'?`${number(n)} expired`:plural(n,word)}</span>`:'';
+ return `<article class="change-row purchases-row"><div class="change-main"><div class="change-title">${chip('purchases','Purchases','dollar')}<strong>${esc(money)}</strong>${part('receipt',p.transactions,'purchase','Paid transactions')}${part('userplus',p.subscriptions,'new subscription','New paid subscriptions')}${part('hourglass',p.trials,'trial','Trials started')}${part('cancel',p.cancellations,'cancellation','Subscriptions set to cancel that day (estimated from RevenueCat subscription status)')}${part('userminus',p.expired,'expired','Subscriptions that ended')}${part('undo',p.refunds,'refund','Refunded transactions')}${Number(p.incomplete)?'<span class="muted">so far</span>':''}</div></div></article>`;
 }
 function releaseWhat(e){return `${esc(e.version||'')}${e.builds.length?` <span class="muted">(${e.builds.map(esc).join(', ')})</span>`:''}`;}
 function releaseLink(e){return e.url?`<a class="text-link" href="${esc(e.url)}" target="_blank" rel="noopener noreferrer" title="Open in ${e.store==='play'?'Google Play':'App Store Connect'}" aria-label="Open in ${e.store==='play'?'Google Play':'App Store Connect'}">${icon('external')}</a>`:'';}
