@@ -734,6 +734,24 @@ function mergeReleases(list){
  for(const g of groups.values()){g.item.platforms.sort((a,b)=>PLATFORM_ORDER.indexOf(a)-PLATFORM_ORDER.indexOf(b));g.item.builds.sort((a,b)=>Number(a)-Number(b));}
  return out;
 }
+const openGroups=new Set();
+/** Rows for one day (and app): changes to test first, then store updates, then changes that need no test, collapsed per type when there are several. */
+function logRows(list,scope){
+ if(!list.length)return '';
+ const quiet=new Map();
+ for(const x of list)if(x.kind==='change'&&x.item.testing==='none'){const t=x.item.type||'feature';if(!quiet.has(t))quiet.set(t,[]);quiet.get(t).push(x.item);}
+ const grouped=new Set([...quiet.entries()].filter(([,v])=>v.length>1).map(([t])=>t)),rows=[],stores=[],quietRows=[];
+ for(const x of list){
+  if(x.kind==='release'){stores.push(releaseRow(x.item,false));continue;}
+  const c=x.item,t=c.type||'feature';
+  if(c.testing!=='none'){rows.push(changeRow(c,false));continue;}
+  if(!grouped.has(t)){quietRows.push(changeRow(c,false));continue;}
+  if(quiet.get(t)[0]!==c)continue;
+  const items=quiet.get(t),key=`${scope}|${t}`,open=openGroups.has(key),[label]=TYPES[t]||TYPES.feature;
+  quietRows.push(`<div class="change-group"><button class="change-group-head" data-group="${esc(key)}" aria-expanded="${open}">${typeChip(t)}<strong>${plural(items.length,'change')}</strong><span class="change-group-preview">${items.map(i=>esc(i.title)).join(' · ')}</span>${icon('chevron')}</button><div class="change-group-body" ${open?'':'hidden'} aria-label="${esc(label)} changes">${items.map(i=>changeRow(i,false)).join('')}</div></div>`);
+ }
+ return `<div class="card change-list">${[...rows,...stores,...quietRows].join('')}</div>`;
+}
 function changeLog(items,showApp,keys=[]){
  const view=state.logFilter,days=new Map();
  for(const x of items){if(!days.has(x.day))days.set(x.day,[]);days.get(x.day).push(x);}
@@ -742,7 +760,10 @@ function changeLog(items,showApp,keys=[]){
   const merged=mergeReleases(list.sort((a,b)=>b.at-a.at)),hero=merged.filter(x=>x.kind==='release'&&x.prod),rest=merged.filter(x=>!(x.kind==='release'&&x.prod));
   const changes=list.filter(x=>x.kind==='change').map(x=>x.item),waiting=changes.filter(c=>c.testing==='needs');
   const counts=count('commit',changes.length,'Changes')+count('tag',merged.length-changes.length,'Release updates')+count('flask',waiting.length,'To test','needs');
-  return `<section class="day-group" aria-labelledby="day-${day}"><div class="day-head"><h3 id="day-${day}">${esc(dayLabel(day))}</h3><span class="counts">${counts}</span>${waiting.length?`<button class="button small" data-bulk-day="${day}" data-bulk-ids="${waiting.map(c=>Number(c.id)).join(',')}" title="Mark ${plural(waiting.length,'change')} as tested">${icon('check')} All tested</button>`:''}</div>${hero.map(x=>releaseHero(x.item,showApp)).join('')}${rest.length?`<div class="card change-list">${rest.map(x=>x.kind==='change'?changeRow(x.item,showApp):releaseRow(x.item,showApp)).join('')}</div>`:''}</section>`;
+  // On the dashboard each day is split by app, so rows don't repeat the app.
+  const apps=[...new Set(rest.map(x=>Number(x.item.appId)))];
+  const body=showApp?apps.map(id=>{const a=appById(id),own=rest.filter(x=>Number(x.item.appId)===id),ownChanges=own.filter(x=>x.kind==='change');return `<div class="app-group"><div class="app-group-head">${appTag(a)}<span class="counts">${count('commit',ownChanges.length,'Changes')}${count('flask',ownChanges.filter(x=>x.item.testing==='needs').length,'To test','needs')}</span></div>${logRows(own,`${day}|${id}`)}</div>`;}).join(''):logRows(rest,day);
+  return `<section class="day-group" aria-labelledby="day-${day}"><div class="day-head"><h3 id="day-${day}">${esc(dayLabel(day))}</h3><span class="counts">${counts}</span>${waiting.length?`<button class="button small" data-bulk-day="${day}" data-bulk-ids="${waiting.map(c=>Number(c.id)).join(',')}" title="Mark ${plural(waiting.length,'change')} as tested">${icon('check')} All tested</button>`:''}</div>${hero.map(x=>releaseHero(x.item,showApp)).join('')}${body}</section>`;
  }).join('');
  const none=view==='needs'?empty('Nothing to test','','check'):view==='releases'?empty('No releases yet','','download'):empty('Nothing yet','Link a repository or store IDs in Edit app.','calendar');
  return `<section class="change-log"><div class="log-toolbar">${platformToggle(keys)}${views}</div>${groups||`<div class="card">${none}</div>`}</section>`;
@@ -821,6 +842,7 @@ document.addEventListener('click',async e=>{
  try{
   if(t.dataset.platform){state.platform=state.platform===t.dataset.platform&&t.classList.contains('platform-card')?'all':t.dataset.platform;history.replaceState(null,'',appsHref());render();document.querySelector(`.platform-toggle [data-platform="${state.platform}"]`)?.focus();return;}
   if(t.dataset.logFilter){state.logFilter=t.dataset.logFilter;history.replaceState(null,'',appsHref());render();document.querySelector(`[data-log-filter="${state.logFilter}"]`)?.focus();return;}
+  if(t.dataset.group){const key=t.dataset.group,open=!openGroups.has(key);if(open)openGroups.add(key);else openGroups.delete(key);t.setAttribute('aria-expanded',String(open));t.nextElementSibling.hidden=!open;return;}
   if(t.dataset.expand){const id=Number(t.dataset.expand),open=!expandedChanges.has(id);if(open)expandedChanges.add(id);else expandedChanges.delete(id);const d=$(`#details-${id}`);if(d)d.hidden=!open;t.setAttribute('aria-expanded',String(open));t.classList.toggle('open',open);t.setAttribute('aria-label',`${open?'Hide':'Show'} details`);return;}
   if(t.dataset.appForm!==undefined){openAppForm(t.dataset.appForm);return;}
   if(t.dataset.bulkDay){const ids=t.dataset.bulkIds.split(',').map(Number).filter(Boolean);confirmAction(`Mark ${plural(ids.length,'change')} as tested?`,`Everything still waiting for a test on ${dayLabel(t.dataset.bulkDay)} in this view is marked as tested.`,'Mark tested',async()=>{const result=await api('/api/changes/bulk',{method:'POST',body:{ids,testing:'passed'}});await refreshApps();toast(`${plural(result.updated,'change')} marked as tested.`);});return;}

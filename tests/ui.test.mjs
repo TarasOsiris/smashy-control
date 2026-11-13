@@ -242,6 +242,7 @@ const changeList=()=>({changes:[
  {id:14,appId:1,day:null,at:Date.now()-1000,title:'Android playhead fix',type:'fix',details:'',platforms:'android',source:'git',repo:'TarasOsiris/captions-bro-android',sha:'b'.repeat(40),url:'https://github.com/x/y',testing:'needs',note:'',testedAt:null},
  {id:12,appId:1,day:'2026-01-05',at:Date.now(),title:'Old passed change',details:'',platforms:'mac',source:'manual',repo:'',sha:null,url:'',testing:'passed',note:'Checked on the Mac',testedAt:Date.now()},
  {id:15,appId:1,day:'2026-01-05',at:Date.now(),title:'Store keywords for 1.12',type:'aso',details:'',platforms:'ios',source:'git',repo:'TarasOsiris/caption-bro',sha:'c'.repeat(40),url:'https://github.com/x/y',testing:'none',note:'',testedAt:null},
+ {id:16,appId:1,day:'2026-01-05',at:Date.now()-5000,title:'Route searches to the product page',type:'aso',details:'',platforms:'ios',source:'git',repo:'TarasOsiris/caption-bro',sha:'d'.repeat(40),url:'https://github.com/x/y',testing:'none',note:'',testedAt:null},
  {id:13,appId:2,day:'2026-01-04',at:Date.now(),title:'Export crashes',details:'',platforms:'windows',source:'manual',repo:'',sha:null,url:'',testing:'failed',note:'',testedAt:Date.now()}]});
 const releaseList=()=>({releases:[
  {id:1,appId:1,platform:'ios',store:'app_store',track:'App Store',version:'1.11',build:'',status:'READY_FOR_DISTRIBUTION',url:'',created:Date.now()-5*86400000,updated:Date.now()},
@@ -257,7 +258,7 @@ test('apps dashboard is the home page with store icons, live versions and an esc
   assert.equal(w.document.querySelector('#apps-count').textContent,'2');
   assert.match(w.document.querySelector('.app-card .live-versions').textContent,/iOS 1\.11.*Android 0\.1\.18/);
   assert.equal(w.document.querySelector('.change-list img[src="x"]'),null);assert.match(w.document.querySelector('.change-list').textContent,/<img src=x/);
-  assert.match(w.document.querySelector('.day-head h3').textContent,/^Today/);assert.ok(w.document.querySelector('[data-bulk-ids="11,14"]'));
+  assert.match(w.document.querySelector('.day-head h3').textContent,/^Today/);assert.match(w.document.querySelector('.app-group-head').textContent,/Captions Bro/);assert.equal(w.document.querySelector('.app-group .change-row .app-tag'),null);assert.ok(w.document.querySelector('[data-bulk-ids="11,14"]'));
   assert.match(w.document.querySelector('.release-row').textContent,/App Store1\.12Waiting for reviewiOS/);
   assert.match(w.document.querySelector('.release-hero').textContent,/0\.1\.18 \(27\) released/);
   const fix=[...w.document.querySelectorAll('.change-row')].find(r=>/Android playhead fix/.test(r.textContent));assert.equal(fix.querySelector('.type-chip').textContent,'Fix');assert.equal(w.document.querySelector('.change-row .author').textContent,'TarasOsiris + Claude Opus 5.5');assert.equal(w.document.querySelector('[data-page="activity"]'),null);
@@ -286,6 +287,8 @@ test('rows only offer a tested toggle, and none for changes that need no test',a
   await ready(w,'[data-tested="11"]');assert.equal(w.document.querySelector('[data-change-form],[data-edit-change],.testing-select'),null);
   const aso=[...w.document.querySelectorAll('.change-row')].find(r=>/Store keywords/.test(r.textContent));assert.ok(aso);assert.equal(aso.querySelector('[data-tested]'),null);
   const tested=w.document.querySelector('[data-tested="12"]');assert.equal(tested.getAttribute('aria-pressed'),'true');assert.match(tested.textContent,/Tested/);
+  const group=w.document.querySelector('.change-group');assert.match(group.querySelector('.change-group-head').textContent,/ASO2 changes/);assert.equal(group.querySelector('.change-group-body').hidden,true);assert.equal(group.querySelectorAll('.change-row').length,2);
+  click(w,'.change-group-head');assert.equal(group.querySelector('.change-group-body').hidden,false);assert.equal(w.document.querySelector('.change-group-head').getAttribute('aria-expanded'),'true');
   click(w,'[data-tested="12"]');await until(()=>calls.some(c=>c.path==='/api/changes/12'&&c.options.method==='POST'));
   assert.deepEqual(JSON.parse(calls.find(c=>c.path==='/api/changes/12').options.body),{testing:'needs'});
   await until(()=>!w.document.querySelector('[data-tested="12"]')?.disabled);
