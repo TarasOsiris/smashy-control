@@ -25,7 +25,7 @@ function setup(hash='',signedIn=true,options={}){
 }
 test('overview renders real resource state, and filtering finds stopped projects',async()=>{
  const {w,dom}=setup('#overview');try{
- await ready(w,'.stats');assert.match(w.document.querySelector('#main').textContent,/Infrastructure overview/);assert.equal(w.document.querySelector('#crumb-root').textContent,'Infrastructure');assert.match(w.document.querySelector('#main').textContent,/Legacy site/);
+ await ready(w,'.stats');assert.match(w.document.querySelector('#main h1').textContent,/^Overview$/);assert.equal(w.document.querySelector('#crumb-root').textContent,'Infrastructure');assert.match(w.document.querySelector('#main').textContent,/Legacy site/);
  w.location.hash='projects';await ready(w,'#search');const input=w.document.querySelector('#search');input.value='Legacy';input.dispatchEvent(new w.Event('input',{bubbles:true}));assert.equal(w.document.querySelectorAll('.resource-row').length,1);assert.match(w.document.querySelector('.resource-row').textContent,/Stopped/);
  }finally{dom.window.close();}
 });
@@ -100,7 +100,7 @@ test('quick logs load automatically, filter as text and ignore responses from a 
 test('refresh failures retain projects and visibly mark stale information',async()=>{
  const {w,dom,control}=setup('#projects');try{
   await ready(w,'.resource-row');control.handler=path=>{if(path.startsWith('/api/projects'))return response({error:'Coolify unavailable'},502);};click(w,'[data-refresh]');await ready(w,'.sync-notice');
-  assert.equal(w.document.querySelectorAll('.resource-row').length,2);assert.match(w.document.querySelector('.sync-notice').textContent,/last successful update/);assert.match(w.document.querySelector('#synced').textContent,/Sync failed/);
+  assert.equal(w.document.querySelectorAll('.resource-row').length,2);assert.match(w.document.querySelector('.sync-notice').textContent,/last successful update/);
   control.handler=null;click(w,'.sync-notice [data-refresh]');await until(()=>!w.document.querySelector('.sync-notice'));assert.equal(w.document.querySelectorAll('.resource-row').length,2);
  }finally{dom.window.close();}
 });

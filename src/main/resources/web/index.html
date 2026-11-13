@@ -6,31 +6,29 @@
 <div id="shell" hidden>
   <aside class="sidebar" id="sidebar">
     <button id="nav-close" class="icon-button nav-close" aria-label="Close navigation"><span data-icon="close"></span></button>
-    <a class="brand" href="#apps"><span class="brand-mark">s<span>↗</span></span><span>smashy<span class="brand-sub">CONTROL CENTER</span></span></a>
-    <div class="workspace"><span class="workspace-icon">S</span><span>Smashy workspace<small>Super administrator</small></span><span class="owner-dot"></span></div>
+    <a class="brand" href="#apps"><span class="brand-mark">s<span>↗</span></span><span>smashy</span></a>
     <p class="nav-label">APPS</p>
     <nav aria-label="Apps">
       <a class="sidebar-menu-button" data-slot="sidebar-menu-button" data-sidebar="menu-button" data-size="default" href="#apps" data-page="apps"><span data-icon="smartphone"></span><span class="sidebar-menu-label">All apps</span><span class="nav-count" id="apps-count" title="Changes that need testing">—</span></a>
       <div id="apps-nav" class="apps-nav"></div>
     </nav>
-    <p class="nav-label">INFRASTRUCTURE · COOLIFY</p>
+    <p class="nav-label">INFRASTRUCTURE</p>
     <nav aria-label="Infrastructure">
       <a class="sidebar-menu-button" data-slot="sidebar-menu-button" data-sidebar="menu-button" data-size="default" href="#overview" data-page="overview"><span data-icon="grid"></span><span class="sidebar-menu-label">Overview</span></a>
       <a class="sidebar-menu-button" data-slot="sidebar-menu-button" data-sidebar="menu-button" data-size="default" href="#projects" data-page="projects"><span data-icon="layers"></span><span class="sidebar-menu-label">All projects</span><span class="nav-count" id="nav-count">—</span></a>
       <a class="sidebar-menu-button" data-slot="sidebar-menu-button" data-sidebar="menu-button" data-size="default" href="#operations" data-page="operations"><span data-icon="workflow"></span><span class="sidebar-menu-label">Operations</span></a><a class="sidebar-menu-button" data-slot="sidebar-menu-button" data-sidebar="menu-button" data-size="default" href="#monitoring" data-page="monitoring"><span data-icon="pulse"></span><span class="sidebar-menu-label">Monitoring</span></a><a class="sidebar-menu-button" data-slot="sidebar-menu-button" data-sidebar="menu-button" data-size="default" href="#backups" data-page="backups"><span data-icon="download"></span><span class="sidebar-menu-label">Backups</span></a>
-      <a class="sidebar-menu-button infra-link" href="https://coolify.tleskiv.xyz" target="_blank" rel="noopener noreferrer"><span class="infra-dot"></span><span class="sidebar-menu-label">Open Coolify</span><span data-icon="external"></span></a>
+      <a class="sidebar-menu-button infra-link" href="https://coolify.tleskiv.xyz" target="_blank" rel="noopener noreferrer"><span data-icon="external"></span><span class="sidebar-menu-label">Coolify</span></a>
     </nav>
     <p class="nav-label">BOTS</p>
-    <nav aria-label="Project administration"><a class="sidebar-menu-button" data-slot="sidebar-menu-button" data-sidebar="menu-button" data-size="default" href="#tennis" data-page="tennis"><span data-icon="paddle"></span><span class="sidebar-menu-label">Table Tennis Bot</span><span class="tiny-tag">BOT</span></a></nav>
+    <nav aria-label="Project administration"><a class="sidebar-menu-button" data-slot="sidebar-menu-button" data-sidebar="menu-button" data-size="default" href="#tennis" data-page="tennis"><span data-icon="paddle"></span><span class="sidebar-menu-label">Table Tennis Bot</span></a></nav>
     <div class="sidebar-bottom">
     <nav aria-label="Account"><a class="sidebar-menu-button" data-slot="sidebar-menu-button" data-sidebar="menu-button" data-size="default" href="#activity" data-page="activity"><span data-icon="activity"></span><span class="sidebar-menu-label">Activity log</span></a><a class="sidebar-menu-button" data-slot="sidebar-menu-button" data-sidebar="menu-button" data-size="default" href="#settings" data-page="settings"><span data-icon="settings"></span><span class="sidebar-menu-label">Settings</span></a><button id="logout" type="button" class="sidebar-menu-button" data-slot="sidebar-menu-button" data-sidebar="menu-button" data-size="default"><span data-icon="logout"></span><span class="sidebar-menu-label">Sign out</span></button></nav>
-    <div class="owner"><span class="avatar" id="owner-initial">S</span><span id="owner-name">Owner</span><span class="owner-role">OWNER</span></div></div>
+    </div>
   </aside>
   <button id="nav-backdrop" class="nav-backdrop" tabindex="-1" aria-label="Close navigation" hidden></button>
   <div class="main-wrap">
-    <header class="topbar"><button class="icon-button mobile-menu" id="menu" aria-label="Open navigation" aria-expanded="false" aria-controls="sidebar"><span data-icon="menu"></span></button><div class="breadcrumb"><span class="breadcrumb-root" id="crumb-root">Apps</span><span class="breadcrumb-separator" aria-hidden="true">/</span> <strong id="crumb">All apps</strong></div><div class="topbar-right"><button id="global-search" class="global-search" aria-label="Find a project"><span data-icon="search"></span><span>Find a Coolify project…</span><kbd>Ctrl K</kbd></button><span class="private-label"><span data-icon="shield"></span>Private workspace</span><button id="theme-toggle" class="icon-button theme-toggle" type="button" aria-label="Theme: match system. Switch to light"><span data-icon="monitor"></span></button><a class="icon-button" href="#settings" aria-label="Account settings"><span data-icon="settings"></span></a><span class="avatar avatar-small" id="top-initial">S</span></div></header>
+    <header class="topbar"><button class="icon-button mobile-menu" id="menu" aria-label="Open navigation" aria-expanded="false" aria-controls="sidebar"><span data-icon="menu"></span></button><div class="breadcrumb"><span class="breadcrumb-root" id="crumb-root">Apps</span><span class="breadcrumb-separator" aria-hidden="true">/</span> <strong id="crumb">All apps</strong></div><div class="topbar-right"><button id="global-search" class="global-search" aria-label="Find a project"><span data-icon="search"></span><span>Find a Coolify project…</span><kbd>Ctrl K</kbd></button><button id="theme-toggle" class="icon-button theme-toggle" type="button" aria-label="Theme: match system. Switch to light"><span data-icon="monitor"></span></button><a class="icon-button" href="#settings" aria-label="Account settings"><span data-icon="settings"></span></a></div></header>
     <main id="main" tabindex="-1"><div class="loading"><span class="spinner"></span>Connecting to your workspace…</div></main>
-    <footer><span>Smashy Control <span class="footer-dot">·</span> Your apps and infrastructure. One place.</span><span id="synced">Connecting…</span></footer>
   </div>
 </div>
 <dialog id="project-dialog" class="drawer" aria-labelledby="project-dialog-title"><div class="dialog-header"><div><p class="eyebrow">PROJECT DETAILS</p><h2 id="project-dialog-title"></h2></div><button class="icon-button" data-close="project-dialog" aria-label="Close project details"><span data-icon="close"></span></button></div><div id="project-body"></div></dialog>

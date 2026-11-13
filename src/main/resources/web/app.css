@@ -144,3 +144,5 @@ svg.lucide { display: block; stroke-width: 2; pointer-events: none; }
 .infra-link .infra-dot{margin:0 5px}.infra-link svg:last-child{width:14px;height:14px;margin-left:auto;opacity:.7}
 #main:focus{outline:none}.toggle button{white-space:nowrap}:root{accent-color:var(--a3)}
 .change-summary{border:1px solid var(--border);border-radius:8px;padding:12px 14px;background:var(--raised)}.change-summary .change-details{max-height:220px;overflow:auto}
+.auth-page{grid-template-columns:1fr!important;place-items:center;min-height:100dvh}.auth-form-side{width:100%;max-width:420px;border:0!important;background:none!important}.auth-brand{padding:0;margin-bottom:28px;font-size:22px}.topbar-right{gap:6px}
+.sidebar>.brand{margin-bottom:30px}
