@@ -200,6 +200,11 @@ class AppLogTest {
             assertEquals(1_700_000_000_000L, events.last().long("at")); assertEquals(1L, events.last().long("dated"))
             assertEquals(0L, events.first { it.str("store") == "play" }.long("dated"))
             assertEquals("WAITING_FOR_REVIEW", log.releases(captions).first { it.str("store") == "app_store" }.str("status"))
+            // A live version backfilled at its creation date moves to Apple's published release date.
+            val mac = obj("key" to "asv:mac111", "platform" to "mac", "store" to "app_store", "version" to "1.11", "status" to "READY_FOR_DISTRIBUTION", "at" to 1_762_700_000_000L)
+            log.importReleases(obj("app" to captions, "releases" to listOf(mac)))
+            log.importReleases(obj("app" to captions, "releases" to listOf(JsonObject(mac + ("releasedAt" to JsonPrimitive(1_762_978_839_000L))))))
+            assertEquals(1_762_978_839_000L, log.releaseEvents(captions, 20).single { it.str("version") == "1.11" }.long("at"))
             assertEquals(1L, events.first { it.str("store") == "play" }.long("baseline"))
             log.importReleases(obj("app" to captions, "releases" to listOf(obj("key" to "play:production:28", "platform" to "android", "store" to "play", "track" to "production", "version" to "0.1.19", "build" to "28", "status" to "completed"))))
             assertEquals(0L, log.releaseEvents(captions, 10).first { it.str("version") == "0.1.19" }.long("baseline"))

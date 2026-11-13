@@ -322,6 +322,7 @@ class AppLog(private val db: Store) {
                 val track = r.str("track").take(40); val version = r.str("version").take(60); val build = r.str("build").take(60)
                 val link = r.str("url").takeIf { it.startsWith("https://") && it.length <= 300 }.orEmpty()
                 val dated = r.long("at") > 0; val at = if (dated) r.long("at").coerceAtMost(now) else now
+                val releasedAt = r.long("releasedAt").takeIf { it in 1..now }
                 val existing = db.rows("SELECT id, status FROM app_releases WHERE app_id=? AND key=?", appId, key).firstOrNull()
                 if (existing == null) {
                     db.execute("INSERT INTO app_releases(app_id,key,platform,store,track,version,build,status,url,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?)", appId, key, platform, store, track, version, build, status, link, at, now)
@@ -331,6 +332,8 @@ class AppLog(private val db: Store) {
                     db.execute("UPDATE app_releases SET track=?,version=?,build=?,url=?,status=?,updated=? WHERE id=?", track, version, build, link, status, now, existing.long("id"))
                     if (existing.str("status") != status) { db.execute("INSERT INTO app_release_events(release_id,at,status,first,dated) VALUES(?,?,?,0,1)", existing.long("id"), now, status); events++ }
                 }
+                // Apple publishes when the live version was released; that is when its "released" event happened.
+                if (releasedAt != null) db.execute("UPDATE app_release_events SET at=?, dated=1 WHERE release_id=(SELECT id FROM app_releases WHERE app_id=? AND key=?) AND status=?", releasedAt, appId, key, status)
             }
         }
         return events

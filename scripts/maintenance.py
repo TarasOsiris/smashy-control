@@ -133,6 +133,17 @@ def http_json(url,headers,data=None,method=None):
  request=urllib.request.Request(url,data=data,method=method,headers={'Accept':'application/json',**headers})
  with urllib.request.urlopen(request,timeout=30) as response:
   body=response.read();return json.loads(body) if body else {}
+def store_release_dates(asc):
+ """When the current App Store version went live, per platform, from the public lookup (App Store Connect has no release date)."""
+ dates={}
+ for query,platform in (('','ios'),('&entity=desktopSoftware','mac')):
+  try:results=json.loads(download('https://itunes.apple.com/lookup?id='+asc+query)).get('results',[])
+  except (urllib.error.URLError,ValueError,OSError):continue
+  for result in results:
+   if str(result.get('trackId'))!=asc or not result.get('version') or not result.get('currentVersionReleaseDate'):continue
+   kind='mac' if result.get('kind')=='mac-software' else platform
+   dates.setdefault((kind,result['version']),epoch_ms(result['currentVersionReleaseDate']))
+ return dates
 def asc_releases(config,asc):
  """App Store versions (with their review state) and recent TestFlight builds of one App Store Connect app."""
  import jwt
@@ -143,6 +154,9 @@ def asc_releases(config,asc):
  for version in get('/v1/apps/'+asc+'/appStoreVersions?limit=50&fields[appStoreVersions]=platform,versionString,appStoreState,appVersionState,createdDate')['data']:
   a=version['attributes'];platform=APPLE.get(a.get('platform'))
   if platform:items.append({'key':'asv:'+version['id'],'platform':platform,'store':'app_store','track':'App Store','version':a.get('versionString') or '','build':'','status':a.get('appVersionState') or a.get('appStoreState') or 'UNKNOWN','at':epoch_ms(a.get('createdDate')),'url':'https://appstoreconnect.apple.com/apps/'+asc+'/distribution'})
+ released=store_release_dates(asc)
+ for item in items:
+  if item['status'] in ('READY_FOR_DISTRIBUTION','READY_FOR_SALE') and (item['platform'],item['version']) in released:item['releasedAt']=released[(item['platform'],item['version'])]
  builds=get('/v1/builds?filter[app]='+asc+'&sort=-uploadedDate&limit=50&include=preReleaseVersion&fields[builds]=version,uploadedDate,processingState,expired,preReleaseVersion&fields[preReleaseVersions]=version,platform')
  versions={i['id']:i['attributes'] for i in builds.get('included',[]) if i.get('type')=='preReleaseVersions'}
  for build in builds['data']:

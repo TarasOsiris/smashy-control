@@ -163,4 +163,14 @@ class PurchaseTest(unittest.TestCase):
                 maintenance.purchases(state,now=1794550100);self.assertEqual(len(sent),1)
 
 
+class ReleaseDateTest(unittest.TestCase):
+    def test_live_versions_take_their_public_release_date_per_platform(self):
+        def download(url,limit=0):
+            if 'desktopSoftware' in url:return json.dumps({'results':[{'trackId':123,'kind':'software','version':'1.11','currentVersionReleaseDate':'2026-11-12T20:20:39Z'}]}).encode()
+            return json.dumps({'results':[{'trackId':123,'kind':'software','version':'1.11','currentVersionReleaseDate':'2026-11-10T14:01:27Z'},{'trackId':999,'version':'9','currentVersionReleaseDate':'2026-01-01T00:00:00Z'}]}).encode()
+        with patch.object(maintenance,'download',side_effect=download):
+            dates=maintenance.store_release_dates('123')
+        self.assertEqual(dates,{('ios','1.11'):maintenance.epoch_ms('2026-11-10T14:01:27Z'),('mac','1.11'):maintenance.epoch_ms('2026-11-12T20:20:39Z')})
+
+
 if __name__=='__main__':unittest.main()
