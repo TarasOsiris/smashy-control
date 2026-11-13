@@ -251,3 +251,21 @@ class CustomerEventTest(unittest.TestCase):
         self.subs['sub2']={**self.subs['sub1'],'id':'sub2','store':'promotional'};self.subs['sub3']={**self.subs['sub1'],'id':'sub3','environment':'sandbox'}
         events=self.run_import({},now=5)
         self.assertEqual({e['key'].split(':')[1] for e in events},{'sub1'})
+
+
+class OneTimePurchaseTest(unittest.TestCase):
+    def test_lifetime_buyers_are_found_by_their_purchase(self):
+        calls=[]
+        def preview(key,project,status,sort,direction):
+            calls.append(status)
+            return ([{'app_user_id':'buyer','status':'','total_spent':5.0}],1) if status=='purchase' else ([],0)
+        def rc_list(key,path,limit=2000):
+            if path.endswith('/purchases'):return [{'id':'otp1','product_id':'prodL','purchased_at':1794594159000,'revenue_in_usd':{'gross':5.0},'status':'owned','store':'app_store','country':'US','environment':'production'}]
+            return []
+        products={'prodL':{'name':'Pro Lifetime','period':'lifetime','store_id':'pro','one_time':True}}
+        with patch.object(maintenance,'rc_preview',side_effect=preview),patch.object(maintenance,'rc_list',side_effect=rc_list):
+            cache={};events=maintenance.customer_events('sk','proj1',products,cache,now=5)
+            self.assertIn('purchase',calls)
+            self.assertEqual([(e['kind'],e['at'],e['usd'],e['product'],e['customer']) for e in events],[('purchase',1794594159000,5.0,'Pro Lifetime','buyer')])
+            # Unchanged spend: the buyer is not read again.
+            self.assertEqual(maintenance.customer_events('sk','proj1',products,cache,now=6),[])

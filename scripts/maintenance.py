@@ -352,27 +352,31 @@ def rc_list(key,path,limit=2000):
   time.sleep(0.12)
  return items
 def rc_preview(key,project,status,sort,direction):
- body=json.dumps({'rules':{'groups':[{'conditions':[{'field':'status','operator':'is','value':status}]}]}}).encode()
+ condition={'field':'hasMadeNonSubscriptionPurchase','operator':'is','value':'true'} if status=='purchase' else {'field':'status','operator':'is','value':status}
+ body=json.dumps({'rules':{'groups':[{'conditions':[condition]}]}}).encode()
  data=http_json('https://api.revenuecat.com/v2/projects/'+project+'/audiences/actions/preview?sort_by='+sort+'&sort_direction='+direction,{'Authorization':'Bearer '+key,'Content-Type':'application/json'},data=body,method='POST')
  time.sleep(0.12)
  return data.get('customer_sample',[]),int((data.get('stats') or {}).get('total_customers') or 0)
 def rc_customers(key,project):
- """Customers who ever had a trial, subscription or purchase, keyed by ID with their status and total spend. Audience
+ """Customers who ever had a trial, subscription or one-time purchase, keyed by ID with their status and total spend. Audience
  previews return at most 50 customers each, so a status with more customers is also read in other sort orders; new
  buyers are always among the most recently seen or first seen."""
  found={}
- for status in CUSTOMER_STATUSES:
+ # One-time buyers (lifetime unlocks, tips) have no subscription status, so they are found by their purchase instead.
+ for status in CUSTOMER_STATUSES+('purchase',):
   sample,total=rc_preview(key,project,status,'last_seen_at','desc');seen=list(sample)
   if total>len(sample):
    for sort,direction in (('first_seen_at','desc'),('last_seen_at','asc'),('first_seen_at','asc'),('total_spent','desc')):seen+=rc_preview(key,project,status,sort,direction)[0]
   for c in seen:
-   if c.get('app_user_id'):found[c['app_user_id']]=[c.get('status') or status,round(float(c.get('total_spent') or 0),2)]
+   # A subscriber who also bought something keeps their subscription status.
+   if c.get('app_user_id') and (status!='purchase' or c['app_user_id'] not in found):found[c['app_user_id']]=[c.get('status') or status,round(float(c.get('total_spent') or 0),2)]
  return found
 def rc_products(key,project):
  products={}
  for p in rc_list(key,'/projects/'+project+'/products?limit=100'):
   duration=(p.get('subscription') or {}).get('duration')
-  products[p.get('id')]={'name':(p.get('display_name') or p.get('store_identifier') or '')[:120],'period':PERIODS.get(duration,duration or ('lifetime' if p.get('type')=='non_consumable' else '')),'store_id':p.get('store_identifier') or '','one_time':p.get('type') in ('non_consumable','consumable')}
+  one_time=p.get('type')!='subscription'
+  products[p.get('id')]={'name':(p.get('display_name') or p.get('store_identifier') or '')[:120],'period':PERIODS.get(duration,duration or ('lifetime' if one_time and p.get('type')!='consumable' else '')),'store_id':p.get('store_identifier') or '','one_time':one_time}
  return products
 def gross(revenue):
  return round(float((revenue or {}).get('gross') or 0),2),((revenue or {}).get('currency') or '')[:3]
@@ -411,14 +415,14 @@ def customer_events(key,project,products,cache,now):
  events=[];one_time=any(p['one_time'] for p in products.values())
  for customer,(status,total) in rc_customers(key,project).items():
   live=any(v['customer']==customer and v['signature'][0] in LIVE_SUBSCRIPTION for v in subs.values())
-  # Lapsed customers whose spend has not changed have nothing new.
-  if status=='expired' and not live and spend.get(customer)==[status,total]:continue
+  # Lapsed subscribers and one-time buyers whose spend has not changed have nothing new.
+  if status not in LIVE_SUBSCRIPTION and not live and spend.get(customer)==[status,total]:continue
   q=urllib.parse.quote(customer,safe='')
   for sub in rc_list(key,'/projects/'+project+'/customers/'+q+'/subscriptions'):
    if sub.get('environment')!='production' or not sub.get('id') or sub.get('store')=='promotional':continue
    found,signature=subscription_events(key,project,customer,sub,products,(subs.get(sub['id']) or {}).get('signature'),now,known)
    events+=found;subs[sub['id']]={'customer':customer,'signature':signature}
-  if one_time:
+  if one_time or status=='purchase':
    for p in rc_list(key,'/projects/'+project+'/customers/'+q+'/purchases'):
     if p.get('environment')!='production' or not p.get('purchased_at'):continue
     product=products.get(p.get('product_id'),{});usd,_=gross(p.get('revenue_in_usd'))
