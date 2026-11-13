@@ -20,18 +20,34 @@ class AppLog(private val db: Store) {
         private val repo = Regex("[A-Za-z0-9_.-]{1,39}/[A-Za-z0-9_.-]{1,100}")
         private val sha = Regex("[a-f0-9]{40}")
         private val releaseKey = Regex("[A-Za-z0-9:._,()% -]{1,200}")
-        private val noTestPrefix = Regex("^(docs|chore|ci|test|tests|build|style)(\\([^)]*\\))?!?:", RegexOption.IGNORE_CASE)
-        private val noTestArea = Regex("^(website|site|marketing|readme|docs?|aso|store listing)\\b", RegexOption.IGNORE_CASE)
-        private val noTestVerb = Regex("^(bump|merge|document|record|explain)\\b", RegexOption.IGNORE_CASE)
-        private val noTestTopic = Regex("\\b(skill|keywords?|aso|readme|agents\\.md|claude\\.md|changelog|release notes|poster|screenshot (seeds?|scenes?))\\b", RegexOption.IGNORE_CASE)
-        private val testsOnly = Regex("^(add|adds|added|update|updates|fix|fixes|cover|extend)\\s+(the\\s+)?(unit\\s+|ui\\s+|e2e\\s+|snapshot\\s+|regression\\s+)?tests?\\b", RegexOption.IGNORE_CASE)
         private val mentionsAndroid = Regex("\\bAndroid\\b", RegexOption.IGNORE_CASE)
         private val mentionsIos = Regex("\\b(iOS|iPadOS|iPhone|iPad|watchOS)\\b")
         private val mentionsMac = Regex("\\b(Mac|Macs|macOS|AppKit|Catalyst)\\b")
 
-        /** Commits that only touch docs, tooling, tests, versions, store listings or a marketing site default to "no test needed". */
+        private fun rx(pattern: String) = Regex(pattern, RegexOption.IGNORE_CASE)
+        /** Change types in match order, each with the testing status its commits start with. The first match wins; feature is the fallback. */
+        private val changeTypes = listOf(
+            Triple("revert", "needs", rx("^revert\\b")),
+            Triple("release", "none", rx("^(bump|release|prepare (the )?release)\\b|^version \\d")),
+            Triple("tests", "none", rx("^tests?(\\([^)]*\\))?!?:|^(add|adds|added|update|updates|fix|fixes|cover|extend|adapt)\\s+(the\\s+)?(unit\\s+|ui\\s+|e2e\\s+|snapshot\\s+|regression\\s+)?(tests?|e2e)\\b|\\b(e2e|unit tests?|ui tests?|test suite|flaky)\\b")),
+            Triple("docs", "none", rx("^docs?(\\([^)]*\\))?!?:|^(document|record|explain|note)\\b|\\b(readme|agents\\.md|claude\\.md|changelog|decision log)\\b")),
+            Triple("tooling", "none", rx("^(ci|chore|build|style)(\\([^)]*\\))?!?:|\\b(skills?|scripts?|workflows?|lint\\w*|tooling|mcp|appium|benchmarks?|perf tools|fastlane|review loop)\\b")),
+            Triple("aso", "none", rx("\\b(aso|keywords?|subtitles? field|product pages?|store listing|screenshot (seeds?|scenes?)|app store (copy|listing|screenshots)|metadata|search ads)\\b")),
+            Triple("marketing", "none", rx("^(website|site|marketing|landing)\\b|\\b(posters?|blog( post)?|carousel|threads|press kit|promo\\w*)\\b")),
+            Triple("monetization", "needs", rx("\\b(paywall|subscriptions?|trials?|discount|\\d+% off|pricing|offers?|purchases?|revenuecat|premium|lifetime)\\b")),
+            Triple("l10n", "needs", rx("\\b(translat\\w*|locali[sz]\\w*|rtl|languages?)\\b")),
+            Triple("fix", "needs", rx("^(fix|fixes|fixed|stop|stops|prevent|don't|dont|avoid|handle|repair|restore|correct|resolve|guard|catch(?! up)|refuse|keep)\\b|\\b(bugs?|crash\\w*|anr|regression|broken|failing|fails?|stuck|lockup|freez\\w*|wrong)\\b")),
+            Triple("perf", "needs", rx("\\b(perf\\w*|faster|speeds? up|smooth\\w*|lag\\w*|jank\\w*|memory|latency|caching|optimi[sz]\\w*)\\b")),
+            Triple("ui", "needs", rx("^(draw|restyle|redesign|align|pad|tidy|polish|lay out|round|fade)\\b|\\b(design|layouts?|ui|ux|icons?|colou?rs?|themes?|animation\\w*|tooltips?|glass|typography|spacing)\\b")),
+            Triple("refactor", "needs", rx("^(refactor|move|rename|extract|simplify|clean\\s?up|isolate|split|consolidate|unify)\\b")),
+        )
+
+        /** The kind of change a commit title describes: feature, fix, aso, ui, release, ... */
+        fun typeOf(title: String): String = changeTypes.firstOrNull { it.third.containsMatchIn(title) }?.first ?: "feature"
+
+        /** Default testing status: docs, tooling, tests, releases, store listing and marketing work need no test. */
         fun classify(title: String): String =
-            if (noTestPrefix.containsMatchIn(title) || noTestArea.containsMatchIn(title) || noTestVerb.containsMatchIn(title) || noTestTopic.containsMatchIn(title) || testsOnly.containsMatchIn(title) || title.contains("[skip test]", true)) "none" else "needs"
+            if (title.contains("[skip test]", true)) "none" else changeTypes.firstOrNull { it.first == typeOf(title) }?.second ?: "needs"
 
         /** Log platforms covered by an app's device list. */
         fun keys(devices: List<String>): List<String> = devices.mapNotNull { this.devices[it] }.distinct().sortedBy(platformKeys::indexOf)
@@ -88,6 +104,17 @@ class AppLog(private val db: Store) {
         db.execute("CREATE TABLE IF NOT EXISTS app_releases(id INTEGER PRIMARY KEY, app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, key TEXT NOT NULL, platform TEXT NOT NULL, store TEXT NOT NULL, track TEXT NOT NULL DEFAULT '', version TEXT NOT NULL DEFAULT '', build TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, url TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, updated INTEGER NOT NULL, UNIQUE(app_id, key))")
         db.execute("CREATE TABLE IF NOT EXISTS app_release_events(id INTEGER PRIMARY KEY, release_id INTEGER NOT NULL REFERENCES app_releases(id) ON DELETE CASCADE, at INTEGER NOT NULL, status TEXT NOT NULL, first INTEGER NOT NULL, dated INTEGER NOT NULL)")
         db.execute("CREATE INDEX IF NOT EXISTS app_release_events_by_time ON app_release_events(at)")
+        if ("baseline" !in db.rows("PRAGMA table_info(app_release_events)").map { it.str("name") }) {
+            db.execute("ALTER TABLE app_release_events ADD COLUMN baseline INTEGER NOT NULL DEFAULT 0")
+            // Before this column existed only the first import recorded undated releases: they are that baseline.
+            db.execute("UPDATE app_release_events SET baseline=1 WHERE first=1 AND dated=0")
+        }
+        // Re-apply default testing from the type classifier to imported changes nobody has touched yet.
+        if (db.setting("app_testing_defaults") != "2") {
+            db.rows("SELECT id, title FROM app_changes WHERE source='git' AND testing='needs' AND tested_at IS NULL AND note=''")
+                .filter { classify(it.str("title")) == "none" }.forEach { db.execute("UPDATE app_changes SET testing='none' WHERE id=?", it.long("id")) }
+            db.setting("app_testing_defaults", "2")
+        }
         // Seed once: deleting a seeded app must not bring it back on the next start.
         if (db.setting("apps_seeded") == null) {
             if (db.rows("SELECT COUNT(*) n FROM apps").single().long("n") == 0L) seeds.forEach(::create)
@@ -156,9 +183,11 @@ class AppLog(private val db: Store) {
     private val columns = "SELECT c.id, c.app_id appId, c.day, c.at, c.title, c.details, c.platforms, c.source, c.repo, c.sha, c.url, c.testing, c.note, c.tested_at testedAt FROM app_changes c"
     fun changes(app: Long?, limit: Int): List<JsonObject> {
         val sql = "$columns WHERE c.hidden=0 ${if (app == null) "" else "AND c.app_id=?"} ORDER BY COALESCE(c.day, date(c.at/1000,'unixepoch')) DESC, c.at DESC LIMIT ?"
-        return if (app == null) db.rows(sql, limit.coerceIn(1, 2000)) else db.rows(sql, app, limit.coerceIn(1, 2000))
+        return (if (app == null) db.rows(sql, limit.coerceIn(1, 2000)) else db.rows(sql, app, limit.coerceIn(1, 2000))).map(::typed)
     }
-    fun change(id: Long): JsonObject = db.rows("$columns WHERE c.id=?", id).firstOrNull() ?: throw NoSuchElementException("Change not found.")
+    fun change(id: Long): JsonObject = typed(db.rows("$columns WHERE c.id=?", id).firstOrNull() ?: throw NoSuchElementException("Change not found."))
+    /** Types are derived on read, so improving the classifier also re-labels changes imported earlier. */
+    private fun typed(row: JsonObject) = JsonObject(row + ("type" to JsonPrimitive(typeOf(row.str("title")))))
 
     private fun platformList(value: JsonElement?, appId: Long): String {
         val p = list(value).distinct(); val allowed = appKeys(appId)
@@ -247,6 +276,8 @@ class AppLog(private val db: Store) {
         val items = (value["releases"] as? JsonArray).orEmpty().map { it.jsonObject }
         require(items.size <= 1000) { "Too many releases in one import." }
         val now = System.currentTimeMillis(); var events = 0
+        // The first import from a store records what already exists; undated parts of it are not news in the log.
+        val tracked = db.rows("SELECT DISTINCT store FROM app_releases WHERE app_id=?", appId).map { it.str("store") }.toSet()
         db.atomic {
             for (r in items) {
                 val key = r.str("key"); val platform = r.str("platform"); val store = r.str("store"); val status = r.str("status").trim()
@@ -258,7 +289,7 @@ class AppLog(private val db: Store) {
                 if (existing == null) {
                     db.execute("INSERT INTO app_releases(app_id,key,platform,store,track,version,build,status,url,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?)", appId, key, platform, store, track, version, build, status, link, at, now)
                     val id = db.rows("SELECT last_insert_rowid() id").single().long("id")
-                    db.execute("INSERT INTO app_release_events(release_id,at,status,first,dated) VALUES(?,?,?,1,?)", id, at, status, if (dated) 1 else 0); events++
+                    db.execute("INSERT INTO app_release_events(release_id,at,status,first,dated,baseline) VALUES(?,?,?,1,?,?)", id, at, status, if (dated) 1 else 0, if (store in tracked) 0 else 1); events++
                 } else {
                     db.execute("UPDATE app_releases SET track=?,version=?,build=?,url=?,status=?,updated=? WHERE id=?", track, version, build, link, status, now, existing.long("id"))
                     if (existing.str("status") != status) { db.execute("INSERT INTO app_release_events(release_id,at,status,first,dated) VALUES(?,?,?,0,1)", existing.long("id"), now, status); events++ }
@@ -274,7 +305,7 @@ class AppLog(private val db: Store) {
     }
 
     fun releaseEvents(app: Long?, limit: Int): List<JsonObject> {
-        val sql = "SELECT e.id, e.release_id releaseId, e.at, e.status, e.first, e.dated, r.app_id appId, r.platform, r.store, r.track, r.version, r.build, r.url " +
+        val sql = "SELECT e.id, e.release_id releaseId, e.at, e.status, e.first, e.dated, e.baseline, r.app_id appId, r.platform, r.store, r.track, r.version, r.build, r.url " +
             "FROM app_release_events e JOIN app_releases r ON r.id=e.release_id ${if (app == null) "" else "WHERE r.app_id=?"} ORDER BY e.at DESC LIMIT ?"
         return if (app == null) db.rows(sql, limit.coerceIn(1, 2000)) else db.rows(sql, app, limit.coerceIn(1, 2000))
     }

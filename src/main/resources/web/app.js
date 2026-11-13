@@ -84,6 +84,25 @@ const icons = {
  "monitor": "<rect width=\"20\" height=\"14\" x=\"2\" y=\"3\" rx=\"2\"/><line x1=\"8\" x2=\"16\" y1=\"21\" y2=\"21\"/><line x1=\"12\" x2=\"12\" y1=\"17\" y2=\"21\"/>",
  "sun": "<circle cx=\"12\" cy=\"12\" r=\"4\"/><path d=\"M12 2v2\"/><path d=\"M12 20v2\"/><path d=\"m4.93 4.93 1.41 1.41\"/><path d=\"m17.66 17.66 1.41 1.41\"/><path d=\"M2 12h2\"/><path d=\"M20 12h2\"/><path d=\"m6.34 17.66-1.41 1.41\"/><path d=\"m19.07 4.93-1.41 1.41\"/>",
  "moon": "<path d=\"M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401\"/>",
+ "sparkles": "<path d=\"M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z\"/><path d=\"M20 2v4\"/><path d=\"M22 4h-4\"/><circle cx=\"4\" cy=\"20\" r=\"2\"/>",
+ "bug": "<path d=\"M12 20v-9\"/><path d=\"M14 7a4 4 0 0 1 4 4v3a6 6 0 0 1-12 0v-3a4 4 0 0 1 4-4z\"/><path d=\"M14.12 3.88 16 2\"/><path d=\"M21 21a4 4 0 0 0-3.81-4\"/><path d=\"M21 5a4 4 0 0 1-3.55 3.97\"/><path d=\"M22 13h-4\"/><path d=\"M3 21a4 4 0 0 1 3.81-4\"/><path d=\"M3 5a4 4 0 0 0 3.55 3.97\"/><path d=\"M6 13H2\"/><path d=\"m8 2 1.88 1.88\"/><path d=\"M9 7.13V6a3 3 0 1 1 6 0v1.13\"/>",
+ "gauge": "<path d=\"m12 14 4-4\"/><path d=\"M3.34 19a10 10 0 1 1 17.32 0\"/>",
+ "palette": "<path d=\"M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z\"/><circle cx=\"13.5\" cy=\"6.5\" r=\".5\" fill=\"currentColor\"/><circle cx=\"17.5\" cy=\"10.5\" r=\".5\" fill=\"currentColor\"/><circle cx=\"6.5\" cy=\"12.5\" r=\".5\" fill=\"currentColor\"/><circle cx=\"8.5\" cy=\"7.5\" r=\".5\" fill=\"currentColor\"/>",
+ "languages": "<path d=\"m5 8 6 6\"/><path d=\"m4 14 6-6 2-3\"/><path d=\"M2 5h12\"/><path d=\"M7 2h1\"/><path d=\"m22 22-5-10-5 10\"/><path d=\"M14 18h6\"/>",
+ "dollar": "<path d=\"M3.85 8.62a4 4 0 0 1 4.78-4.77 4 4 0 0 1 6.74 0 4 4 0 0 1 4.78 4.78 4 4 0 0 1 0 6.74 4 4 0 0 1-4.77 4.78 4 4 0 0 1-6.75 0 4 4 0 0 1-4.78-4.77 4 4 0 0 1 0-6.76Z\"/><path d=\"M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8\"/><path d=\"M12 18V6\"/>",
+ "tag": "<path d=\"M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z\"/><circle cx=\"7.5\" cy=\"7.5\" r=\".5\" fill=\"currentColor\"/>",
+ "code": "<path d=\"m16 18 6-6-6-6\"/><path d=\"m8 6-6 6 6 6\"/>",
+ "testtube": "<path d=\"M21 7 6.82 21.18a2.83 2.83 0 0 1-3.99-.01a2.83 2.83 0 0 1 0-4L17 3\"/><path d=\"m16 2 6 6\"/><path d=\"M12 16H4\"/>",
+ "book": "<path d=\"M12 5v16\"/><path d=\"M20.001 19A2 2 0 0022 17V5a2 2 0 00-1.999-2L16 3.002A5 5 0 0012 5a5 5 0 00-4-2H4a2 2 0 00-2 2v12a2 2 0 001.999 2H8a5 5 0 014 2 5 5 0 014-2z\"/>",
+ "megaphone": "<path d=\"M11 6a13 13 0 0 0 8.4-2.8A1 1 0 0 1 21 4v12a1 1 0 0 1-1.6.8A13 13 0 0 0 11 14H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z\"/><path d=\"M6 14a12 12 0 0 0 2.4 7.2 2 2 0 0 0 3.2-2.4A8 8 0 0 1 10 14\"/><path d=\"M8 6v8\"/>",
+ "undo": "<path d=\"M9 14 4 9l5-5\"/><path d=\"M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11\"/>",
+ "rocket": "<path d=\"M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5\"/><path d=\"M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09\"/><path d=\"M9 12a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.4 22.4 0 0 1-4 2z\"/><path d=\"M9 12H4s.55-3.03 2-4c1.62-1.08 5 .05 5 .05\"/>",
+ "chevron": "<path d=\"m6 9 6 6 6-6\"/>",
+ "branch": "<path d=\"M15 6a9 9 0 0 0-9 9V3\"/><circle cx=\"18\" cy=\"6\" r=\"3\"/><circle cx=\"6\" cy=\"18\" r=\"3\"/>",
+ "apple": "<path d=\"M12 6.528V3a1 1 0 0 1 1-1h0\"/><path d=\"M18.237 21A15 15 0 0 0 22 11a6 6 0 0 0-10-4.472A6 6 0 0 0 2 11a15.1 15.1 0 0 0 3.763 10 3 3 0 0 0 3.648.648 5.5 5.5 0 0 1 5.178 0A3 3 0 0 0 18.237 21\"/>",
+ "package": "<path d=\"M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z\"/><path d=\"M12 22V12\"/><polyline points=\"3.29 7 12 12 20.71 7\"/><path d=\"m7.5 4.27 9 5.15\"/>",
+ "hammer": "<path d=\"m15 12-9.373 9.373a1 1 0 0 1-3.001-3L12 9\"/><path d=\"m18 15 4-4\"/><path d=\"m21.5 11.5-1.914-1.914A2 2 0 0 1 19 8.172v-.344a2 2 0 0 0-.586-1.414l-1.657-1.657A6 6 0 0 0 12.516 3H9l1.243 1.243A6 6 0 0 1 12 8.485V10l2 2h1.172a2 2 0 0 1 1.414.586L18.5 14.5\"/>",
+ "trending": "<path d=\"M16 7h6v6\"/><path d=\"m22 7-8.5 8.5-5-5L2 17\"/>",
  "paddle": "<path d=\"M15.5 15.5c3-1.3 5.2-4.8 3-9s-6.6-5-10-3-5 6.8-2.7 10L3 18l3 3 4.5-3.8c1.8.6 3.5.1 5-1.7Z\"/><path d=\"m6 9 10 7\"/><circle cx=\"20\" cy=\"20\" r=\"2\"/>"
 };
 const icon = name => {
@@ -602,7 +621,7 @@ setInterval(()=>{if(!state.session?.authenticated||document.hidden)return;if(sta
 // App Store, TestFlight and Google Play release — separated by platform.
 const PLATFORMS={ios:'iOS',mac:'Mac',android:'Android',windows:'Windows',linux:'Linux',web:'Web'};
 const PLATFORM_ORDER=Object.keys(PLATFORMS);
-const TESTING={needs:'Needs testing',passed:'Tested',failed:'Failed',none:'No test needed'};
+const TESTING={needs:'To test',passed:'Tested',failed:'Failed',none:'No test'};
 const STORES={app_store:'App Store',testflight:'TestFlight',play:'Google Play'};
 const TRACKS={production:'Production',beta:'Open testing',alpha:'Closed testing',internal:'Internal testing'};
 const RELEASE_STATUS={READY_FOR_SALE:'Released',READY_FOR_DISTRIBUTION:'Released',PROCESSING_FOR_DISTRIBUTION:'Processing for release',PENDING_DEVELOPER_RELEASE:'Approved · waiting for you to release',PENDING_APPLE_RELEASE:'Approved · releasing',ACCEPTED:'Approved',IN_REVIEW:'In review',WAITING_FOR_REVIEW:'Waiting for review',READY_FOR_REVIEW:'Ready for review',PREPARE_FOR_SUBMISSION:'Preparing for submission',REJECTED:'Rejected',METADATA_REJECTED:'Metadata rejected',DEVELOPER_REJECTED:'Pulled from review',INVALID_BINARY:'Invalid binary',REPLACED_WITH_NEW_VERSION:'Replaced by a newer version',REMOVED_FROM_SALE:'Removed from sale',DEVELOPER_REMOVED_FROM_SALE:'Removed from sale',NOT_APPLICABLE:'Not applicable',PROCESSING:'Processing',VALID:'Ready to test',FAILED:'Processing failed',INVALID:'Invalid',EXPIRED:'Expired',completed:'Released',inProgress:'Rolling out',halted:'Halted',draft:'Draft'};
@@ -618,7 +637,7 @@ function dayLabel(day){
 }
 function clock(ms){return new Date(Number(ms)).toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'});}
 function platformsOf(c){return String(c.platforms||'').split(',').filter(Boolean);}
-function platformChips(keys){return keys.length?keys.map(k=>`<span class="platform-chip platform-${esc(k)}">${esc(PLATFORMS[k]||k)}</span>`).join(''):'<span class="platform-chip">General</span>';}
+function platformChips(keys){return keys.map(k=>`<span class="platform-chip platform-${esc(k)}">${esc(PLATFORMS[k]||k)}</span>`).join('');}
 const expandedChanges=new Set();
 async function loadApps(){const [apps,changes,releases]=await Promise.all([api('/api/apps'),api('/api/changes?limit=1500'),api('/api/releases?limit=1500')]);return {apps:apps.apps,platforms:apps.platforms,changes:changes.changes,releases:releases.releases,events:releases.events};}
 function applyApps(value){state.apps=value.apps;state.appPlatforms=value.platforms;state.changes=value.changes||[];state.releases=value.releases||[];state.releaseEvents=value.events||[];}
@@ -640,88 +659,110 @@ function releaseOf(e){return state.releases.find(r=>Number(r.id)===Number(e.rele
 function timeline(apps){
  const ids=new Set(apps.map(a=>Number(a.id))),view=state.logFilter,items=[];
  if(view!=='releases')for(const c of state.changes)if(ids.has(Number(c.appId))&&onPlatform(platformsOf(c))&&(view==='all'||c.testing===view))items.push({kind:'change',day:changeDay(c),at:Number(c.at),item:c});
- if(view==='all'||view==='releases')for(const e of state.releaseEvents)if(ids.has(Number(e.appId))&&onPlatform([e.platform]))items.push({kind:'release',day:localDay(e.at),at:Number(e.at),item:e});
+ if(view==='all'||view==='releases')for(const e of state.releaseEvents)if(!(Number(e.baseline)&&!Number(e.dated))&&ids.has(Number(e.appId))&&onPlatform([e.platform]))items.push({kind:'release',day:localDay(e.at),at:Number(e.at),item:e});
  return items;
 }
+const TYPES={feature:['Feature','sparkles'],fix:['Fix','bug'],perf:['Performance','gauge'],ui:['Design','palette'],l10n:['Localization','languages'],aso:['ASO','trending'],monetization:['Monetization','dollar'],release:['Version','tag'],refactor:['Refactor','code'],tests:['Tests','testtube'],docs:['Docs','book'],tooling:['Tooling','hammer'],marketing:['Marketing','megaphone'],revert:['Revert','undo']};
+const STORE_ICONS={app_store:'apple',testflight:'package',play:'play'};
+function chip(kind,label,ic,title=label){return `<span class="type-chip type-${esc(kind)}" title="${esc(title)}">${icon(ic)}<span>${esc(label)}</span></span>`;}
+function typeChip(type){const [label,ic]=TYPES[type]||TYPES.feature;return chip(type,label,ic);}
+function count(ic,n,title,cls=''){return n?`<span class="count ${cls}" title="${esc(title)}">${icon(ic)}${number(n)}</span>`:'';}
+function isProduction(r){const word=String(r.status||'').split(' ')[0];return (r.store==='app_store'&&LIVE.has(word))||(r.store==='play'&&r.track==='production'&&word==='completed');}
 function liveVersions(a){
- return appKeys(a).map(k=>{const r=state.releases.filter(x=>Number(x.appId)===Number(a.id)&&x.platform===k);const live=k==='android'?r.find(x=>x.store==='play'&&x.track==='production'):r.find(x=>x.store==='app_store'&&LIVE.has(x.status));return live?`<span class="live-version"><span>${esc(PLATFORMS[k])}</span> ${esc(live.version)}</span>`:'';}).join('');
+ return appKeys(a).map(k=>{const r=state.releases.filter(x=>Number(x.appId)===Number(a.id)&&x.platform===k);const live=k==='android'?r.find(x=>x.store==='play'&&x.track==='production'):r.find(x=>x.store==='app_store'&&LIVE.has(x.status));return `<span class="live-version ${live?'':'none'}"><span>${esc(PLATFORMS[k]||k)}</span> ${live?esc(live.version):'—'}</span>`;}).join('');
 }
 function platformToggle(keys){
  if(keys.length<2)return '';
- return `<div class="toggle platform-toggle" role="group" aria-label="Platform">${[['all','All platforms'],...keys.map(k=>[k,PLATFORMS[k]||k])].map(([k,l])=>`<button data-platform="${esc(k)}" class="${state.platform===k?'active':''}" aria-pressed="${state.platform===k}">${esc(l)}</button>`).join('')}</div>`;
+ return `<div class="toggle platform-toggle" role="group" aria-label="Platform">${[['all','All'],...keys.map(k=>[k,PLATFORMS[k]||k])].map(([k,l])=>`<button data-platform="${esc(k)}" class="${state.platform===k?'active':''}" aria-pressed="${state.platform===k}">${esc(l)}</button>`).join('')}</div>`;
 }
 function appsPage(){
- if(!state.apps)return heading('Apps','',refreshButton())+(state.appsError?`<div class="panel-note error">${icon('warn')}<span>${esc(state.appsError)}</span><button class="button small" data-refresh>Retry</button></div>`:'<div class="loading"><span class="spinner"></span>Loading your apps…</div>');
- const stale=state.appsError?`<div class="panel-note error" role="status">${icon('warn')}<span>Couldn’t refresh your apps. Showing the last loaded log. ${esc(state.appsError)}</span><button class="button small" data-refresh>Retry</button></div>`:'';
+ if(!state.apps)return heading('Apps','',refreshButton())+(state.appsError?`<div class="panel-note error">${icon('warn')}<span>${esc(state.appsError)}</span><button class="button small" data-refresh>Retry</button></div>`:'<div class="loading"><span class="spinner"></span></div>');
+ const stale=state.appsError?`<div class="panel-note error" role="status">${icon('warn')}<span>Couldn’t refresh. ${esc(state.appsError)}</span><button class="button small" data-refresh>Retry</button></div>`:'';
  if(!state.appSlug)return stale+appsDashboard();
  const app=appBySlug(state.appSlug);
- return app?stale+appDetail(app):heading('App not found','It may have been deleted or renamed.',`<a class="button" href="#apps">All apps</a>`)+stale;
+ return app?stale+appDetail(app):heading('App not found','',`<a class="button" href="#apps">All apps</a>`)+stale;
 }
 function appsDashboard(){
  const keys=PLATFORM_ORDER.filter(k=>state.apps.some(a=>appKeys(a).includes(k)));
  if(state.platform!=='all'&&!keys.includes(state.platform))state.platform='all';
- const apps=state.apps.filter(a=>onPlatform(appKeys(a))),log=timeline(apps);
+ const apps=state.apps.filter(a=>onPlatform(appKeys(a)));
  return heading('Apps','',`${refreshButton()}<button class="button" data-app-form>${icon('plus')} Add app</button>`)+
-  `<div class="toolbar">${platformToggle(keys)}</div>`+
-  (apps.length?`<div class="app-grid">${apps.map(appCard).join('')}</div>`:`<div class="card">${empty(state.apps.length?'No apps on this platform':'No apps yet','Add an app to start its log.','smartphone')}</div>`)+
-  changeLog(log,true);
+  (apps.length?`<div class="app-grid">${apps.map(appCard).join('')}</div>`:`<div class="card">${empty('No apps','Add an app to start its log.','smartphone')}</div>`)+
+  changeLog(timeline(apps),true,keys);
 }
 function appCard(a){
  const mine=state.changes.filter(c=>Number(c.appId)===Number(a.id)&&onPlatform(platformsOf(c))),today=localDay(Date.now());
  const needs=mine.filter(c=>c.testing==='needs').length,failed=mine.filter(c=>c.testing==='failed').length,shipped=mine.filter(c=>changeDay(c)===today).length;
- const live=liveVersions(a);
- return `<a class="card app-card" href="${esc(appsHref({appSlug:a.slug,logFilter:'all'}))}"><div class="app-card-top">${appMark(a)}<div class="app-card-name"><strong>${esc(a.name)}</strong><span class="app-tags">${platformChips(appKeys(a))}</span></div></div>${live?`<div class="live-versions">${live}</div>`:''}<div class="app-card-stats"><span><b>${number(shipped)}</b> today</span><span class="${needs?'needs':''}"><b>${number(needs)}</b> to test</span>${failed?`<span class="failed"><b>${number(failed)}</b> failed</span>`:''}</div><p class="help">${Number(a.lastAt)?`Last change ${esc(relative(a.lastAt))}`:'No changes yet'}${a.repos.length?'':' · No repo linked'}</p></a>`;
+ return `<a class="card app-card" href="${esc(appsHref({appSlug:a.slug,logFilter:'all'}))}"><div class="app-card-top">${appMark(a)}<strong>${esc(a.name)}</strong></div><div class="live-versions">${liveVersions(a)}</div><div class="app-card-stats">${count('commit',shipped,'Changes today')}${count('flask',needs,'To test','needs')}${count('warn',failed,'Failed tests','failed')}<span class="muted">${Number(a.lastAt)?esc(relative(a.lastAt)):a.repos.length?'No changes yet':'No repo linked'}</span></div></a>`;
 }
 function platformCard(a,k){
  const rel=state.releases.filter(r=>Number(r.appId)===Number(a.id)&&r.platform===k).sort((x,y)=>Number(y.created)-Number(x.created));
- const pending=state.changes.filter(c=>Number(c.appId)===Number(a.id)&&platformsOf(c).includes(k)),needs=pending.filter(c=>c.testing==='needs').length,failed=pending.filter(c=>c.testing==='failed').length;
- const row=(label,r,extra='')=>`<div class="platform-row"><span>${esc(label)}</span>${r?`<span><b>${esc(r.version||'—')}</b>${r.build?` (${esc(r.build)})`:''} <span class="release-status tone-${statusTone(r.status,r)}">${esc(statusLabel(r.status))}</span>${extra}</span>`:'<span class="muted">None yet</span>'}</div>`;
+ const mine=state.changes.filter(c=>Number(c.appId)===Number(a.id)&&platformsOf(c).includes(k)),needs=mine.filter(c=>c.testing==='needs').length,failed=mine.filter(c=>c.testing==='failed').length;
+ const row=(label,r)=>`<div class="platform-row"><span>${esc(label)}</span>${r?`<span><b>${esc(r.version||'—')}</b>${r.build?` <span class="muted">(${esc(r.build)})</span>`:''}${isProduction(r)?'':` <span class="release-status tone-${statusTone(r.status,r)}">${esc(statusLabel(r.status))}</span>`}</span>`:'<span class="muted">—</span>'}</div>`;
  let rows='';
  if(k==='android'){
   const tracks=[...new Set(rel.filter(r=>r.store==='play').map(r=>r.track))];
-  rows=tracks.length?['production','beta','alpha','internal',...tracks].filter((t,i,all)=>tracks.includes(t)&&all.indexOf(t)===i).map(t=>row(TRACKS[t]||t,rel.find(r=>r.store==='play'&&r.track===t))).join(''):'';
+  rows=['production','beta','alpha','internal',...tracks].filter((t,i,all)=>tracks.includes(t)&&all.indexOf(t)===i).map(t=>row(TRACKS[t]||t,rel.find(r=>r.store==='play'&&r.track===t))).join('');
  }else{
   const versions=rel.filter(r=>r.store==='app_store'),live=versions.find(r=>LIVE.has(r.status)),next=versions.find(r=>!LIVE.has(r.status)&&!['REPLACED_WITH_NEW_VERSION','REMOVED_FROM_SALE','DEVELOPER_REMOVED_FROM_SALE'].includes(r.status)&&(!live||Number(r.created)>Number(live.created)));
   const build=rel.find(r=>r.store==='testflight');
-  rows=versions.length||build?row('Live',live)+(next?row('Next',next):'')+row('Latest build',build):'';
+  rows=versions.length||build?row('Live',live)+(next?row('Next',next):'')+row('TestFlight',build):'';
  }
- return `<button class="card platform-card ${state.platform===k?'selected':''}" data-platform="${esc(k)}" aria-pressed="${state.platform===k}"><div class="platform-card-head"><span class="platform-chip platform-${esc(k)}">${esc(PLATFORMS[k]||k)}</span><span class="${needs?'needs':''}">${plural(needs,'change')} to test${failed?` · ${number(failed)} failed`:''}</span></div>${rows||`<p class="help">${k==='android'?(a.playPackage?'Waiting for the first Google Play check.':'Add the Google Play package in Edit app to track releases.'):(a.ascId?'Waiting for the first App Store Connect check.':'Add the App Store app ID in Edit app to track releases.')}</p>`}</button>`;
+ return `<button class="card platform-card ${state.platform===k?'selected':''}" data-platform="${esc(k)}" aria-pressed="${state.platform===k}"><div class="platform-card-head"><span class="platform-chip platform-${esc(k)}">${esc(PLATFORMS[k]||k)}</span><span class="counts">${count('flask',needs,'To test','needs')}${count('warn',failed,'Failed tests','failed')}</span></div>${rows||`<p class="help">${k==='android'?(a.playPackage?'Waiting for Google Play.':'Add the Play package in Edit app.'):(a.ascId?'Waiting for App Store Connect.':'Add the App Store ID in Edit app.')}</p>`}</button>`;
 }
 function appDetail(a){
  const keys=appKeys(a);if(state.platform!=='all'&&!keys.includes(state.platform))state.platform='all';
- const links=[[a.website,'globe','Website'],[a.appStore,'external','App Store'],[a.playStore,'external','Google Play'],...a.repos.map(r=>[`https://github.com/${r}`,'commit',r])].filter(([u])=>u).map(([u,ic,l])=>`<a class="button small" href="${esc(u)}" target="_blank" rel="noopener noreferrer">${icon(ic)} ${esc(l)}</a>`).join('');
- return heading(`<span class="app-title">${appMark(a,'large')}<span>${esc(a.name)}</span></span>`,'',`<a class="button" href="${esc(appsHref({appSlug:'',logFilter:'all'}))}">All apps</a><button class="button" data-app-form="${Number(a.id)}">${icon('edit')} Edit app</button>`)+
-  (links?`<div class="app-links">${links}</div>`:'')+
+ const links=[[a.website,'globe','Website',''],[a.appStore,'apple','App Store',''],[a.playStore,'play','Google Play',''],...a.repos.map(r=>[`https://github.com/${r}`,'branch',r,r.split('/')[1]])].filter(([u])=>u).map(([u,ic,title,text])=>`<a class="button small${text?'':' icon-only'}" href="${esc(u)}" target="_blank" rel="noopener noreferrer" title="${esc(title)}" aria-label="${esc(title)}">${icon(ic)}${text?esc(text):''}</a>`).join('');
+ return heading(`<span class="app-title">${appMark(a,'large')}<span>${esc(a.name)}</span></span>`,'',`${links}<button class="button small icon-only" data-app-form="${Number(a.id)}" title="Edit app" aria-label="Edit app">${icon('edit')}</button>`)+
   `<div class="platform-grid">${keys.map(k=>platformCard(a,k)).join('')}</div>`+
-  (a.repos.length?'':`<div class="panel-note">${icon('commit')}<span>Link a GitHub repository in Edit app to import its commits into this log automatically.</span></div>`)+
-  `<div class="toolbar">${platformToggle(keys)}</div>`+
-  changeLog(timeline([a]),false);
+  changeLog(timeline([a]),false,keys);
 }
-function changeLog(items,showApp){
+/** One row per release state: the same version on several platforms, Play tracks or TestFlight builds is shown once. */
+function mergeReleases(list){
+ const out=[],groups=new Map();
+ for(const x of list){
+  if(x.kind!=='release'){out.push(x);continue;}
+  const e=x.item,prod=isProduction(e),key=[e.appId,e.store,e.version,e.status,prod].join('|');
+  let g=groups.get(key);
+  if(!g){g={kind:'release',at:x.at,prod,item:{...e,platforms:[],tracks:[],builds:[]}};groups.set(key,g);out.push(g);}
+  const it=g.item;
+  if(!it.platforms.includes(e.platform))it.platforms.push(e.platform);
+  if(e.store==='play'&&e.track&&!it.tracks.includes(e.track))it.tracks.push(e.track);
+  if(e.build&&!it.builds.includes(e.build))it.builds.push(e.build);
+  if(!it.url&&e.url)it.url=e.url;g.at=Math.max(g.at,x.at);
+ }
+ for(const g of groups.values()){g.item.platforms.sort((a,b)=>PLATFORM_ORDER.indexOf(a)-PLATFORM_ORDER.indexOf(b));g.item.builds.sort((a,b)=>Number(a)-Number(b));}
+ return out;
+}
+function changeLog(items,showApp,keys=[]){
  const view=state.logFilter,days=new Map();
  for(const x of items){if(!days.has(x.day))days.set(x.day,[]);days.get(x.day).push(x);}
- const views=`<div class="toggle" role="group" aria-label="Show">${[['all','Everything'],['needs','Needs testing'],['failed','Failed'],['releases','Releases']].map(([k,l])=>`<button data-log-filter="${k}" class="${view===k?'active':''}" aria-pressed="${view===k}">${l}</button>`).join('')}</div>`;
+ const views=`<div class="toggle" role="group" aria-label="Show">${[['all','All'],['needs','To test'],['failed','Failed'],['releases','Releases']].map(([k,l])=>`<button data-log-filter="${k}" class="${view===k?'active':''}" aria-pressed="${view===k}">${l}</button>`).join('')}</div>`;
  const groups=[...days.entries()].sort(([a],[b])=>b.localeCompare(a)).map(([day,list])=>{
-  list.sort((a,b)=>b.at-a.at);
-  const changes=list.filter(x=>x.kind==='change').map(x=>x.item),releases=list.length-changes.length,waiting=changes.filter(c=>c.testing==='needs'),failed=changes.filter(c=>c.testing==='failed').length;
-  const summary=[changes.length?plural(changes.length,'change'):'',releases?plural(releases,'release update'):'',changes.length?`${number(waiting.length)} to test`:'',failed?`${number(failed)} failed`:''].filter(Boolean).join(' · ');
-  return `<section class="day-group" aria-labelledby="day-${day}"><div class="day-head"><div><h3 id="day-${day}">${esc(dayLabel(day))}</h3><p class="help">${summary}</p></div>${waiting.length?`<button class="button small" data-bulk-day="${day}" data-bulk-ids="${waiting.map(c=>Number(c.id)).join(',')}">${icon('check')} Mark ${number(waiting.length)} tested</button>`:''}</div><div class="card change-list">${list.map(x=>x.kind==='change'?changeRow(x.item,showApp):releaseRow(x.item,showApp)).join('')}</div></section>`;
+  const merged=mergeReleases(list.sort((a,b)=>b.at-a.at)),hero=merged.filter(x=>x.kind==='release'&&x.prod),rest=merged.filter(x=>!(x.kind==='release'&&x.prod));
+  const changes=list.filter(x=>x.kind==='change').map(x=>x.item),waiting=changes.filter(c=>c.testing==='needs');
+  const counts=count('commit',changes.length,'Changes')+count('tag',merged.length-changes.length,'Release updates')+count('flask',waiting.length,'To test','needs')+count('warn',changes.filter(c=>c.testing==='failed').length,'Failed tests','failed');
+  return `<section class="day-group" aria-labelledby="day-${day}"><div class="day-head"><h3 id="day-${day}">${esc(dayLabel(day))}</h3><span class="counts">${counts}</span>${waiting.length?`<button class="button small" data-bulk-day="${day}" data-bulk-ids="${waiting.map(c=>Number(c.id)).join(',')}" title="Mark ${plural(waiting.length,'change')} as tested">${icon('check')} All tested</button>`:''}</div>${hero.map(x=>releaseHero(x.item,showApp)).join('')}${rest.length?`<div class="card change-list">${rest.map(x=>x.kind==='change'?changeRow(x.item,showApp):releaseRow(x.item,showApp)).join('')}</div>`:''}</section>`;
  }).join('');
- const none=view==='needs'?empty('Nothing needs testing','Everything implemented has been tested or needs no test.','check'):view==='failed'?empty('No failed tests','Changes you mark as failed wait here until they’re fixed.','check'):view==='releases'?empty('No releases yet','App Store, TestFlight and Google Play releases appear here once the stores are checked.','download'):empty('Nothing logged yet','Link a GitHub repository or store IDs in Edit app; commits and releases are imported automatically.','calendar');
-  return `<section class="change-log"><div class="section-heading"><div><h2>${showApp?'Daily log':'App log'}</h2></div>${views}</div>${groups||`<div class="card">${none}</div>`}</section>`;
+ const none=view==='needs'?empty('Nothing to test','','check'):view==='failed'?empty('No failed tests','','check'):view==='releases'?empty('No releases yet','','download'):empty('Nothing yet','Link a repository or store IDs in Edit app.','calendar');
+ return `<section class="change-log"><div class="log-toolbar">${platformToggle(keys)}${views}</div>${groups||`<div class="card">${none}</div>`}</section>`;
 }
+function appTag(a){return a?`<a class="app-tag" href="${esc(appsHref({appSlug:a.slug,logFilter:'all'}))}" title="${esc(a.name)}">${appMark(a,'tiny')}<span>${esc(a.name)}</span></a>`:'';}
 function changeRow(c,showApp){
- const a=appById(c.appId),id=Number(c.id),long=String(c.details||'').length>280||String(c.details||'').split('\n').length>4,open=expandedChanges.has(id);
- const source=c.source==='git'?`<a class="text-link" href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">${icon('commit')} ${esc(String(c.repo).split('/')[1]||c.repo)} · ${esc(String(c.sha||'').slice(0,7))}</a><span>${esc(clock(c.at))}</span>`:'<span>Logged manually</span>';
- const tested=c.testedAt&&['passed','failed'].includes(c.testing)?`<span>${c.testing==='passed'?'Tested':'Failed'} ${esc(relative(c.testedAt))}</span>`:'';
- return `<article class="change-row testing-${esc(c.testing)}"><div class="change-main"><div class="change-title">${showApp&&a?`<a class="type-tag app-tag" href="${esc(appsHref({appSlug:a.slug,logFilter:'all'}))}">${esc(a.name)}</a>`:''}${platformChips(platformsOf(c))}<strong>${esc(c.title)}</strong></div>${c.details?`<p class="change-details ${long&&!open?'clamped':''}" id="details-${id}">${esc(c.details)}</p>${long?`<button class="text-button" data-expand="${id}" aria-expanded="${open}" aria-controls="details-${id}">${open?'Show less':'Show full message'}</button>`:''}`:''}${c.note?`<p class="change-note">${icon('flask')}<span>${esc(c.note)}</span></p>`:''}<p class="change-meta">${source}${tested}</p></div><div class="change-actions"><label class="sr-only" for="testing-${id}">Testing status for ${esc(c.title)}</label><select id="testing-${id}" class="testing-select" data-testing="${id}">${Object.entries(TESTING).map(([k,l])=>`<option value="${k}" ${c.testing===k?'selected':''}>${l}</option>`).join('')}</select><button class="icon-button" data-edit-change="${id}" aria-label="Testing notes and platforms for ${esc(c.title)}" title="Testing notes and platforms">${icon('edit')}</button></div></article>`;
+ const a=appById(c.appId),id=Number(c.id),details=String(c.details||''),long=!!details,open=expandedChanges.has(id);
+ const repo=a&&a.repos.length>1?`${String(c.repo).split('/')[1]} `:'';
+ const source=c.source==='git'?`<a class="text-link" href="${esc(c.url)}" target="_blank" rel="noopener noreferrer" title="Open commit">${icon('commit')}${esc(repo)}${esc(String(c.sha||'').slice(0,7))}</a>`:'';
+ return `<article class="change-row testing-${esc(c.testing)}"><div class="change-main"><div class="change-title">${typeChip(c.type)}<strong>${esc(c.title)}</strong>${long?`<button class="icon-button expand ${open?'open':''}" data-expand="${id}" aria-expanded="${open}" aria-controls="details-${id}" aria-label="${open?'Hide':'Show'} details">${icon('chevron')}</button>`:''}</div>${details?`<p class="change-details" id="details-${id}" ${open?'':'hidden'}>${esc(details)}</p>`:''}${c.note?`<p class="change-note">${icon('flask')}<span>${esc(c.note)}</span></p>`:''}<p class="change-meta">${showApp?appTag(a):''}${platformChips(platformsOf(c))}${source}<span>${esc(clock(c.at))}</span></p></div><div class="change-actions"><label class="sr-only" for="testing-${id}">Testing status for ${esc(c.title)}</label><select id="testing-${id}" class="testing-select" data-testing="${id}">${Object.entries(TESTING).map(([k,l])=>`<option value="${k}" ${c.testing===k?'selected':''}>${l}</option>`).join('')}</select><button class="icon-button" data-edit-change="${id}" aria-label="Testing notes and platforms for ${esc(c.title)}" title="Notes and platforms">${icon('edit')}</button></div></article>`;
 }
+function releaseWhat(e){return `${esc(e.version||'')}${e.builds.length?` <span class="muted">(${e.builds.map(esc).join(', ')})</span>`:''}`;}
+function releaseLink(e){return e.url?`<a class="text-link" href="${esc(e.url)}" target="_blank" rel="noopener noreferrer" title="Open in ${e.store==='play'?'Google Play':'App Store Connect'}" aria-label="Open in ${e.store==='play'?'Google Play':'App Store Connect'}">${icon('external')}</a>`:'';}
 function releaseRow(e,showApp){
- const a=appById(e.appId),r=releaseOf(e),store=STORES[e.store]||e.store,tone=statusTone(e.status,r);
- const what=e.store==='play'?`${TRACKS[e.track]||e.track} ${e.version}${e.build?` (${e.build})`:''}`:e.store==='testflight'?`Build ${e.version} (${e.build})`:`Version ${e.version}`;
- const action=e.store==='testflight'?(Number(e.first)?'Build uploaded':'Build status changed'):e.store==='play'?(Number(e.first)?'Current release when tracking started':'Release status changed'):(Number(e.first)?'Version created':'Review status changed');
- const now=r.status&&r.status!==e.status?`<span>Now: ${esc(statusLabel(r.status))}</span>`:'';
- return `<article class="change-row release-row tone-${tone}"><div class="release-icon" aria-hidden="true">${icon(e.store==='play'?'play':e.store==='testflight'?'flask':'download')}</div><div class="change-main"><div class="change-title">${showApp&&a?`<a class="type-tag app-tag" href="${esc(appsHref({appSlug:a.slug,logFilter:'all'}))}">${esc(a.name)}</a>`:''}${platformChips([e.platform])}<strong>${esc(store)} · ${esc(what)}</strong><span class="release-status tone-${tone}">${esc(statusLabel(e.status))}</span></div><p class="change-meta"><span>${esc(action)}</span>${Number(e.dated)?`<span>${esc(clock(e.at))}</span>`:''}${now}${e.url?`<a class="text-link" href="${esc(e.url)}" target="_blank" rel="noopener noreferrer">${icon('external')} Open in ${e.store==='play'?'Google Play':'App Store Connect'}</a>`:''}</p></div></article>`;
+ const tone=statusTone(e.status,e),tracks=e.store==='play'?e.tracks.map(t=>TRACKS[t]||t).join(' · '):'';
+ return `<article class="change-row release-row tone-${tone}"><div class="change-main"><div class="change-title">${chip('release',STORES[e.store]||e.store,STORE_ICONS[e.store]||'tag')}<strong>${releaseWhat(e)}</strong>${tracks?`<span class="muted">${esc(tracks)}</span>`:''}<span class="release-status tone-${tone}">${esc(statusLabel(e.status))}</span>${platformChips(e.platforms)}<span class="change-meta inline">${showApp?appTag(appById(e.appId)):''}${Number(e.dated)?`<span>${esc(clock(e.at))}</span>`:''}${releaseLink(e)}</span></div></div></article>`;
+}
+function releaseHero(e,showApp){
+ const a=appById(e.appId);
+ return `<article class="release-hero"><span class="release-hero-icon">${icon('rocket')}</span><div class="release-hero-body"><div class="release-hero-title">${showApp&&a?`${appMark(a,'tiny')}<span>${esc(a.name)}</span> `:''}<span>${releaseWhat(e)} released</span></div><div class="change-meta">${platformChips(e.platforms)}<span>${icon(STORE_ICONS[e.store]||'tag')}${esc(STORES[e.store]||e.store)}</span>${Number(e.dated)?`<span>${esc(clock(e.at))}</span>`:''}${releaseLink(e)}</div></div></article>`;
 }
 /** Sidebar sections keep the app log apart from Coolify infrastructure. */
 /** Sidebar sections keep the app log apart from Coolify infrastructure. */
@@ -781,7 +822,7 @@ document.addEventListener('submit',async e=>{
 document.addEventListener('change',async e=>{
  const select=e.target.closest?.('[data-testing]');if(!select)return;
  const id=Number(select.dataset.testing),c=state.changes.find(x=>Number(x.id)===id),previous=c?.testing;select.disabled=true;
- try{await api(`/api/changes/${id}`,{method:'POST',body:{testing:select.value}});if(c)c.testing=select.value;await refreshApps();toast(`Marked as ${TESTING[select.value].toLowerCase()}.`);}
+ try{await api(`/api/changes/${id}`,{method:'POST',body:{testing:select.value}});if(c)c.testing=select.value;await refreshApps();toast(`${TESTING[select.value]}.`);}
  catch(error){if(state.session?.authenticated){if(previous)select.value=previous;toast(error.message,true);}}
  finally{const current=document.getElementById(`testing-${id}`);if(current)current.disabled=false;}
 });
@@ -790,7 +831,7 @@ document.addEventListener('click',async e=>{
  try{
   if(t.dataset.platform){state.platform=state.platform===t.dataset.platform&&t.classList.contains('platform-card')?'all':t.dataset.platform;history.replaceState(null,'',appsHref());render();document.querySelector(`.platform-toggle [data-platform="${state.platform}"]`)?.focus();return;}
   if(t.dataset.logFilter){state.logFilter=t.dataset.logFilter;history.replaceState(null,'',appsHref());render();document.querySelector(`[data-log-filter="${state.logFilter}"]`)?.focus();return;}
-  if(t.dataset.expand){const id=Number(t.dataset.expand),open=!expandedChanges.has(id);if(open)expandedChanges.add(id);else expandedChanges.delete(id);$(`#details-${id}`)?.classList.toggle('clamped',!open);t.setAttribute('aria-expanded',String(open));t.textContent=open?'Show less':'Show full message';return;}
+  if(t.dataset.expand){const id=Number(t.dataset.expand),open=!expandedChanges.has(id);if(open)expandedChanges.add(id);else expandedChanges.delete(id);const d=$(`#details-${id}`);if(d)d.hidden=!open;t.setAttribute('aria-expanded',String(open));t.classList.toggle('open',open);t.setAttribute('aria-label',`${open?'Hide':'Show'} details`);return;}
   if(t.dataset.appForm!==undefined){openAppForm(t.dataset.appForm);return;}
   if(t.dataset.editChange){openChangeEditor(t.dataset.editChange);return;}
   if(t.dataset.bulkDay){const ids=t.dataset.bulkIds.split(',').map(Number).filter(Boolean);confirmAction(`Mark ${plural(ids.length,'change')} as tested?`,`Everything still waiting for a test on ${dayLabel(t.dataset.bulkDay)} in this view is marked as tested.`,'Mark tested',async()=>{const result=await api('/api/changes/bulk',{method:'POST',body:{ids,testing:'passed'}});await refreshApps();toast(`${plural(result.updated,'change')} marked as tested.`);});return;}

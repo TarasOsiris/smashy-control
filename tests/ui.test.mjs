@@ -239,7 +239,7 @@ const appList={platforms:['iPhone','iPad','Watch','Mac','Android','Windows','Lin
 const longDetails=Array.from({length:8},(_,i)=>`Line ${i+1} of the full commit message`).join('\n');
 const changeList=()=>({changes:[
  {id:11,appId:1,day:null,at:Date.now(),title:'<img src=x onerror=alert(1)> Karaoke highlighting',details:longDetails,platforms:'ios',source:'git',repo:'TarasOsiris/caption-bro',sha:'a'.repeat(40),url:'https://github.com/TarasOsiris/caption-bro/commit/'+'a'.repeat(40),testing:'needs',note:'',testedAt:null},
- {id:14,appId:1,day:null,at:Date.now()-1000,title:'Android playhead fix',details:'',platforms:'android',source:'git',repo:'TarasOsiris/captions-bro-android',sha:'b'.repeat(40),url:'https://github.com/x/y',testing:'needs',note:'',testedAt:null},
+ {id:14,appId:1,day:null,at:Date.now()-1000,title:'Android playhead fix',type:'fix',details:'',platforms:'android',source:'git',repo:'TarasOsiris/captions-bro-android',sha:'b'.repeat(40),url:'https://github.com/x/y',testing:'needs',note:'',testedAt:null},
  {id:12,appId:1,day:'2026-01-05',at:Date.now(),title:'Old passed change',details:'',platforms:'mac',source:'manual',repo:'',sha:null,url:'',testing:'passed',note:'Checked on the Mac',testedAt:Date.now()},
  {id:13,appId:2,day:'2026-01-04',at:Date.now(),title:'Export crashes',details:'',platforms:'windows',source:'manual',repo:'',sha:null,url:'',testing:'failed',note:'',testedAt:Date.now()}]});
 const releaseList=()=>({releases:[
@@ -255,12 +255,14 @@ test('apps dashboard is the home page with store icons, live versions and an esc
   assert.equal(w.document.querySelectorAll('#apps-nav .app-nav-link').length,2);assert.equal(w.document.querySelector('.app-card .app-icon img').getAttribute('src'),'data:image/png;base64,iVBORw0KGgo=');assert.ok(w.document.querySelector('#apps-nav .app-icon-fallback'));assert.equal(w.document.querySelectorAll('.app-card').length,2);
   assert.equal(w.document.querySelector('#apps-count').textContent,'2');
   assert.match(w.document.querySelector('.app-card .live-versions').textContent,/iOS 1\.11.*Android 0\.1\.18/);
-  assert.equal(w.document.querySelector('.change-list img'),null);assert.match(w.document.querySelector('.change-list').textContent,/<img src=x/);
+  assert.equal(w.document.querySelector('.change-list img[src="x"]'),null);assert.match(w.document.querySelector('.change-list').textContent,/<img src=x/);
   assert.match(w.document.querySelector('.day-head h3').textContent,/^Today/);assert.ok(w.document.querySelector('[data-bulk-ids="11,14"]'));
-  assert.match(w.document.querySelector('.release-row').textContent,/App Store · Version 1\.12.*Waiting for review/);
+  assert.match(w.document.querySelector('.release-row').textContent,/App Store1\.12Waiting for reviewiOS/);
+  assert.match(w.document.querySelector('.release-hero').textContent,/0\.1\.18 \(27\) released/);
+  const fix=[...w.document.querySelectorAll('.change-row')].find(r=>/Android playhead fix/.test(r.textContent));assert.equal(fix.querySelector('.type-chip').textContent,'Fix');
   click(w,'.platform-toggle [data-platform="android"]');assert.equal(w.location.hash,'#apps?platform=android');
-  assert.equal(w.document.querySelectorAll('.app-card').length,1);assert.deepEqual([...w.document.querySelectorAll('.change-row strong')].map(e=>e.textContent),['Android playhead fix','Google Play · Production 0.1.18 (27)']);
-  click(w,'.platform-toggle [data-platform="all"]');click(w,'[data-log-filter="releases"]');assert.equal(w.document.querySelectorAll('.change-row').length,2);assert.equal(w.document.querySelectorAll('.release-row').length,2);
+  assert.equal(w.document.querySelectorAll('.app-card').length,1);assert.deepEqual([...w.document.querySelectorAll('.change-row strong')].map(e=>e.textContent),['Android playhead fix']);assert.equal(w.document.querySelectorAll('.release-hero').length,1);
+  click(w,'.platform-toggle [data-platform="all"]');click(w,'[data-log-filter="releases"]');assert.equal(w.document.querySelectorAll('.change-row').length,1);assert.equal(w.document.querySelectorAll('.release-row').length,1);assert.equal(w.document.querySelectorAll('.release-hero').length,1);
   click(w,'[data-log-filter="needs"]');assert.equal(w.location.hash,'#apps?show=needs');assert.equal(w.document.querySelectorAll('.change-row').length,2);
  }finally{dom.window.close();}
 });
@@ -268,14 +270,14 @@ test('app pages show per-platform release status, full messages and send testing
  const {w,dom,control,calls}=setup('#apps?app=captions-bro');withApps(control);try{
   await ready(w,'.platform-card');assert.equal(w.document.querySelector('#crumb-root').textContent,'Apps');assert.equal(w.document.querySelector('#crumb').textContent,'Captions Bro');assert.ok(w.document.querySelector('#apps-nav .app-nav-link.active'));
   assert.equal(w.document.querySelectorAll('.platform-card').length,3);const ios=w.document.querySelector('.platform-card[data-platform="ios"]').textContent;
-  assert.match(ios,/Live1\.11/);assert.match(ios,/Next1\.12/);assert.match(ios,/1 change to test/);
-  assert.ok(w.document.querySelector('#details-11.clamped'));click(w,'[data-expand="11"]');assert.equal(w.document.querySelector('#details-11.clamped'),null);assert.match(w.document.querySelector('#details-11').textContent,/Line 8/);
+  assert.match(ios,/Live1\.11/);assert.match(ios,/Next1\.12 Waiting for review/);assert.equal(w.document.querySelector('.platform-card[data-platform="ios"] .count.needs').textContent,'1');
+  assert.equal(w.document.querySelector('#details-11').hidden,true);click(w,'[data-expand="11"]');assert.equal(w.document.querySelector('#details-11').hidden,false);assert.match(w.document.querySelector('#details-11').textContent,/Line 8/);
   click(w,'.platform-card[data-platform="mac"]');assert.match(w.location.hash,/platform=mac/);assert.match(w.document.querySelector('#main').textContent,/Checked on the Mac/);assert.equal(w.document.querySelectorAll('.change-row').length,1);
   click(w,'.platform-toggle [data-platform="all"]');
   const select=w.document.querySelector('#testing-11');select.value='passed';select.dispatchEvent(new w.Event('change',{bubbles:true}));
   await until(()=>calls.some(c=>c.path==='/api/changes/11'));const call=calls.find(c=>c.path==='/api/changes/11');
   assert.equal(call.options.method,'POST');assert.equal(call.options.headers['X-CSRF-Token'],'csrf');assert.deepEqual(JSON.parse(call.options.body),{testing:'passed'});
-  await until(()=>/Marked as tested/.test(w.document.querySelector('#toast').textContent)&&!w.document.querySelector('#testing-11').disabled);
+  await until(()=>/^Tested\./.test(w.document.querySelector('#toast').textContent)&&!w.document.querySelector('#testing-11').disabled);
  }finally{dom.window.close();}
 });
 test('changes come only from imports: no manual logging, and the editor sets testing, notes and platforms',async()=>{

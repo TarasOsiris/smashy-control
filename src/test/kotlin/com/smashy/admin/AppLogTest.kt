@@ -21,6 +21,20 @@ class AppLogTest {
         } finally { dir.toFile().deleteRecursively() }
     }
 
+    @Test fun `untouched imported changes take the current testing defaults once`() {
+        val dir = Files.createTempDirectory("app-defaults"); val path = dir.resolve("admin.db").toString()
+        try {
+            Store(path).use { db ->
+                val log = AppLog(db); val id = log.apps().first().long("id")
+                listOf("Add blog post: tournament results" to "", "Add blog post: second" to "checked").forEachIndexed { i, (title, note) ->
+                    db.execute("INSERT INTO app_changes(app_id,at,title,source,sha,testing,note) VALUES(?,?,?,'git',?,'needs',?)", id, 1L, title, "${i}".repeat(40), note)
+                }
+                db.execute("DELETE FROM settings WHERE key='app_testing_defaults'")
+            }
+            Store(path).use { db -> assertEquals(mapOf("Add blog post: tournament results" to "none", "Add blog post: second" to "needs"), AppLog(db).changes(null, 10).associate { it.str("title") to it.str("testing") }) }
+        } finally { dir.toFile().deleteRecursively() }
+    }
+
     @Test fun `mobile apps are seeded once and stay deleted`() {
         val dir = Files.createTempDirectory("app-seed"); val path = dir.resolve("admin.db").toString()
         try {
@@ -78,6 +92,17 @@ class AppLogTest {
             assertEquals("none", changes.getValue("Website: refresh the hero").str("testing"))
             assertEquals("none", AppLog.classify("Add UI tests for onboarding")); assertEquals("needs", AppLog.classify("Fix crash when importing long videos"))
             for (t in listOf("Bump version to 1.12 (323)", "Add the update-carousel skill for Edits-style posts", "Add whisper to the en-US and Mac keyword fields", "Document Edits as the Mac design north star", "Add the shape, extract and replace screenshot scenes")) assertEquals("none", AppLog.classify(t), t)
+            val expected = mapOf(
+                "Fix the Mac asset browser's stuck tab highlight" to "fix", "Stop Mac voiceover takes recording as silence" to "fix",
+                "Add whisper to the en-US and Mac keyword fields for 1.12" to "aso", "Bump version to 1.12 (323)" to "release",
+                "Offer 30% off the first year to free users" to "monetization", "Improve translations and RTL editor layouts" to "l10n",
+                "Keep the timeline smooth while scrubbing on a slow phone" to "fix", "Smooth preview playback across mixed media" to "perf",
+                "Restyle the timeline ruler" to "ui", "Add the A4 Ukrainian print poster generator" to "marketing", "Add the update-carousel skill" to "tooling",
+                "Adapt the e2e journey to the iOS 27.2 simulators" to "tests", "Document Edits as the Mac design north star" to "docs",
+                "Revert \"Detach the outgoing player\"" to "revert", "Move App's plain values below the features" to "refactor", "Add Loop Playback" to "feature", "Catch up with iOS 1.12 and rebuild the migrated UI" to "ui", "Review loop ends with a full UI/UX review" to "tooling",
+            )
+            for ((title, type) in expected) assertEquals(type, AppLog.typeOf(title), title)
+            assertEquals("aso", log.changes(captions, 100).first { it.str("title").startsWith("docs") }.let { AppLog.typeOf("Route teleprompter searches to the product page") })
             for (t in listOf("Make getting back to Projects work like a Mac app", "Revert \"Detach the outgoing player\"", "Keep the timeline smooth while scrubbing on a slow phone")) assertEquals("needs", AppLog.classify(t), t)
             log.remove(feature.long("id")); assertEquals(0, log.import(batch))
             assertFalse(log.changes(captions, 100).any { it.str("title") == "Add karaoke word highlighting" })
@@ -161,6 +186,9 @@ class AppLogTest {
             assertEquals(1_700_000_000_000L, events.last().long("at")); assertEquals(1L, events.last().long("dated"))
             assertEquals(0L, events.first { it.str("store") == "play" }.long("dated"))
             assertEquals("WAITING_FOR_REVIEW", log.releases(captions).first { it.str("store") == "app_store" }.str("status"))
+            assertEquals(1L, events.first { it.str("store") == "play" }.long("baseline"))
+            log.importReleases(obj("app" to captions, "releases" to listOf(obj("key" to "play:production:28", "platform" to "android", "store" to "play", "track" to "production", "version" to "0.1.19", "build" to "28", "status" to "completed"))))
+            assertEquals(0L, log.releaseEvents(captions, 10).first { it.str("version") == "0.1.19" }.long("baseline"))
         }
     }
 }
