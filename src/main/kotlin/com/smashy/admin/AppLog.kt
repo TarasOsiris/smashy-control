@@ -6,7 +6,7 @@ import kotlinx.serialization.json.*
 
 /**
  * The full log of each app: every change (imported from GitHub commits), what still
- * needs testing, and every App Store, TestFlight and Google Play release with its status history.
+ * which ones the owner has marked, and every App Store, TestFlight and Google Play release with its status history.
  * Changes and releases are tagged by platform (iOS, Mac, Android, ...). Store and GitHub data are
  * collected by the host timer and handed to the panel through its CLI; no store credentials enter the panel.
  */
@@ -15,7 +15,6 @@ class AppLog(private val db: Store) {
         /** Device platforms an app can list, and the log platform each belongs to. */
         val devices = linkedMapOf("iPhone" to "ios", "iPad" to "ios", "Watch" to "ios", "Mac" to "mac", "Android" to "android", "Windows" to "windows", "Linux" to "linux", "Web" to "web")
         val platformKeys = listOf("ios", "mac", "android", "windows", "linux", "web")
-        val testing = setOf("needs", "passed", "failed", "none")
         val stores = setOf("app_store", "testflight", "play")
         private val repo = Regex("[A-Za-z0-9_.-]{1,39}/[A-Za-z0-9_.-]{1,100}")
         private val sha = Regex("[a-f0-9]{40}")
@@ -25,29 +24,28 @@ class AppLog(private val db: Store) {
         private val mentionsMac = Regex("\\b(Mac|Macs|macOS|AppKit|Catalyst)\\b")
 
         private fun rx(pattern: String) = Regex(pattern, RegexOption.IGNORE_CASE)
-        /** Change types in match order, each with the testing status its commits start with. The first match wins; feature is the fallback. */
+        /** Change types in match order, each flagged minor when it is not product work (docs, tooling, ASO, ...). The first match wins; feature is the fallback. */
         private val changeTypes = listOf(
-            Triple("revert", "needs", rx("^revert\\b")),
-            Triple("release", "none", rx("^(bump|release|prepare (the )?release)\\b|^version \\d")),
-            Triple("tests", "none", rx("^tests?(\\([^)]*\\))?!?:|^(add|adds|added|update|updates|fix|fixes|cover|extend|adapt)\\s+(the\\s+)?(unit\\s+|ui\\s+|e2e\\s+|snapshot\\s+|regression\\s+)?(tests?|e2e)\\b|\\b(e2e|unit tests?|ui tests?|test suite|flaky)\\b")),
-            Triple("docs", "none", rx("^docs?(\\([^)]*\\))?!?:|^(document|record|explain|note)\\b|\\b(readme|agents\\.md|claude\\.md|changelog|decision log)\\b")),
-            Triple("tooling", "none", rx("^(ci|chore|build|style)(\\([^)]*\\))?!?:|\\b(skills?|scripts?|workflows?|lint\\w*|tooling|mcp|appium|benchmarks?|perf tools|fastlane|review loop)\\b")),
-            Triple("aso", "none", rx("\\b(aso|keywords?|subtitles? field|product pages?|store listing|screenshot (seeds?|scenes?)|app store (copy|listing|screenshots)|metadata|search ads)\\b")),
-            Triple("marketing", "none", rx("^(website|site|marketing|landing)\\b|\\b(posters?|blog( post)?|carousel|threads|press kit|promo\\w*)\\b")),
-            Triple("monetization", "needs", rx("\\b(paywall|subscriptions?|trials?|discount|\\d+% off|pricing|offers?|purchases?|revenuecat|premium|lifetime)\\b")),
-            Triple("l10n", "needs", rx("\\b(translat\\w*|locali[sz]\\w*|rtl|languages?)\\b")),
-            Triple("fix", "needs", rx("^(fix|fixes|fixed|stop|stops|prevent|don't|dont|avoid|handle|repair|restore|correct|resolve|guard|catch(?! up)|refuse|keep)\\b|\\b(bugs?|crash\\w*|anr|regression|broken|failing|fails?|stuck|lockup|freez\\w*|wrong)\\b")),
-            Triple("perf", "needs", rx("\\b(perf\\w*|faster|speeds? up|smooth\\w*|lag\\w*|jank\\w*|memory|latency|caching|optimi[sz]\\w*)\\b")),
-            Triple("ui", "needs", rx("^(draw|restyle|redesign|align|pad|tidy|polish|lay out|round|fade)\\b|\\b(design|layouts?|ui|ux|icons?|colou?rs?|themes?|animation\\w*|tooltips?|glass|typography|spacing)\\b")),
-            Triple("refactor", "needs", rx("^(refactor|move|rename|extract|simplify|clean\\s?up|isolate|split|consolidate|unify)\\b")),
+            Triple("revert", false, rx("^revert\\b")),
+            Triple("release", true, rx("^(bump|release|prepare (the )?release)\\b|^version \\d")),
+            Triple("tests", true, rx("^tests?(\\([^)]*\\))?!?:|^(add|adds|added|update|updates|fix|fixes|cover|extend|adapt)\\s+(the\\s+)?(unit\\s+|ui\\s+|e2e\\s+|snapshot\\s+|regression\\s+)?(tests?|e2e)\\b|\\b(e2e|unit tests?|ui tests?|test suite|flaky)\\b")),
+            Triple("docs", true, rx("^docs?(\\([^)]*\\))?!?:|^(document|record|explain|note)\\b|\\b(readme|agents\\.md|claude\\.md|changelog|decision log)\\b")),
+            Triple("tooling", true, rx("^(ci|chore|build|style)(\\([^)]*\\))?!?:|\\b(skills?|scripts?|workflows?|lint\\w*|tooling|mcp|appium|benchmarks?|perf tools|fastlane|review loop)\\b")),
+            Triple("aso", true, rx("\\b(aso|keywords?|subtitles? field|product pages?|store listing|screenshot (seeds?|scenes?)|app store (copy|listing|screenshots)|metadata|search ads)\\b")),
+            Triple("marketing", true, rx("^(website|site|marketing|landing)\\b|\\b(posters?|blog( post)?|carousel|threads|press kit|promo\\w*)\\b")),
+            Triple("monetization", false, rx("\\b(paywall|subscriptions?|trials?|discount|\\d+% off|pricing|offers?|purchases?|revenuecat|premium|lifetime)\\b")),
+            Triple("l10n", false, rx("\\b(translat\\w*|locali[sz]\\w*|rtl|languages?)\\b")),
+            Triple("fix", false, rx("^(fix|fixes|fixed|stop|stops|prevent|don't|dont|avoid|handle|repair|restore|correct|resolve|guard|catch(?! up)|refuse|keep)\\b|\\b(bugs?|crash\\w*|anr|regression|broken|failing|fails?|stuck|lockup|freez\\w*|wrong)\\b")),
+            Triple("perf", false, rx("\\b(perf\\w*|faster|speeds? up|smooth\\w*|lag\\w*|jank\\w*|memory|latency|caching|optimi[sz]\\w*)\\b")),
+            Triple("ui", false, rx("^(draw|restyle|redesign|align|pad|tidy|polish|lay out|round|fade)\\b|\\b(design|layouts?|ui|ux|icons?|colou?rs?|themes?|animation\\w*|tooltips?|glass|typography|spacing)\\b")),
+            Triple("refactor", false, rx("^(refactor|move|rename|extract|simplify|clean\\s?up|isolate|split|consolidate|unify)\\b")),
         )
 
         /** The kind of change a commit title describes: feature, fix, aso, ui, release, ... */
         fun typeOf(title: String): String = changeTypes.firstOrNull { it.third.containsMatchIn(title) }?.first ?: "feature"
 
-        /** Default testing status: docs, tooling, tests, releases, store listing and marketing work need no test. */
-        fun classify(title: String): String =
-            if (title.contains("[skip test]", true)) "none" else changeTypes.firstOrNull { it.first == typeOf(title) }?.second ?: "needs"
+        /** Minor changes (docs, tooling, tests, versions, store listing, marketing) collapse into groups in the log. */
+        fun isMinor(type: String): Boolean = changeTypes.firstOrNull { it.first == type }?.second ?: false
 
         /** Log platforms covered by an app's device list. */
         fun keys(devices: List<String>): List<String> = devices.mapNotNull { this.devices[it] }.distinct().sortedBy(platformKeys::indexOf)
@@ -112,12 +110,8 @@ class AppLog(private val db: Store) {
             // Before this column existed only the first import recorded undated releases: they are that baseline.
             db.execute("UPDATE app_release_events SET baseline=1 WHERE first=1 AND dated=0")
         }
-        // Re-apply default testing from the type classifier to imported changes nobody has touched yet.
-        if (db.setting("app_testing_defaults") != "2") {
-            db.rows("SELECT id, title FROM app_changes WHERE source='git' AND testing='needs' AND tested_at IS NULL AND note=''")
-                .filter { classify(it.str("title")) == "none" }.forEach { db.execute("UPDATE app_changes SET testing='none' WHERE id=?", it.long("id")) }
-            db.setting("app_testing_defaults", "2")
-        }
+        // Testing statuses became plain marks: only "passed" (now "marked") carries over.
+        if (db.setting("app_marks") != "1") { db.execute("UPDATE app_changes SET testing='none' WHERE testing<>'passed'"); db.setting("app_marks", "1") }
         // Seed once: deleting a seeded app must not bring it back on the next start.
         if (db.setting("apps_seeded") == null) {
             if (db.rows("SELECT COUNT(*) n FROM apps").single().long("n") == 0L) seeds.forEach(::create)
@@ -155,11 +149,11 @@ class AppLog(private val db: Store) {
         put("website", row.str("website")); put("appStore", row.str("app_store")); put("playStore", row.str("play_store"))
         put("ascId", row.str("asc_id")); put("playPackage", row.str("play_package")); put("created", row.long("created"))
         put("icon", row.str("icon")); put("iconAt", row.long("icon_at"))
-        listOf("total", "needs", "failed", "lastAt").forEach { k -> put(k, row[k] ?: JsonPrimitive(0)) }
+        listOf("total", "lastAt").forEach { k -> put(k, row[k] ?: JsonPrimitive(0)) }
     }
 
     fun apps(): List<JsonObject> = db.rows(
-        "SELECT a.id, a.slug, a.name, a.platforms, a.repos, a.website, a.app_store, a.play_store, a.asc_id, a.play_package, a.created, a.icon, a.icon_at, COUNT(c.id) total, COALESCE(SUM(c.testing='needs'),0) needs, COALESCE(SUM(c.testing='failed'),0) failed, COALESCE(MAX(c.at),0) lastAt " +
+        "SELECT a.id, a.slug, a.name, a.platforms, a.repos, a.website, a.app_store, a.play_store, a.asc_id, a.play_package, a.created, a.icon, a.icon_at, COUNT(c.id) total, COALESCE(MAX(c.at),0) lastAt " +
             "FROM apps a LEFT JOIN app_changes c ON c.app_id=a.id AND c.hidden=0 GROUP BY a.id ORDER BY a.name COLLATE NOCASE"
     ).map(::shape)
 
@@ -190,7 +184,10 @@ class AppLog(private val db: Store) {
     }
     fun change(id: Long): JsonObject = typed(db.rows("$columns WHERE c.id=?", id).firstOrNull() ?: throw NoSuchElementException("Change not found."))
     /** Types are derived on read, so improving the classifier also re-labels changes imported earlier. */
-    private fun typed(row: JsonObject) = JsonObject(row + ("type" to JsonPrimitive(typeOf(row.str("title")))))
+    private fun typed(row: JsonObject): JsonObject {
+        val type = typeOf(row.str("title"))
+        return JsonObject(row.filterKeys { it != "testing" && it != "testedAt" } + mapOf("type" to JsonPrimitive(type), "minor" to JsonPrimitive(isMinor(type)), "marked" to JsonPrimitive(row.str("testing") == "passed"), "markedAt" to (row["testedAt"] ?: JsonNull)))
+    }
 
     private fun platformList(value: JsonElement?, appId: Long): String {
         val p = list(value).distinct(); val allowed = appKeys(appId)
@@ -198,25 +195,15 @@ class AppLog(private val db: Store) {
         return p.sortedBy(platformKeys::indexOf).joinToString(",")
     }
 
-    /** Entries come only from GitHub and the stores; the owner sets testing status, notes and corrects platform tags. */
+    /** Entries come only from GitHub and the stores; the owner can mark them and correct platform tags. */
     fun edit(id: Long, value: JsonObject): JsonObject {
         val current = db.rows("SELECT * FROM app_changes WHERE id=?", id).firstOrNull() ?: throw NoSuchElementException("Change not found.")
-        fun text(key: String, column: String = key) = if (value.containsKey(key)) value.str(key).trim() else current.str(column)
-        val t = text("testing"); require(t in testing) { "Unknown testing status." }
-        val note = text("note"); require(note.length <= 500) { "Testing notes are limited to 500 characters." }
+        val marked = (value["marked"] as? JsonPrimitive)?.booleanOrNull ?: (current.str("testing") == "passed")
         val platforms = if (value.containsKey("platforms")) platformList(value["platforms"], current.long("app_id")) else current.str("platforms")
-        val testedAt = if (t == current.str("testing")) current["tested_at"]?.jsonPrimitive?.longOrNull else if (t == "passed" || t == "failed") System.currentTimeMillis() else null
-        db.execute("UPDATE app_changes SET testing=?,note=?,platforms=?,tested_at=? WHERE id=?", t, note, platforms, testedAt, id)
+        val wasMarked = current.str("testing") == "passed"
+        val markedAt = if (marked == wasMarked) current["tested_at"]?.jsonPrimitive?.longOrNull else if (marked) System.currentTimeMillis() else null
+        db.execute("UPDATE app_changes SET testing=?,platforms=?,tested_at=? WHERE id=?", if (marked) "passed" else "none", platforms, markedAt, id)
         return change(id)
-    }
-
-    /** Set one testing status on several entries at once, e.g. everything shipped on a day. */
-    fun bulk(value: JsonObject): Int {
-        val t = value.str("testing"); require(t in testing) { "Unknown testing status." }
-        val ids = (value["ids"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.longOrNull }.distinct()
-        require(ids.size in 1..1000) { "Choose the entries to update." }
-        val testedAt = if (t == "passed" || t == "failed") System.currentTimeMillis() else null
-        return db.atomic { ids.sumOf { db.execute("UPDATE app_changes SET testing=?,tested_at=? WHERE id=? AND testing<>?", t, testedAt, it, t) } }
     }
 
     /** Every repository linked to an app, for the host commit importer. */
@@ -245,7 +232,7 @@ class AppLog(private val db: Store) {
             for (c in parsed) for ((appId, keys) in apps) {
                 val inserted = db.execute(
                     "INSERT OR IGNORE INTO app_changes(app_id,day,at,title,details,platforms,source,repo,sha,url,testing,author,coauthors) VALUES(?,NULL,?,?,?,?,'git',?,?,?,?,?,?)",
-                    appId, c.at, c.title, c.details, platformsFor(c.title, c.hints, r, keys).joinToString(","), r, c.sha, "https://github.com/$r/commit/${c.sha}", classify(c.title), c.author, c.coauthors
+                    appId, c.at, c.title, c.details, platformsFor(c.title, c.hints, r, keys).joinToString(","), r, c.sha, "https://github.com/$r/commit/${c.sha}", "none", c.author, c.coauthors
                 )
                 // Commits imported before authors were recorded pick them up on a later import.
                 if (inserted == 0 && c.author.isNotEmpty()) db.execute("UPDATE app_changes SET author=?, coauthors=? WHERE app_id=? AND sha=? AND author=''", c.author, c.coauthors, appId, c.sha)
@@ -325,6 +312,5 @@ fun Route.appLogRoutes(log: AppLog, db: Store) {
     post("/api/apps/{id}/delete") { val a = log.app(call.id()); log.delete(call.id()); db.audit(db.owner().orEmpty(), "app:${a.str("slug")}", "app", "deleted"); call.json(obj("ok" to true)) }
     get("/api/changes") { call.json(obj("changes" to log.changes(call.app(), call.request.queryParameters["limit"]?.toIntOrNull() ?: 400))) }
     get("/api/releases") { val app = call.app(); call.json(obj("releases" to log.releases(app), "events" to log.releaseEvents(app, call.request.queryParameters["limit"]?.toIntOrNull() ?: 600))) }
-    post("/api/changes/bulk") { call.json(obj("updated" to log.bulk(call.input()))) }
     post("/api/changes/{id}") { call.json(log.edit(call.id(), call.input())) }
 }

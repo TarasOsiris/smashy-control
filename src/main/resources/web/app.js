@@ -154,7 +154,7 @@ function route() {
   state.status=['running','attention'].includes(params.get('status'))?params.get('status'):'all';
   state.favorites=params.get('pinned')==='1'; state.sort=['name','status'].includes(params.get('sort'))?params.get('sort'):'pinned';
  }
- if(state.page==='apps'){state.appSlug=params.get('app')||'';state.logFilter=['needs','releases'].includes(params.get('show'))?params.get('show'):'all';state.platform=/^[a-z]{2,10}$/.test(params.get('platform')||'')?params.get('platform'):'all';}
+ if(state.page==='apps'){state.appSlug=params.get('app')||'';state.logFilter=['releases'].includes(params.get('show'))?params.get('show'):'all';state.platform=/^[a-z]{2,10}$/.test(params.get('platform')||'')?params.get('platform'):'all';}
  if(state.page==='tennis')state.botTab=['claims','feedback','profiles'].includes(params.get('tab'))?params.get('tab'):'overview';
 }
 function projectsHref(overrides={}) {
@@ -627,7 +627,7 @@ setInterval(updateSecurityControls,1000);
 setInterval(()=>{if(state.session?.authenticated&&state.page==='apps'&&!document.hidden&&!document.querySelector('dialog[open]')&&!/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName||''))void refreshApps();},60000);
 setInterval(()=>{if(!state.session?.authenticated||document.hidden)return;if(state.page==='operations'||state.page==='monitoring')void loadFeaturePage();if($('#project-dialog').open&&state.selected)void loadProjectExtras(state.selected,detailGeneration);},10000);
 
-// Apps: a dashboard of every app and its full log — each change, what still needs testing, and every
+// Apps: a dashboard of every app and its full log — each change (which you can mark) and every
 // App Store, TestFlight and Google Play release — separated by platform.
 const PLATFORMS={ios:'iOS',mac:'Mac',android:'Android',windows:'Windows',linux:'Linux',web:'Web'};
 const PLATFORM_ORDER=Object.keys(PLATFORMS);
@@ -667,7 +667,7 @@ function releaseOf(e){return state.releases.find(r=>Number(r.id)===Number(e.rele
 /** The whole log for some apps as one list: changes and release events, filtered by platform and view. */
 function timeline(apps){
  const ids=new Set(apps.map(a=>Number(a.id))),view=state.logFilter,items=[];
- if(view!=='releases')for(const c of state.changes)if(ids.has(Number(c.appId))&&onPlatform(platformsOf(c))&&(view==='all'||c.testing===view))items.push({kind:'change',day:changeDay(c),at:Number(c.at),item:c});
+ if(view!=='releases')for(const c of state.changes)if(ids.has(Number(c.appId))&&onPlatform(platformsOf(c))&&view==='all')items.push({kind:'change',day:changeDay(c),at:Number(c.at),item:c});
  if(view==='all'||view==='releases')for(const e of state.releaseEvents)if(!(Number(e.baseline)&&!Number(e.dated))&&ids.has(Number(e.appId))&&onPlatform([e.platform]))items.push({kind:'release',day:localDay(e.at),at:Number(e.at),item:e});
  return items;
 }
@@ -740,16 +740,16 @@ function mergeReleases(list){
  return out;
 }
 const openGroups=new Set();
-/** Rows for one day (and app): changes to test first, then store updates, then changes that need no test, collapsed per type when there are several. */
+/** Rows for one day (and app): product changes first, then store updates, then minor changes (docs, tooling, ASO, ...), collapsed per type when there are several. */
 function logRows(list,scope){
  if(!list.length)return '';
  const quiet=new Map();
- for(const x of list)if(x.kind==='change'&&x.item.testing==='none'){const t=x.item.type||'feature';if(!quiet.has(t))quiet.set(t,[]);quiet.get(t).push(x.item);}
+ for(const x of list)if(x.kind==='change'&&x.item.minor){const t=x.item.type||'feature';if(!quiet.has(t))quiet.set(t,[]);quiet.get(t).push(x.item);}
  const grouped=new Set([...quiet.entries()].filter(([,v])=>v.length>1).map(([t])=>t)),rows=[],stores=[],quietRows=[];
  for(const x of list){
   if(x.kind==='release'){stores.push(releaseRow(x.item,false));continue;}
   const c=x.item,t=c.type||'feature';
-  if(c.testing!=='none'){rows.push(changeRow(c,false));continue;}
+  if(!c.minor){rows.push(changeRow(c,false));continue;}
   if(!grouped.has(t)){quietRows.push(changeRow(c,false));continue;}
   if(quiet.get(t)[0]!==c)continue;
   const items=quiet.get(t),key=`${scope}|${t}`,open=openGroups.has(key),[label]=TYPES[t]||TYPES.feature;
@@ -760,16 +760,15 @@ function logRows(list,scope){
 function changeLog(items,showApp,keys=[]){
  const view=state.logFilter,days=new Map();
  for(const x of items){if(!days.has(x.day))days.set(x.day,[]);days.get(x.day).push(x);}
- const views=`<div class="toggle" role="group" aria-label="Show">${[['all','All'],['needs','To test'],['releases','Releases']].map(([k,l])=>`<button data-log-filter="${k}" class="${view===k?'active':''}" aria-pressed="${view===k}">${l}</button>`).join('')}</div>`;
+ const views=`<div class="toggle" role="group" aria-label="Show">${[['all','All'],['releases','Releases']].map(([k,l])=>`<button data-log-filter="${k}" class="${view===k?'active':''}" aria-pressed="${view===k}">${l}</button>`).join('')}</div>`;
  const groups=[...days.entries()].sort(([a],[b])=>b.localeCompare(a)).map(([day,list])=>{
   const merged=mergeReleases(list.sort((a,b)=>b.at-a.at)),hero=merged.filter(x=>x.kind==='release'&&x.prod),rest=merged.filter(x=>!(x.kind==='release'&&x.prod));
-  const changes=list.filter(x=>x.kind==='change').map(x=>x.item),waiting=changes.filter(c=>c.testing==='needs');
   // On the dashboard each day is split by app, so rows don't repeat the app.
   const apps=[...new Set(rest.map(x=>Number(x.item.appId)))];
   const body=showApp?apps.map(id=>{const a=appById(id),own=rest.filter(x=>Number(x.item.appId)===id);return `<div class="app-group"><div class="app-group-head">${appTag(a)}</div>${logRows(own,`${day}|${id}`)}</div>`;}).join(''):logRows(rest,day);
-  return `<section class="day-group" aria-labelledby="day-${day}"><div class="day-head"><h3 id="day-${day}">${esc(dayLabel(day))}</h3>${waiting.length?`<button class="button small" data-bulk-day="${day}" data-bulk-ids="${waiting.map(c=>Number(c.id)).join(',')}" title="Mark ${plural(waiting.length,'change')} as tested">${icon('checks')} All tested</button>`:''}</div>${hero.map(x=>releaseHero(x.item,showApp)).join('')}${body}</section>`;
+  return `<section class="day-group" aria-labelledby="day-${day}"><div class="day-head"><h3 id="day-${day}">${esc(dayLabel(day))}</h3></div>${hero.map(x=>releaseHero(x.item,showApp)).join('')}${body}</section>`;
  }).join('');
- const none=view==='needs'?empty('Nothing to test','','check'):view==='releases'?empty('No releases yet','','download'):empty('Nothing yet','Link a repository or store IDs in Edit app.','calendar');
+ const none=view==='releases'?empty('No releases yet','','download'):empty('Nothing yet','Link a repository or store IDs in Edit app.','calendar');
  return `<section class="change-log"><div class="log-toolbar">${platformToggle(keys)}${views}</div>${groups||`<div class="card">${none}</div>`}</section>`;
 }
 function appTag(a){return a?`<a class="app-tag" href="${esc(appsHref({appSlug:a.slug,logFilter:'all'}))}" title="${esc(a.name)}">${appMark(a,'tiny')}<span>${esc(a.name)}</span></a>`:'';}
@@ -777,7 +776,7 @@ function changeRow(c,showApp){
  const a=appById(c.appId),id=Number(c.id),details=String(c.details||''),long=!!details,open=expandedChanges.has(id);
  const repo=a&&a.repos.length>1?`${String(c.repo).split('/')[1]} `:'';
  const source=c.source==='git'?`<a class="text-link" href="${esc(c.url)}" target="_blank" rel="noopener noreferrer" title="Open commit">${icon('commit')}${esc(repo)}${esc(String(c.sha||'').slice(0,7))}</a>`:'';
- return `<article class="change-row testing-${esc(c.testing)}"><div class="change-main"><div class="change-title">${typeChip(c.type)}<strong>${esc(c.title)}</strong>${long?`<button class="icon-button expand ${open?'open':''}" data-expand="${id}" aria-expanded="${open}" aria-controls="details-${id}" aria-label="${open?'Hide':'Show'} details">${icon('chevron')}</button>`:''}</div>${details?`<p class="change-details" id="details-${id}" ${open?'':'hidden'}>${esc(details)}</p>`:''}<p class="change-meta">${showApp?appTag(a):''}${platformChips(platformsOf(c))}${c.author?`<span class="author" title="Author">${icon('user')}${esc(c.author)}</span>`:''}${c.coauthors?`<span class="author" title="Co-author">${icon('bot')}${esc(c.coauthors)}</span>`:''}${source}<span>${esc(clock(c.at))}</span></p></div>${c.testing==='none'?'':`<button class="test-toggle ${c.testing==='passed'?'done':''}" data-tested="${id}" aria-pressed="${c.testing==='passed'}" title="${c.testing==='passed'?'Tested · click to undo':'Mark as tested'}">${icon(c.testing==='passed'?'circlecheck':'circle')}<span>${c.testing==='passed'?'Tested':'To test'}</span></button>`}</article>`;
+ return `<article class="change-row ${c.marked?'marked':''}"><button class="mark-toggle" data-mark="${id}" aria-pressed="${!!c.marked}" aria-label="${c.marked?'Unmark':'Mark'} ${esc(c.title)}" title="${c.marked?'Marked':'Mark'}">${icon(c.marked?'circlecheck':'circle')}</button><div class="change-main"><div class="change-title">${typeChip(c.type)}<strong>${esc(c.title)}</strong>${long?`<button class="icon-button expand ${open?'open':''}" data-expand="${id}" aria-expanded="${open}" aria-controls="details-${id}" aria-label="${open?'Hide':'Show'} details">${icon('chevron')}</button>`:''}</div>${details?`<p class="change-details" id="details-${id}" ${open?'':'hidden'}>${esc(details)}</p>`:''}<p class="change-meta">${showApp?appTag(a):''}${platformChips(platformsOf(c))}${c.author?`<span class="author" title="Author">${icon('user')}${esc(c.author)}</span>`:''}${c.coauthors?`<span class="author" title="Co-author">${icon('bot')}${esc(c.coauthors)}</span>`:''}${source}<span>${esc(clock(c.at))}</span></p></div></article>`;
 }
 function releaseWhat(e){return `${esc(e.version||'')}${e.builds.length?` <span class="muted">(${e.builds.map(esc).join(', ')})</span>`:''}`;}
 function releaseLink(e){return e.url?`<a class="text-link" href="${esc(e.url)}" target="_blank" rel="noopener noreferrer" title="Open in ${e.store==='play'?'Google Play':'App Store Connect'}" aria-label="Open in ${e.store==='play'?'Google Play':'App Store Connect'}">${icon('external')}</a>`:'';}
@@ -798,15 +797,13 @@ function sectionOf(page){
  return {name:'Account'};
 }
 function updateAppsChrome(){
- const needs=(state.apps||[]).reduce((n,a)=>n+Number(a.needs||0),0),count=$('#apps-count');
- if(count){count.textContent=state.apps?number(needs):'—';count.title=`${plural(needs,'change')} need testing`;}
  const root=$('#crumb-root');if(root)root.textContent=sectionOf(state.page).name;
  const app=state.page==='apps'&&state.appSlug?appBySlug(state.appSlug):null;
  if(app){$('#crumb').textContent=app.name;document.title=`${app.name} — Smashy Control`;}
  const all=document.querySelector('[data-page="apps"]');if(all&&app){all.classList.remove('active');all.dataset.active='false';all.removeAttribute('aria-current');}
  const list=$('#apps-nav');
  if(list){
-  const html=(state.apps||[]).map(a=>{const active=app&&app.id===a.id,waiting=Number(a.needs||0);return `<a class="sidebar-menu-button app-nav-link ${active?'active':''}" href="${esc(appsHref({appSlug:a.slug,logFilter:'all',platform:'all'}))}" ${active?'aria-current="page"':''}>${appMark(a,'tiny')}<span class="sidebar-menu-label">${esc(a.name)}</span>${waiting?`<span class="nav-count" title="${plural(waiting,'change')} need testing">${number(waiting)}</span>`:''}</a>`;}).join('');
+  const html=(state.apps||[]).map(a=>{const active=app&&app.id===a.id;return `<a class="sidebar-menu-button app-nav-link ${active?'active':''}" href="${esc(appsHref({appSlug:a.slug,logFilter:'all',platform:'all'}))}" ${active?'aria-current="page"':''}>${appMark(a,'tiny')}<span class="sidebar-menu-label">${esc(a.name)}</span></a>`;}).join('');
   if(list.innerHTML!==html)list.innerHTML=html;
  }
 }
@@ -835,11 +832,11 @@ document.addEventListener('submit',async e=>{
  });}
 });
 document.addEventListener('click',async e=>{
- const t=e.target.closest?.('[data-tested]');if(!t||t.disabled||!state.session?.authenticated)return;
- const id=Number(t.dataset.tested),c=state.changes.find(x=>Number(x.id)===id),next=t.getAttribute('aria-pressed')==='true'?'needs':'passed';t.disabled=true;
- try{await api(`/api/changes/${id}`,{method:'POST',body:{testing:next}});if(c)c.testing=next;await refreshApps();}
+ const t=e.target.closest?.('[data-mark]');if(!t||t.disabled||!state.session?.authenticated)return;
+ const id=Number(t.dataset.mark),c=state.changes.find(x=>Number(x.id)===id),marked=t.getAttribute('aria-pressed')!=='true';t.disabled=true;
+ try{await api(`/api/changes/${id}`,{method:'POST',body:{marked}});if(c)c.marked=marked;await refreshApps();}
  catch(error){if(state.session?.authenticated)toast(error.message,true);}
- finally{const current=document.querySelector(`[data-tested="${id}"]`);if(current)current.disabled=false;}
+ finally{const current=document.querySelector(`[data-mark="${id}"]`);if(current)current.disabled=false;}
 });
 document.addEventListener('click',async e=>{
  const t=e.target.closest?.('button');if(!t||t.disabled||!state.session?.authenticated)return;
@@ -849,7 +846,6 @@ document.addEventListener('click',async e=>{
   if(t.dataset.group){const key=t.dataset.group,open=!openGroups.has(key);if(open)openGroups.add(key);else openGroups.delete(key);t.setAttribute('aria-expanded',String(open));t.nextElementSibling.hidden=!open;return;}
   if(t.dataset.expand){const id=Number(t.dataset.expand),open=!expandedChanges.has(id);if(open)expandedChanges.add(id);else expandedChanges.delete(id);const d=$(`#details-${id}`);if(d)d.hidden=!open;t.setAttribute('aria-expanded',String(open));t.classList.toggle('open',open);t.setAttribute('aria-label',`${open?'Hide':'Show'} details`);return;}
   if(t.dataset.appForm!==undefined){openAppForm(t.dataset.appForm);return;}
-  if(t.dataset.bulkDay){const ids=t.dataset.bulkIds.split(',').map(Number).filter(Boolean);confirmAction(`Mark ${plural(ids.length,'change')} as tested?`,`Everything still waiting for a test on ${dayLabel(t.dataset.bulkDay)} in this view is marked as tested.`,'Mark tested',async()=>{const result=await api('/api/changes/bulk',{method:'POST',body:{ids,testing:'passed'}});await refreshApps();toast(`${plural(result.updated,'change')} marked as tested.`);});return;}
   if(t.dataset.deleteApp){const a=appById(t.dataset.deleteApp);confirmAction(`Delete ${a?.name||'this app'}?`,'Its whole log, including release history, is deleted with it. This can’t be undone.','Delete app',async()=>{await api(`/api/apps/${Number(t.dataset.deleteApp)}/delete`,{method:'POST'});$('#feature-dialog').close();location.hash='apps';await refreshApps();toast('App deleted.');},true);return;}
  }catch(error){toast(error.message,true);t.disabled=false;}
 });

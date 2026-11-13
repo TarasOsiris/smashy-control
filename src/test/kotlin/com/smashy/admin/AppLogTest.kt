@@ -21,17 +21,15 @@ class AppLogTest {
         } finally { dir.toFile().deleteRecursively() }
     }
 
-    @Test fun `untouched imported changes take the current testing defaults once`() {
-        val dir = Files.createTempDirectory("app-defaults"); val path = dir.resolve("admin.db").toString()
+    @Test fun `testing statuses become plain marks once`() {
+        val dir = Files.createTempDirectory("app-marks"); val path = dir.resolve("admin.db").toString()
         try {
             Store(path).use { db ->
                 val log = AppLog(db); val id = log.apps().first().long("id")
-                listOf("Add blog post: tournament results" to "", "Add blog post: second" to "checked").forEachIndexed { i, (title, note) ->
-                    db.execute("INSERT INTO app_changes(app_id,at,title,source,sha,testing,note) VALUES(?,?,?,'git',?,'needs',?)", id, 1L, title, "${i}".repeat(40), note)
-                }
-                db.execute("DELETE FROM settings WHERE key='app_testing_defaults'")
+                listOf("needs", "passed", "failed").forEachIndexed { i, t -> db.execute("INSERT INTO app_changes(app_id,at,title,source,sha,testing) VALUES(?,?,?,'git',?,?)", id, 1L, t, "$i".repeat(40), t) }
+                db.execute("DELETE FROM settings WHERE key='app_marks'")
             }
-            Store(path).use { db -> assertEquals(mapOf("Add blog post: tournament results" to "none", "Add blog post: second" to "needs"), AppLog(db).changes(null, 10).associate { it.str("title") to it.str("testing") }) }
+            Store(path).use { db -> assertEquals(mapOf("needs" to false, "passed" to true, "failed" to false), AppLog(db).changes(null, 10).associate { it.str("title") to (it["marked"] as JsonPrimitive).boolean }) }
         } finally { dir.toFile().deleteRecursively() }
     }
 
@@ -59,15 +57,12 @@ class AppLogTest {
             val id = app.long("id")
             assertEquals(1, log.import(obj("repo" to "TarasOsiris/screenshot-bro-win", "commits" to listOf(commit('a', "Batch export\n\nExports every frame")))))
             val change = log.changes(id, 10).single()
-            assertEquals("needs", change.str("testing")); assertEquals("git", change.str("source")); assertEquals("windows", change.str("platforms"))
-            assertFailsWith<IllegalArgumentException> { log.edit(change.long("id"), obj("testing" to "maybe")) }
+            assertEquals(JsonPrimitive(false), change["marked"]); assertEquals("git", change.str("source")); assertEquals("windows", change.str("platforms"))
+            assertFalse(change.containsKey("testing"))
             assertEquals("Batch export", log.edit(change.long("id"), obj("title" to "Rewritten")).str("title"))
-            assertEquals(1L, log.app(id).long("needs"))
-            val failed = log.edit(change.long("id"), obj("testing" to "failed", "note" to "Crashes on 4K frames"))
-            assertEquals("Crashes on 4K frames", failed.str("note")); assertTrue(failed.long("testedAt") > 0)
-            assertEquals(1L, log.app(id).long("failed")); assertEquals(0L, log.app(id).long("needs"))
-            assertEquals(1, log.bulk(obj("ids" to listOf(change.long("id")), "testing" to "passed")))
-            assertEquals("passed", log.change(change.long("id")).str("testing"))
+            val marked = log.edit(change.long("id"), obj("marked" to true))
+            assertEquals(JsonPrimitive(true), marked["marked"]); assertTrue(marked.long("markedAt") > 0)
+            assertEquals(JsonPrimitive(false), log.edit(change.long("id"), obj("marked" to false))["marked"])
             log.delete(id); assertFailsWith<NoSuchElementException> { log.change(change.long("id")) }
         }
     }
@@ -86,15 +81,14 @@ class AppLogTest {
             val changes = log.changes(captions, 100).associateBy { it.str("title") }
             assertEquals(setOf("Add karaoke word highlighting", "docs: explain the export pipeline", "Website: refresh the hero"), changes.keys)
             val feature = changes.getValue("Add karaoke word highlighting")
-            assertEquals("needs", feature.str("testing")); assertEquals("Words light up as they are spoken.", feature.str("details"))
+            assertEquals(JsonPrimitive(false), feature["minor"]); assertEquals("Words light up as they are spoken.", feature.str("details"))
             assertEquals("TarasOsiris", feature.str("author")); assertEquals("Someone", feature.str("coauthors"))
             db.execute("UPDATE app_changes SET author='', coauthors='' WHERE sha=?", "a".repeat(40)); log.import(batch)
             assertEquals("TarasOsiris", log.changes(captions, 100).first { it.str("sha") == "a".repeat(40) }.str("author"))
             assertEquals("https://github.com/TarasOsiris/caption-bro/commit/${"a".repeat(40)}", feature.str("url"))
-            assertEquals("none", changes.getValue("docs: explain the export pipeline").str("testing"))
-            assertEquals("none", changes.getValue("Website: refresh the hero").str("testing"))
-            assertEquals("none", AppLog.classify("Add UI tests for onboarding")); assertEquals("needs", AppLog.classify("Fix crash when importing long videos"))
-            for (t in listOf("Bump version to 1.12 (323)", "Add the update-carousel skill for Edits-style posts", "Add whisper to the en-US and Mac keyword fields", "Document Edits as the Mac design north star", "Add the shape, extract and replace screenshot scenes")) assertEquals("none", AppLog.classify(t), t)
+            assertEquals(JsonPrimitive(true), changes.getValue("docs: explain the export pipeline")["minor"])
+            assertEquals(JsonPrimitive(true), changes.getValue("Website: refresh the hero")["minor"])
+            for (t in listOf("Bump version to 1.12 (323)", "Add the update-carousel skill for Edits-style posts", "Add whisper to the en-US and Mac keyword fields", "Document Edits as the Mac design north star", "Add the shape, extract and replace screenshot scenes", "Add UI tests for onboarding")) assertTrue(AppLog.isMinor(AppLog.typeOf(t)), t)
             val expected = mapOf(
                 "Fix the Mac asset browser's stuck tab highlight" to "fix", "Stop Mac voiceover takes recording as silence" to "fix",
                 "Add whisper to the en-US and Mac keyword fields for 1.12" to "aso", "Bump version to 1.12 (323)" to "release",
@@ -106,7 +100,7 @@ class AppLogTest {
             )
             for ((title, type) in expected) assertEquals(type, AppLog.typeOf(title), title)
             assertEquals("aso", log.changes(captions, 100).first { it.str("title").startsWith("docs") }.let { AppLog.typeOf("Route teleprompter searches to the product page") })
-            for (t in listOf("Make getting back to Projects work like a Mac app", "Revert \"Detach the outgoing player\"", "Keep the timeline smooth while scrubbing on a slow phone")) assertEquals("needs", AppLog.classify(t), t)
+            for (t in listOf("Make getting back to Projects work like a Mac app", "Revert \"Detach the outgoing player\"", "Keep the timeline smooth while scrubbing on a slow phone", "Fix crash when importing long videos")) assertFalse(AppLog.isMinor(AppLog.typeOf(t)), t)
             assertEquals(0, log.import(obj("repo" to "TarasOsiris/unlinked", "commits" to listOf(commit('e', "Something")))))
         }
     }
@@ -127,7 +121,7 @@ class AppLogTest {
             val token = db.newSession(); val cookie = "admin_session=$token"
             AppLog(db).import(obj("repo" to "TarasOsiris/caption-bro", "commits" to listOf(commit('c', "Widget refresh"))))
             val id = AppLog(db).changes(1, 10).single().long("id")
-            val body = obj("testing" to "passed", "note" to "Checked on iPhone").toString()
+            val body = obj("marked" to true).toString()
             assertEquals(HttpStatusCode.Forbidden, client.post("/api/changes/$id") { header(HttpHeaders.Cookie, cookie); header("Origin", "https://admin.test"); header("X-Admin-Request", "1"); setBody(body) }.status)
             val manual = client.post("/api/changes") {
                 header(HttpHeaders.Cookie, cookie); header("Origin", "https://admin.test"); header("X-Admin-Request", "1"); header("X-CSRF-Token", digest("csrf:$token"))
@@ -139,9 +133,7 @@ class AppLogTest {
                 contentType(ContentType.Application.Json); setBody(body)
             }
             assertEquals(HttpStatusCode.OK, saved.status, saved.bodyAsText())
-            val apps = Json.parseToJsonElement(client.get("/api/apps") { header(HttpHeaders.Cookie, cookie) }.bodyAsText()).jsonObject["apps"]!!.jsonArray
-            assertEquals(0L, apps.first { it.jsonObject.long("id") == 1L }.jsonObject.long("needs"))
-            assertContains(client.get("/api/changes?app=1") { header(HttpHeaders.Cookie, cookie) }.bodyAsText(), "Checked on iPhone")
+            assertContains(client.get("/api/changes?app=1") { header(HttpHeaders.Cookie, cookie) }.bodyAsText(), "\"marked\":true")
         }
         dir.toFile().deleteRecursively()
     }
