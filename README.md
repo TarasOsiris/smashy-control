@@ -53,6 +53,8 @@ Store access is configured on the host in `~/.config/smashy-control/stores.json`
 - **Purchases** (hourly): daily revenue, paid transactions, new paid subscriptions, trials, refunds and expired subscriptions (`churn`) from the RevenueCat Charts API, plus one daily snapshot of subscriptions set to cancel. RevenueCat has no daily cancellation chart, so cancellations (auto-renew turned off) are estimated per day as the change in that snapshot plus that day's expirations, from the second snapshot day on. Figures come for every app with a key at `~/.secrets/project-admin/revenuecat-<app slug>.secret` (a v2 secret key scoped to that app's project). The first import reaches back 60 days; later runs refresh the last 14 so incomplete days settle. RevenueCat figures are cross-platform, so purchase rows appear under All platforms.
 - **Icons** (daily): each app's icon from its public App Store listing (iTunes lookup), or its Google Play listing when there is no App Store ID, stored as a small data URI because the CSP allows only `data:` images.
 
+Each import records when it last reached the panel; the Apps page warns when commits (30 minutes), store releases (45 minutes) or purchases (3 hours) stop arriving.
+
 Without that file, release import is skipped. Signing uses the host's `python3-jwt` and `python3-cryptography`. Each app stores its App Store app ID (the number in its App Store link) and Google Play package; edit them in the app's Edit dialog. Container commands: `--app-repos`, `--changes-import` (JSON stdin), `--app-stores`, `--releases-import` (JSON stdin), `--app-icon` (JSON stdin), `--purchases-import` (JSON stdin).
 
 ## Coolify on this host

@@ -653,8 +653,8 @@ function clock(ms){return new Date(Number(ms)).toLocaleTimeString(undefined,{hou
 function platformsOf(c){return String(c.platforms||'').split(',').filter(Boolean);}
 function platformChips(keys){return keys.map(k=>`<span class="platform-chip platform-${esc(k)}">${esc(PLATFORMS[k]||k)}</span>`).join('');}
 const expandedChanges=new Set();
-async function loadApps(){const [apps,changes,releases,purchases]=await Promise.all([api('/api/apps'),api('/api/changes?limit=1500'),api('/api/releases?limit=1500'),api('/api/purchases')]);return {apps:apps.apps,platforms:apps.platforms,changes:changes.changes,releases:releases.releases,events:releases.events,purchases:purchases.purchases};}
-function applyApps(value){state.apps=value.apps;state.appPlatforms=value.platforms;state.changes=value.changes||[];state.releases=value.releases||[];state.releaseEvents=value.events||[];state.purchases=value.purchases||[];}
+async function loadApps(){const [apps,changes,releases,purchases]=await Promise.all([api('/api/apps'),api('/api/changes?limit=1500'),api('/api/releases?limit=1500'),api('/api/purchases')]);return {apps:apps.apps,platforms:apps.platforms,imports:apps.imports,changes:changes.changes,releases:releases.releases,events:releases.events,purchases:purchases.purchases};}
+function applyApps(value){state.apps=value.apps;state.appPlatforms=value.platforms;state.changes=value.changes||[];state.releases=value.releases||[];state.releaseEvents=value.events||[];state.purchases=value.purchases||[];state.imports=value.imports||{};}
 async function refreshApps(){
  const epoch=authEpoch;
  try{const value=await loadApps();if(epoch!==authEpoch||!state.session?.authenticated)return;applyApps(value);state.appsError='';}
@@ -691,10 +691,17 @@ function platformToggle(keys){
 }
 function appsPage(){
  if(!state.apps)return heading('Apps','',refreshButton())+(state.appsError?`<div class="panel-note error">${icon('warn')}<span>${esc(state.appsError)}</span><button class="button small" data-refresh>Retry</button></div>`:'<div class="loading"><span class="spinner"></span></div>');
- const stale=state.appsError?`<div class="panel-note error" role="status">${icon('warn')}<span>Couldn’t refresh. ${esc(state.appsError)}</span><button class="button small" data-refresh>Retry</button></div>`:'';
+ const stale=importWarning()+(state.appsError?`<div class="panel-note error" role="status">${icon('warn')}<span>Couldn’t refresh. ${esc(state.appsError)}</span><button class="button small" data-refresh>Retry</button></div>`:'');
  if(!state.appSlug)return stale+appsDashboard();
  const app=appBySlug(state.appSlug);
  return app?stale+appDetail(app):heading('App not found','',`<a class="button" href="#apps">All apps</a>`)+stale;
+}
+/** The log is only as current as the host imports; say so when one stops arriving. */
+function importWarning(){
+ const limits={commits:[30,'commits'],releases:[45,'store releases'],purchases:[180,'purchases']},late=Object.entries(limits).filter(([k,[minutes]])=>Number(state.imports?.[k])&&Date.now()-Number(state.imports[k])>minutes*60000);
+ if(!late.length)return '';
+ const oldest=Math.min(...late.map(([k])=>Number(state.imports[k])));
+ return `<div class="panel-note error" role="status">${icon('warn')}<span>No new ${late.map(([,[,label]])=>label).join(', ')} since ${esc(relative(oldest).toLowerCase())}. The host import may have stopped.</span></div>`;
 }
 function appsDashboard(){
  const keys=PLATFORM_ORDER.filter(k=>state.apps.some(a=>appKeys(a).includes(k)));

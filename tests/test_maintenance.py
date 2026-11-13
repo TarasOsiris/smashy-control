@@ -170,6 +170,14 @@ class ReleaseDateTest(unittest.TestCase):
             return json.dumps({'results':[{'trackId':123,'kind':'software','version':'1.11','currentVersionReleaseDate':'2026-11-10T14:01:27Z'},{'trackId':999,'version':'9','currentVersionReleaseDate':'2026-01-01T00:00:00Z'}]}).encode()
         with patch.object(maintenance,'download',side_effect=download):
             dates=maintenance.store_release_dates('123')
+        urls=[]
+        def regional(url,limit=0):
+            urls.append(url)
+            if '&country=ua' not in url:return json.dumps({'results':[]}).encode()
+            return json.dumps({'results':[{'trackId':55,'version':'2.0','currentVersionReleaseDate':'2026-11-12T08:00:00Z'}]}).encode()
+        with patch.object(maintenance,'download',side_effect=regional):
+            self.assertEqual(maintenance.store_release_dates('55')[('ios','2.0')],maintenance.epoch_ms('2026-11-12T08:00:00Z'))
+        self.assertIn('https://itunes.apple.com/lookup?id=55&country=ua',urls)
         self.assertEqual(dates,{('ios','1.11'):maintenance.epoch_ms('2026-11-10T14:01:27Z'),('mac','1.11'):maintenance.epoch_ms('2026-11-12T20:20:39Z')})
 
 

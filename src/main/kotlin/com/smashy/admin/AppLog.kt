@@ -16,6 +16,7 @@ class AppLog(private val db: Store) {
         val devices = linkedMapOf("iPhone" to "ios", "iPad" to "ios", "Watch" to "ios", "Mac" to "mac", "Android" to "android", "Windows" to "windows", "Linux" to "linux", "Web" to "web")
         val platformKeys = listOf("ios", "mac", "android", "windows", "linux", "web")
         val stores = setOf("app_store", "testflight", "play")
+        private val imports = listOf("commits", "releases", "purchases")
         private val repo = Regex("[A-Za-z0-9_.-]{1,39}/[A-Za-z0-9_.-]{1,100}")
         private val sha = Regex("[a-f0-9]{40}")
         private val day = Regex("\\d{4}-\\d{2}-\\d{2}")
@@ -117,12 +118,18 @@ class AppLog(private val db: Store) {
         }
         // Testing statuses became plain marks: only "passed" (now "marked") carries over.
         if (db.setting("app_marks") != "1") { db.execute("UPDATE app_changes SET testing='none' WHERE testing<>'passed'"); db.setting("app_marks", "1") }
+        // Import freshness starts counting from the first start of this version, so a timer that never runs is noticed.
+        imports.forEach { if (db.setting("import_${it}_at") == null) db.setting("import_${it}_at", System.currentTimeMillis().toString()) }
         // Seed once: deleting a seeded app must not bring it back on the next start.
         if (db.setting("apps_seeded") == null) {
             if (db.rows("SELECT COUNT(*) n FROM apps").single().long("n") == 0L) seeds.forEach(::create)
             db.setting("apps_seeded", "1")
         }
     }
+
+    private fun stamp(kind: String) = db.setting("import_${kind}_at", System.currentTimeMillis().toString())
+    /** When each host import last reached the panel, so the page can warn when one stops. */
+    fun importTimes(): JsonObject = buildJsonObject { imports.forEach { put(it, db.setting("import_${it}_at")?.toLongOrNull() ?: 0L) } }
 
     private fun list(value: JsonElement?): List<String> = (value as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim() }?.filter { it.isNotEmpty() }.orEmpty()
     private fun url(value: String, label: String): String {
@@ -233,6 +240,7 @@ class AppLog(private val db: Store) {
             Commit(at, title, details, s, list(c["hints"]), c.str("author").trim().take(80), co)
         }
         var added = 0
+        stamp("commits")
         db.atomic {
             for (c in parsed) for ((appId, keys) in apps) {
                 val inserted = db.execute(
@@ -271,6 +279,7 @@ class AppLog(private val db: Store) {
         require(days.size <= 400) { "Too many days in one import." }
         fun count(d: JsonObject, key: String) = ((d[key] as? JsonPrimitive)?.doubleOrNull ?: 0.0).also { require(it.isFinite() && it >= 0) { "Invalid $key." } }
         val now = System.currentTimeMillis()
+        stamp("purchases")
         return db.atomic {
             days.sumOf { d ->
                 val date = d.str("day"); require(day.matches(date)) { "Invalid day." }
@@ -313,6 +322,7 @@ class AppLog(private val db: Store) {
         val items = (value["releases"] as? JsonArray).orEmpty().map { it.jsonObject }
         require(items.size <= 1000) { "Too many releases in one import." }
         val now = System.currentTimeMillis(); var events = 0
+        stamp("releases")
         // The first import from a store records what already exists; undated parts of it are not news in the log.
         val tracked = db.rows("SELECT DISTINCT store FROM app_releases WHERE app_id=?", appId).map { it.str("store") }.toSet()
         db.atomic {
@@ -354,7 +364,7 @@ class AppLog(private val db: Store) {
 fun Route.appLogRoutes(log: AppLog, db: Store) {
     fun ApplicationCall.id(): Long = parameters["id"]?.toLongOrNull() ?: throw IllegalArgumentException("Invalid id.")
     fun ApplicationCall.app(): Long? = request.queryParameters["app"]?.let { it.toLongOrNull() ?: throw IllegalArgumentException("Invalid app.") }
-    get("/api/apps") { call.json(obj("apps" to log.apps(), "platforms" to AppLog.devices.keys.toList())) }
+    get("/api/apps") { call.json(obj("apps" to log.apps(), "platforms" to AppLog.devices.keys.toList(), "imports" to log.importTimes())) }
     post("/api/apps") { val a = log.create(call.input()); db.audit(db.owner().orEmpty(), "app:${a.str("slug")}", "app", "created"); call.json(a) }
     post("/api/apps/{id}") { val a = log.update(call.id(), call.input()); db.audit(db.owner().orEmpty(), "app:${a.str("slug")}", "app", "saved"); call.json(a) }
     post("/api/apps/{id}/delete") { val a = log.app(call.id()); log.delete(call.id()); db.audit(db.owner().orEmpty(), "app:${a.str("slug")}", "app", "deleted"); call.json(obj("ok" to true)) }

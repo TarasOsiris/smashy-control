@@ -137,8 +137,12 @@ def store_release_dates(asc):
  """When the current App Store version went live, per platform, from the public lookup (App Store Connect has no release date)."""
  dates={}
  for query,platform in (('','ios'),('&entity=desktopSoftware','mac')):
-  try:results=json.loads(download('https://itunes.apple.com/lookup?id='+asc+query)).get('results',[])
-  except (urllib.error.URLError,ValueError,OSError):continue
+  results=[]
+  # Apps missing from the US storefront are looked up in other storefronts.
+  for country in ('us','gb','ua','de'):
+   try:results=json.loads(download('https://itunes.apple.com/lookup?id='+asc+query+'&country='+country)).get('results',[])
+   except (urllib.error.URLError,ValueError,OSError):results=[]
+   if any(str(r.get('trackId'))==asc for r in results):break
   for result in results:
    if str(result.get('trackId'))!=asc or not result.get('version') or not result.get('currentVersionReleaseDate'):continue
    kind='mac' if result.get('kind')=='mac-software' else platform
