@@ -83,8 +83,10 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
         try { block(); store.finishAction(requestId,"accepted") }
         catch(e: Exception) { store.finishAction(requestId,"failed-or-uncertain"); throw e }
     }
+    val appLog=AppLog(store)
     routing {
         if(features!=null && vault!=null)featureRoutes(features,account,vault,secureCookies)
+        appLogRoutes(appLog,store)
         post("/api/recover") {
             call.verificationAttempt(store)
             val b=call.input()
@@ -189,6 +191,10 @@ fun main(args: Array<String>) {
         require(b.str("status") in setOf("succeeded","failed"));require(b.str("commit").matches(Regex("[a-f0-9]{40}")))
         store.execute("INSERT INTO operations(id,uuid,action,at,updated,status,detail) VALUES(?,?,?,?,?,?,?)",java.util.UUID.randomUUID().toString(),env["SELF_RESOURCE_UUID"].orEmpty(),"auto-deploy",System.currentTimeMillis(),System.currentTimeMillis(),b.str("status"),"${b.str("commit").take(12)}: ${b.str("detail").take(400)}");store.close();return
     }
+    if(args.firstOrNull()=="--app-repos"){println(obj("repos" to AppLog(store).repos()));store.close();return}
+    if(args.firstOrNull()=="--app-stores"){println(obj("apps" to AppLog(store).storeIds()));store.close();return}
+    if(args.firstOrNull()=="--releases-import"){val events=AppLog(store).importReleases(Json.parseToJsonElement(readln()).jsonObject);println(obj("events" to events));store.close();return}
+    if(args.firstOrNull()=="--changes-import"){val added=AppLog(store).import(Json.parseToJsonElement(readln()).jsonObject);println(obj("added" to added));store.close();return}
     if(args.firstOrNull()=="--backup") {println(backups.create());store.close();return}
     if(args.firstOrNull()=="--backup-uploaded") {backups.uploaded(args.getOrNull(1)?:error("Backup name required"));store.close();return}
     if(args.firstOrNull()=="--metric") {

@@ -8,7 +8,7 @@ cp scripts/maintenance.py scripts/restore.py "$INSTALL_DIR/scripts/"
 cp deployment.json "$INSTALL_DIR/"
 cat > "$HOME/.config/systemd/user/smashy-control-maintenance.service" <<SERVICE
 [Unit]
-Description=Smashy Control deployer, metrics collector and encrypted backup uploader
+Description=Smashy Control deployer, metrics collector, encrypted backup uploader and app log importer
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/python3 $INSTALL_DIR/scripts/maintenance.py

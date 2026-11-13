@@ -1,0 +1,298 @@
+package com.smashy.admin
+
+import io.ktor.server.application.*
+import io.ktor.server.routing.*
+import kotlinx.serialization.json.*
+
+/**
+ * The full log of each app: every change (logged by hand or imported from GitHub commits), what still
+ * needs testing, and every App Store, TestFlight and Google Play release with its status history.
+ * Changes and releases are tagged by platform (iOS, Mac, Android, ...). Store and GitHub data are
+ * collected by the host timer and handed to the panel through its CLI; no store credentials enter the panel.
+ */
+class AppLog(private val db: Store) {
+    companion object {
+        /** Device platforms an app can list, and the log platform each belongs to. */
+        val devices = linkedMapOf("iPhone" to "ios", "iPad" to "ios", "Watch" to "ios", "Mac" to "mac", "Android" to "android", "Windows" to "windows", "Linux" to "linux", "Web" to "web")
+        val platformKeys = listOf("ios", "mac", "android", "windows", "linux", "web")
+        val testing = setOf("needs", "passed", "failed", "none")
+        val stores = setOf("app_store", "testflight", "play")
+        private val repo = Regex("[A-Za-z0-9_.-]{1,39}/[A-Za-z0-9_.-]{1,100}")
+        private val sha = Regex("[a-f0-9]{40}")
+        private val day = Regex("\\d{4}-\\d{2}-\\d{2}")
+        private val releaseKey = Regex("[A-Za-z0-9:._,()% -]{1,200}")
+        private val noTestPrefix = Regex("^(docs|chore|ci|test|tests|build|style)(\\([^)]*\\))?!?:", RegexOption.IGNORE_CASE)
+        private val noTestArea = Regex("^(website|site|marketing|readme|docs?|aso|store listing)\\b", RegexOption.IGNORE_CASE)
+        private val noTestVerb = Regex("^(bump|merge|document|record|explain)\\b", RegexOption.IGNORE_CASE)
+        private val noTestTopic = Regex("\\b(skill|keywords?|aso|readme|agents\\.md|claude\\.md|changelog|release notes|poster|screenshot (seeds?|scenes?))\\b", RegexOption.IGNORE_CASE)
+        private val testsOnly = Regex("^(add|adds|added|update|updates|fix|fixes|cover|extend)\\s+(the\\s+)?(unit\\s+|ui\\s+|e2e\\s+|snapshot\\s+|regression\\s+)?tests?\\b", RegexOption.IGNORE_CASE)
+        private val mentionsAndroid = Regex("\\bAndroid\\b", RegexOption.IGNORE_CASE)
+        private val mentionsIos = Regex("\\b(iOS|iPadOS|iPhone|iPad|watchOS)\\b")
+        private val mentionsMac = Regex("\\b(Mac|Macs|macOS|AppKit|Catalyst)\\b")
+
+        /** Commits that only touch docs, tooling, tests, versions, store listings or a marketing site default to "no test needed". */
+        fun classify(title: String): String =
+            if (noTestPrefix.containsMatchIn(title) || noTestArea.containsMatchIn(title) || noTestVerb.containsMatchIn(title) || noTestTopic.containsMatchIn(title) || testsOnly.containsMatchIn(title) || title.contains("[skip test]", true)) "none" else "needs"
+
+        /** Log platforms covered by an app's device list. */
+        fun keys(devices: List<String>): List<String> = devices.mapNotNull { this.devices[it] }.distinct().sortedBy(platformKeys::indexOf)
+
+        /**
+         * Which platforms a commit touches, from the changed-path hints the host computes (android, ios, mac, apple,
+         * shared, other), the commit title and the repository name. Empty means general: not specific to a platform.
+         */
+        fun platformsFor(title: String, hints: List<String>, repoName: String, appKeys: List<String>): List<String> {
+            val name = repoName.substringAfter('/').lowercase()
+            val repoDefault = when { "android" in name -> "android"; Regex("(^|[^a-z])mac").containsMatchIn(name) -> "mac"; else -> null }
+            val found = linkedSetOf<String>()
+            if (repoDefault == "android") { if (hints.isEmpty() || hints.any { it != "other" }) found += "android" }
+            else {
+                if ("android" in hints || mentionsAndroid.containsMatchIn(title)) found += "android"
+                if ("ios" in hints || mentionsIos.containsMatchIn(title)) found += "ios"
+                if ("mac" in hints || mentionsMac.containsMatchIn(title)) found += "mac"
+                if ("shared" in hints) { found += "ios"; found += "android" }
+                if ("apple" in hints && "ios" !in found && "mac" !in found) found += repoDefault ?: if ("ios" in appKeys || appKeys.isEmpty()) "ios" else "mac"
+                if (hints.isEmpty() && found.isEmpty() && repoDefault != null) found += repoDefault
+            }
+            return found.filter { appKeys.isEmpty() || it in appKeys }.sortedBy(platformKeys::indexOf)
+        }
+
+        private val seeds = listOf(
+            obj("name" to "Captions Bro", "platforms" to listOf("iPhone", "iPad", "Mac", "Android"), "repos" to listOf("TarasOsiris/caption-bro", "TarasOsiris/captions-bro-android"),
+                "website" to "https://captionsbro.app/", "appStore" to "https://apps.apple.com/us/app/captions-bro-auto-subtitles/id6770987720", "playStore" to "https://play.google.com/store/apps/details?id=com.smashyapps.captionsbro",
+                "ascId" to "6770987720", "playPackage" to "com.smashyapps.captionsbro"),
+            obj("name" to "Screenshot Bro", "platforms" to listOf("iPhone", "iPad", "Mac"), "repos" to listOf("TarasOsiris/screenshot-mac"),
+                "website" to "https://screenshotbro.app/", "appStore" to "https://apps.apple.com/us/app/screenshot-bro-mockup-maker/id6760177675", "playStore" to "",
+                "ascId" to "6760177675", "playPackage" to ""),
+            obj("name" to "Tennis Tracker", "platforms" to listOf("iPhone", "iPad", "Android"), "repos" to listOf("TarasOsiris/Tennis-tacker"),
+                "website" to "https://tennisapp.smashyapps.com/", "appStore" to "https://apps.apple.com/us/app/tennis-tracker-match-log/id6821315884", "playStore" to "https://play.google.com/store/apps/details?id=xyz.tleskiv.tennis",
+                "ascId" to "6821315884", "playPackage" to "xyz.tleskiv.tennis"),
+            obj("name" to "Table Tennis Tracker", "platforms" to listOf("iPhone", "iPad", "Android"), "repos" to listOf("TarasOsiris/tttracker"),
+                "website" to "https://ttapp.smashyapps.com/", "appStore" to "https://apps.apple.com/us/app/table-tennis-training-tracker/id6758044383", "playStore" to "https://play.google.com/store/apps/details?id=xyz.tleskiv.tt",
+                "ascId" to "6758044383", "playPackage" to "xyz.tleskiv.tt"),
+            obj("name" to "Checklist Routines", "platforms" to listOf("iPhone", "iPad", "Android"), "repos" to listOf("TarasOsiris/checklist-routines"),
+                "website" to "https://routines.smashyapps.com/", "appStore" to "https://apps.apple.com/us/app/my-checklist-routines/id6759321248", "playStore" to "https://play.google.com/store/apps/details?id=xyz.tleskiv.cc",
+                "ascId" to "6759321248", "playPackage" to "xyz.tleskiv.cc"),
+        )
+    }
+
+    init {
+        db.execute("CREATE TABLE IF NOT EXISTS apps(id INTEGER PRIMARY KEY, slug TEXT NOT NULL UNIQUE, name TEXT NOT NULL, platforms TEXT NOT NULL DEFAULT '', repos TEXT NOT NULL DEFAULT '', website TEXT NOT NULL DEFAULT '', app_store TEXT NOT NULL DEFAULT '', play_store TEXT NOT NULL DEFAULT '', asc_id TEXT NOT NULL DEFAULT '', play_package TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS app_changes(id INTEGER PRIMARY KEY, app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, day TEXT, at INTEGER NOT NULL, title TEXT NOT NULL, details TEXT NOT NULL DEFAULT '', platforms TEXT NOT NULL DEFAULT '', source TEXT NOT NULL, repo TEXT NOT NULL DEFAULT '', sha TEXT, url TEXT NOT NULL DEFAULT '', testing TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', tested_at INTEGER, hidden INTEGER NOT NULL DEFAULT 0, UNIQUE(app_id, sha))")
+        db.execute("CREATE INDEX IF NOT EXISTS app_changes_by_app ON app_changes(app_id, at)")
+        db.execute("CREATE TABLE IF NOT EXISTS app_releases(id INTEGER PRIMARY KEY, app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, key TEXT NOT NULL, platform TEXT NOT NULL, store TEXT NOT NULL, track TEXT NOT NULL DEFAULT '', version TEXT NOT NULL DEFAULT '', build TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, url TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, updated INTEGER NOT NULL, UNIQUE(app_id, key))")
+        db.execute("CREATE TABLE IF NOT EXISTS app_release_events(id INTEGER PRIMARY KEY, release_id INTEGER NOT NULL REFERENCES app_releases(id) ON DELETE CASCADE, at INTEGER NOT NULL, status TEXT NOT NULL, first INTEGER NOT NULL, dated INTEGER NOT NULL)")
+        db.execute("CREATE INDEX IF NOT EXISTS app_release_events_by_time ON app_release_events(at)")
+        // Seed once: deleting a seeded app must not bring it back on the next start.
+        if (db.setting("apps_seeded") == null) {
+            if (db.rows("SELECT COUNT(*) n FROM apps").single().long("n") == 0L) seeds.forEach(::create)
+            db.setting("apps_seeded", "1")
+        }
+    }
+
+    private fun list(value: JsonElement?): List<String> = (value as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+    private fun url(value: String, label: String): String {
+        val v = value.trim()
+        require(v.isEmpty() || (v.length <= 300 && v.startsWith("https://") && runCatching { java.net.URI(v) }.isSuccess)) { "$label must be an https:// link." }
+        return v
+    }
+    private fun slug(name: String) = name.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').ifEmpty { "app" }
+    private fun split(value: String) = value.split(',').filter { it.isNotEmpty() }
+
+    private fun fields(value: JsonObject): List<Any> {
+        val name = value.str("name").trim()
+        require(name.length in 1..60) { "Give the app a name of up to 60 characters." }
+        val p = list(value["platforms"]).distinct()
+        require(p.isNotEmpty() && p.all { it in devices }) { "Choose at least one platform." }
+        val r = list(value["repos"]).distinct()
+        require(r.size <= 6 && r.all { repo.matches(it) }) { "Repositories must look like owner/name (up to six)." }
+        val asc = value.str("ascId").trim(); require(asc.matches(Regex("[0-9]{0,15}"))) { "The App Store app ID is the number in the App Store link." }
+        val play = value.str("playPackage").trim(); require(play.matches(Regex("([A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+)?")) && play.length <= 150) { "The Google Play package looks like com.example.app." }
+        return listOf(name, p.joinToString(","), r.joinToString(","), url(value.str("website"), "Website"), url(value.str("appStore"), "App Store link"), url(value.str("playStore"), "Google Play link"), asc, play)
+    }
+
+    private fun shape(row: JsonObject) = buildJsonObject {
+        put("id", row.long("id")); put("slug", row.str("slug")); put("name", row.str("name"))
+        val devices = split(row.str("platforms"))
+        put("platforms", JsonArray(devices.map(::JsonPrimitive)))
+        put("platformKeys", JsonArray(keys(devices).map(::JsonPrimitive)))
+        put("repos", JsonArray(split(row.str("repos")).map(::JsonPrimitive)))
+        put("website", row.str("website")); put("appStore", row.str("app_store")); put("playStore", row.str("play_store"))
+        put("ascId", row.str("asc_id")); put("playPackage", row.str("play_package")); put("created", row.long("created"))
+        listOf("total", "needs", "failed", "lastAt").forEach { k -> put(k, row[k] ?: JsonPrimitive(0)) }
+    }
+
+    fun apps(): List<JsonObject> = db.rows(
+        "SELECT a.*, COUNT(c.id) total, COALESCE(SUM(c.testing='needs'),0) needs, COALESCE(SUM(c.testing='failed'),0) failed, COALESCE(MAX(c.at),0) lastAt " +
+            "FROM apps a LEFT JOIN app_changes c ON c.app_id=a.id AND c.hidden=0 GROUP BY a.id ORDER BY a.name COLLATE NOCASE"
+    ).map(::shape)
+
+    fun app(id: Long): JsonObject = apps().firstOrNull { it.long("id") == id } ?: throw NoSuchElementException("App not found.")
+    private fun appKeys(id: Long) = keys(split(db.rows("SELECT platforms FROM apps WHERE id=?", id).firstOrNull()?.str("platforms") ?: throw NoSuchElementException("App not found.")))
+
+    fun create(value: JsonObject): JsonObject = db.atomic {
+        val f = fields(value)
+        val base = slug(f[0] as String)
+        var candidate = base; var n = 2
+        while (db.rows("SELECT id FROM apps WHERE slug=?", candidate).isNotEmpty()) candidate = "$base-${n++}"
+        db.execute("INSERT INTO apps(slug,name,platforms,repos,website,app_store,play_store,asc_id,play_package,created) VALUES(?,?,?,?,?,?,?,?,?,?)", candidate, *f.toTypedArray(), System.currentTimeMillis())
+        app(db.rows("SELECT id FROM apps WHERE slug=?", candidate).single().long("id"))
+    }
+
+    fun update(id: Long, value: JsonObject): JsonObject {
+        val f = fields(value)
+        require(db.execute("UPDATE apps SET name=?,platforms=?,repos=?,website=?,app_store=?,play_store=?,asc_id=?,play_package=? WHERE id=?", *f.toTypedArray(), id) == 1) { "App not found." }
+        return app(id)
+    }
+
+    fun delete(id: Long) { if (db.execute("DELETE FROM apps WHERE id=?", id) != 1) throw NoSuchElementException("App not found.") }
+
+    private val columns = "SELECT c.id, c.app_id appId, c.day, c.at, c.title, c.details, c.platforms, c.source, c.repo, c.sha, c.url, c.testing, c.note, c.tested_at testedAt FROM app_changes c"
+    fun changes(app: Long?, limit: Int): List<JsonObject> {
+        val sql = "$columns WHERE c.hidden=0 ${if (app == null) "" else "AND c.app_id=?"} ORDER BY COALESCE(c.day, date(c.at/1000,'unixepoch')) DESC, c.at DESC LIMIT ?"
+        return if (app == null) db.rows(sql, limit.coerceIn(1, 2000)) else db.rows(sql, app, limit.coerceIn(1, 2000))
+    }
+    fun change(id: Long): JsonObject = db.rows("$columns WHERE c.id=?", id).firstOrNull() ?: throw NoSuchElementException("Change not found.")
+
+    private fun platformList(value: JsonElement?, appId: Long): String {
+        val p = list(value).distinct(); val allowed = appKeys(appId)
+        require(p.all { it in allowed }) { "Choose platforms this app supports." }
+        return p.sortedBy(platformKeys::indexOf).joinToString(",")
+    }
+
+    fun log(value: JsonObject): JsonObject {
+        val appId = value.long("app")
+        if (db.rows("SELECT id FROM apps WHERE id=?", appId).isEmpty()) throw NoSuchElementException("App not found.")
+        val d = value.str("day")
+        require(day.matches(d) && runCatching { java.time.LocalDate.parse(d) }.isSuccess) { "Choose the day this was implemented." }
+        val title = value.str("title").trim(); val details = value.str("details").trim()
+        require(title.length in 1..200) { "Describe what was implemented in up to 200 characters." }
+        require(details.length <= 4000) { "Details are limited to 4000 characters." }
+        val t = value.str("testing", "needs"); require(t in testing) { "Unknown testing status." }
+        val platforms = platformList(value["platforms"], appId)
+        val id = db.atomic {
+            db.execute("INSERT INTO app_changes(app_id,day,at,title,details,platforms,source,testing) VALUES(?,?,?,?,?,?,'manual',?)", appId, d, System.currentTimeMillis(), title, details, platforms, t)
+            db.rows("SELECT last_insert_rowid() id").single().long("id")
+        }
+        return change(id)
+    }
+
+    fun edit(id: Long, value: JsonObject): JsonObject {
+        val current = db.rows("SELECT * FROM app_changes WHERE id=?", id).firstOrNull() ?: throw NoSuchElementException("Change not found.")
+        fun text(key: String, column: String = key) = if (value.containsKey(key)) value.str(key).trim() else current.str(column)
+        val t = text("testing"); require(t in testing) { "Unknown testing status." }
+        val note = text("note"); require(note.length <= 500) { "Testing notes are limited to 500 characters." }
+        val title = text("title"); require(title.length in 1..200) { "Describe what was implemented in up to 200 characters." }
+        val details = text("details"); require(details.length <= 4000) { "Details are limited to 4000 characters." }
+        val platforms = if (value.containsKey("platforms")) platformList(value["platforms"], current.long("app_id")) else current.str("platforms")
+        val testedAt = if (t == current.str("testing")) current["tested_at"]?.jsonPrimitive?.longOrNull else if (t == "passed" || t == "failed") System.currentTimeMillis() else null
+        db.execute("UPDATE app_changes SET testing=?,note=?,title=?,details=?,platforms=?,tested_at=? WHERE id=?", t, note, title, details, platforms, testedAt, id)
+        return change(id)
+    }
+
+    /** Set one testing status on several entries at once, e.g. everything shipped on a day. */
+    fun bulk(value: JsonObject): Int {
+        val t = value.str("testing"); require(t in testing) { "Unknown testing status." }
+        val ids = (value["ids"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.longOrNull }.distinct()
+        require(ids.size in 1..1000) { "Choose the entries to update." }
+        val testedAt = if (t == "passed" || t == "failed") System.currentTimeMillis() else null
+        return db.atomic { ids.sumOf { db.execute("UPDATE app_changes SET testing=?,tested_at=? WHERE id=? AND testing<>?", t, testedAt, it, t) } }
+    }
+
+    /** Imported commits are hidden rather than deleted, so the next import does not bring them back. */
+    fun remove(id: Long) {
+        val removed = db.execute("UPDATE app_changes SET hidden=1 WHERE id=? AND source='git' AND hidden=0", id) + db.execute("DELETE FROM app_changes WHERE id=? AND source='manual'", id)
+        if (removed != 1) throw NoSuchElementException("Change not found.")
+    }
+
+    /** Every repository linked to an app, for the host commit importer. */
+    fun repos(): List<String> = db.rows("SELECT repos FROM apps").flatMap { split(it.str("repos")) }.distinct().sorted()
+
+    /** Import default-branch commits for one repository into every app that links it. Known commits are left untouched. */
+    fun import(value: JsonObject): Int {
+        val r = value.str("repo"); require(repo.matches(r)) { "Invalid repository." }
+        val apps = db.rows("SELECT id, repos, platforms FROM apps").filter { r in split(it.str("repos")) }.map { it.long("id") to keys(split(it.str("platforms"))) }
+        val commits = (value["commits"] as? JsonArray).orEmpty().map { it.jsonObject }
+        require(commits.size <= 2000) { "Too many commits in one import." }
+        val trailer = Regex("^(Co-Authored-By|Signed-off-by|Change-Id|Claude-Session):", RegexOption.IGNORE_CASE)
+        data class Commit(val at: Long, val title: String, val details: String, val sha: String, val hints: List<String>)
+        val parsed = commits.mapNotNull { c ->
+            val s = c.str("sha"); if (!sha.matches(s) || c.long("parents") > 1) return@mapNotNull null
+            val lines = c.str("message").lines()
+            val title = lines.firstOrNull().orEmpty().trim().take(200); if (title.isEmpty()) return@mapNotNull null
+            val details = lines.drop(1).filterNot { trailer.containsMatchIn(it.trim()) }.joinToString("\n").trim().take(4000)
+            val at = runCatching { java.time.OffsetDateTime.parse(c.str("date")).toInstant().toEpochMilli() }.getOrNull() ?: return@mapNotNull null
+            Commit(at, title, details, s, list(c["hints"]))
+        }
+        var added = 0
+        db.atomic {
+            for (c in parsed) for ((appId, keys) in apps) added += db.execute(
+                "INSERT OR IGNORE INTO app_changes(app_id,day,at,title,details,platforms,source,repo,sha,url,testing) VALUES(?,NULL,?,?,?,?,'git',?,?,?,?)",
+                appId, c.at, c.title, c.details, platformsFor(c.title, c.hints, r, keys).joinToString(","), r, c.sha, "https://github.com/$r/commit/${c.sha}", classify(c.title)
+            )
+        }
+        return added
+    }
+
+    /** Store identifiers of every app, for the host release importer. */
+    fun storeIds(): List<JsonObject> = db.rows("SELECT id, asc_id, play_package FROM apps WHERE asc_id<>'' OR play_package<>''")
+        .map { obj("id" to it.long("id"), "ascId" to it.str("asc_id"), "playPackage" to it.str("play_package")) }
+
+    /**
+     * Record the current state of an app's store releases. A release seen for the first time, and every later status
+     * change, becomes an event in the log. Store-dated releases (App Store versions, TestFlight builds) keep their own
+     * date; releases the store gives no date for (Google Play tracks) are dated when first seen.
+     */
+    fun importReleases(value: JsonObject): Int {
+        val appId = value.long("app")
+        if (db.rows("SELECT id FROM apps WHERE id=?", appId).isEmpty()) throw NoSuchElementException("App not found.")
+        val items = (value["releases"] as? JsonArray).orEmpty().map { it.jsonObject }
+        require(items.size <= 1000) { "Too many releases in one import." }
+        val now = System.currentTimeMillis(); var events = 0
+        db.atomic {
+            for (r in items) {
+                val key = r.str("key"); val platform = r.str("platform"); val store = r.str("store"); val status = r.str("status").trim()
+                if (!releaseKey.matches(key) || platform !in platformKeys || store !in stores || status.isEmpty() || status.length > 60) continue
+                val track = r.str("track").take(40); val version = r.str("version").take(60); val build = r.str("build").take(60)
+                val link = r.str("url").takeIf { it.startsWith("https://") && it.length <= 300 }.orEmpty()
+                val dated = r.long("at") > 0; val at = if (dated) r.long("at").coerceAtMost(now) else now
+                val existing = db.rows("SELECT id, status FROM app_releases WHERE app_id=? AND key=?", appId, key).firstOrNull()
+                if (existing == null) {
+                    db.execute("INSERT INTO app_releases(app_id,key,platform,store,track,version,build,status,url,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?)", appId, key, platform, store, track, version, build, status, link, at, now)
+                    val id = db.rows("SELECT last_insert_rowid() id").single().long("id")
+                    db.execute("INSERT INTO app_release_events(release_id,at,status,first,dated) VALUES(?,?,?,1,?)", id, at, status, if (dated) 1 else 0); events++
+                } else {
+                    db.execute("UPDATE app_releases SET track=?,version=?,build=?,url=?,status=?,updated=? WHERE id=?", track, version, build, link, status, now, existing.long("id"))
+                    if (existing.str("status") != status) { db.execute("INSERT INTO app_release_events(release_id,at,status,first,dated) VALUES(?,?,?,0,1)", existing.long("id"), now, status); events++ }
+                }
+            }
+        }
+        return events
+    }
+
+    fun releases(app: Long?): List<JsonObject> {
+        val sql = "SELECT id, app_id appId, platform, store, track, version, build, status, url, created, updated FROM app_releases ${if (app == null) "" else "WHERE app_id=?"} ORDER BY created DESC LIMIT 1000"
+        return if (app == null) db.rows(sql) else db.rows(sql, app)
+    }
+
+    fun releaseEvents(app: Long?, limit: Int): List<JsonObject> {
+        val sql = "SELECT e.id, e.release_id releaseId, e.at, e.status, e.first, e.dated, r.app_id appId, r.platform, r.store, r.track, r.version, r.build, r.url " +
+            "FROM app_release_events e JOIN app_releases r ON r.id=e.release_id ${if (app == null) "" else "WHERE r.app_id=?"} ORDER BY e.at DESC LIMIT ?"
+        return if (app == null) db.rows(sql, limit.coerceIn(1, 2000)) else db.rows(sql, app, limit.coerceIn(1, 2000))
+    }
+}
+
+fun Route.appLogRoutes(log: AppLog, db: Store) {
+    fun ApplicationCall.id(): Long = parameters["id"]?.toLongOrNull() ?: throw IllegalArgumentException("Invalid id.")
+    fun ApplicationCall.app(): Long? = request.queryParameters["app"]?.let { it.toLongOrNull() ?: throw IllegalArgumentException("Invalid app.") }
+    get("/api/apps") { call.json(obj("apps" to log.apps(), "platforms" to AppLog.devices.keys.toList())) }
+    post("/api/apps") { val a = log.create(call.input()); db.audit(db.owner().orEmpty(), "app:${a.str("slug")}", "app", "created"); call.json(a) }
+    post("/api/apps/{id}") { val a = log.update(call.id(), call.input()); db.audit(db.owner().orEmpty(), "app:${a.str("slug")}", "app", "saved"); call.json(a) }
+    post("/api/apps/{id}/delete") { val a = log.app(call.id()); log.delete(call.id()); db.audit(db.owner().orEmpty(), "app:${a.str("slug")}", "app", "deleted"); call.json(obj("ok" to true)) }
+    get("/api/changes") { call.json(obj("changes" to log.changes(call.app(), call.request.queryParameters["limit"]?.toIntOrNull() ?: 400))) }
+    get("/api/releases") { val app = call.app(); call.json(obj("releases" to log.releases(app), "events" to log.releaseEvents(app, call.request.queryParameters["limit"]?.toIntOrNull() ?: 600))) }
+    post("/api/changes") { call.json(log.log(call.input())) }
+    post("/api/changes/bulk") { call.json(obj("updated" to log.bulk(call.input()))) }
+    post("/api/changes/{id}") { call.json(log.edit(call.id(), call.input())) }
+    post("/api/changes/{id}/delete") { log.remove(call.id()); call.json(obj("ok" to true)) }
+}

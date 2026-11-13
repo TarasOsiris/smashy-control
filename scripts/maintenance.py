@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Operator-side release deployer, metrics collector and encrypted backup uploader. No credentials enter the image."""
-import fcntl,hashlib,json,os,pathlib,re,shutil,subprocess,tarfile,tempfile,time,urllib.request
+"""Operator-side release deployer, metrics collector, encrypted backup uploader and app log importer (GitHub commits, App Store Connect, Google Play). No credentials enter the image."""
+import datetime,fcntl,hashlib,json,os,pathlib,re,shutil,subprocess,tarfile,tempfile,time,urllib.error,urllib.parse,urllib.request
 ROOT=pathlib.Path(__file__).resolve().parent.parent
 DEPLOY=json.loads((ROOT/'deployment.json').read_text())
 REPO='TarasOsiris/smashy-control'
@@ -83,16 +83,119 @@ def backups():
  release=api('releases/tags/encrypted-backups')
  owned=sorted([a for a in release['assets'] if re.fullmatch(r'admin-\d+-[a-f0-9-]{36}\.sqlite\.aes',a['name'])],key=lambda a:int(a['name'].split('-')[1]),reverse=True)
  for asset in owned[keep:]:gh('api','--method','DELETE','repos/'+REPO+'/releases/assets/'+str(asset['id']))
+CHANGES_EVERY=600
+CHANGES_BACKFILL=3*86400
+CHANGES_OVERLAP=3*86400
+HINT_FETCHES=200
+def path_hints(files):
+ """Reduce a commit's changed paths to platform hints; the panel combines them with the title and repository."""
+ hints=set()
+ for name in files:
+  low=name.lower();parts=low.split('/');wrapped='/'+low
+  if '/src/commonmain/' in wrapped or ('shared' in parts[:-1] and low.endswith(('.kt','.kts'))):hints.add('shared')
+  elif '/src/androidmain/' in wrapped or {'androidapp','android'}&set(parts[:-1]) or '/src/main/' in wrapped or low.endswith('androidmanifest.xml'):hints.add('android')
+  elif '/src/iosmain/' in wrapped or {'iosapp','ios'}&set(parts[:-1]):hints.add('ios')
+  elif re.search(r'(^|/|[^A-Za-z])(Mac|macOS|AppKit)(?![a-z])',name) or 'macos' in parts[:-1]:hints.add('mac')
+  elif low.endswith(('.swift','.xib','.storyboard','.plist','.xcstrings','.entitlements','.metal','.m','.h')) or '.xcodeproj/' in low:hints.add('apple')
+  else:hints.add('other')
+ return sorted(hints)
+def changes(state,now=None):
+ """Import default-branch commits of every repository linked to an app into its daily change log."""
+ now=time.time() if now is None else now
+ if now-state.get('changes_at',0)<CHANGES_EVERY:return
+ cursors=state.setdefault('changes_since',{});failed=[]
+ cache={sha:value for sha,value in state.get('commit_hints',{}).items() if value[0]>now-14*86400};state['commit_hints']=cache
+ fetches=0
+ for repo in json.loads(cli('--app-repos'))['repos']:
+  if not re.fullmatch(r'[A-Za-z0-9_.-]{1,39}/[A-Za-z0-9_.-]{1,100}',repo):continue
+  # Commits pushed late keep their original date, so look back past the previous run; the panel ignores known commits.
+  since=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(cursors[repo]-CHANGES_OVERLAP if repo in cursors else now-CHANGES_BACKFILL))
+  try:
+   out=gh('api','--paginate','repos/'+repo+'/commits?per_page=100&since='+since,'--jq','.[] | {sha, message: .commit.message, date: .commit.committer.date, parents: (.parents | length)}')
+   commits=[json.loads(line) for line in out.splitlines() if line.strip()][:2000]
+   for commit in commits:
+    sha=commit.get('sha','')
+    if sha not in cache and fetches<HINT_FETCHES and re.fullmatch(r'[a-f0-9]{40}',sha):
+     fetches+=1
+     try:cache[sha]=[now,path_hints(json.loads(gh('api','repos/'+repo+'/commits/'+sha,'--jq','[.files[].filename]')))]
+     except (subprocess.CalledProcessError,subprocess.TimeoutExpired,ValueError):pass
+    commit['hints']=cache.get(sha,[0,[]])[1]
+   cli('--changes-import',data=json.dumps({'repo':repo,'commits':commits}))
+   cursors[repo]=now
+  except (subprocess.CalledProcessError,subprocess.TimeoutExpired,ValueError):failed.append(repo)
+ state['changes_at']=now
+ if failed:raise RuntimeError('Commit import failed for '+', '.join(failed))
+RELEASES_EVERY=900
+STORES=pathlib.Path.home()/'.config/smashy-control/stores.json'
+APPLE={'IOS':'ios','MAC_OS':'mac'}
+def epoch_ms(value):return int(datetime.datetime.fromisoformat(value.replace('Z','+00:00')).timestamp()*1000) if value else 0
+def http_json(url,headers,data=None,method=None):
+ request=urllib.request.Request(url,data=data,method=method,headers={'Accept':'application/json',**headers})
+ with urllib.request.urlopen(request,timeout=30) as response:
+  body=response.read();return json.loads(body) if body else {}
+def asc_releases(config,asc):
+ """App Store versions (with their review state) and recent TestFlight builds of one App Store Connect app."""
+ import jwt
+ now=int(time.time())
+ token=jwt.encode({'iss':config['issuer_id'],'iat':now,'exp':now+1200,'aud':'appstoreconnect-v1'},pathlib.Path(config['key_path']).expanduser().read_text(),algorithm='ES256',headers={'kid':config['key_id'],'typ':'JWT'})
+ get=lambda path:http_json('https://api.appstoreconnect.apple.com'+path,{'Authorization':'Bearer '+token})
+ items=[]
+ for version in get('/v1/apps/'+asc+'/appStoreVersions?limit=50&fields[appStoreVersions]=platform,versionString,appStoreState,appVersionState,createdDate')['data']:
+  a=version['attributes'];platform=APPLE.get(a.get('platform'))
+  if platform:items.append({'key':'asv:'+version['id'],'platform':platform,'store':'app_store','track':'App Store','version':a.get('versionString') or '','build':'','status':a.get('appVersionState') or a.get('appStoreState') or 'UNKNOWN','at':epoch_ms(a.get('createdDate')),'url':'https://appstoreconnect.apple.com/apps/'+asc+'/distribution'})
+ builds=get('/v1/builds?filter[app]='+asc+'&sort=-uploadedDate&limit=50&include=preReleaseVersion&fields[builds]=version,uploadedDate,processingState,expired,preReleaseVersion&fields[preReleaseVersions]=version,platform')
+ versions={i['id']:i['attributes'] for i in builds.get('included',[]) if i.get('type')=='preReleaseVersions'}
+ for build in builds['data']:
+  a=build['attributes'];link=((build.get('relationships') or {}).get('preReleaseVersion') or {}).get('data') or {};pre=versions.get(link.get('id'),{});platform=APPLE.get(pre.get('platform'))
+  if platform:items.append({'key':'build:'+build['id'],'platform':platform,'store':'testflight','track':'TestFlight','version':pre.get('version') or '','build':a.get('version') or '','status':'EXPIRED' if a.get('expired') else a.get('processingState') or 'UNKNOWN','at':epoch_ms(a.get('uploadedDate')),'url':'https://appstoreconnect.apple.com/apps/'+asc+'/testflight/'+('ios' if platform=='ios' else 'macos')})
+ return items
+def play_token(config):
+ import jwt
+ account=json.loads(pathlib.Path(config['service_account_path']).expanduser().read_text());now=int(time.time())
+ assertion=jwt.encode({'iss':account['client_email'],'scope':'https://www.googleapis.com/auth/androidpublisher','aud':account['token_uri'],'iat':now,'exp':now+1200},account['private_key'],algorithm='RS256')
+ return http_json(account['token_uri'],{'Content-Type':'application/x-www-form-urlencoded'},data=urllib.parse.urlencode({'grant_type':'urn:ietf:params:oauth:grant-type:jwt-bearer','assertion':assertion}).encode())['access_token']
+def play_releases(token,package):
+ """The current release on every Google Play track. A temporary read-only edit is opened and always discarded."""
+ base='https://androidpublisher.googleapis.com/androidpublisher/v3/applications/'+package;auth={'Authorization':'Bearer '+token}
+ edit=http_json(base+'/edits',auth,data=b'',method='POST')
+ try:tracks=http_json(base+'/edits/'+edit['id']+'/tracks',auth).get('tracks',[])
+ finally:
+  try:http_json(base+'/edits/'+edit['id'],auth,method='DELETE')
+  except (urllib.error.URLError,ValueError):pass
+ items=[]
+ for track in tracks:
+  for release in track.get('releases',[]):
+   codes=[str(c) for c in release.get('versionCodes') or []];status=release.get('status') or 'unknown'
+   if release.get('userFraction'):status+=' '+str(round(float(release['userFraction'])*100))+'%'
+   items.append({'key':'play:'+track['track']+':'+('-'.join(codes) or release.get('name') or 'draft'),'platform':'android','store':'play','track':track['track'],'version':release.get('name') or '','build':','.join(codes),'status':status,'at':0,'url':'https://play.google.com/store/apps/details?id='+package if track['track']=='production' else ''})
+ return items
+def releases(state,now=None):
+ """Record App Store Connect and Google Play release state for every app with store IDs."""
+ now=time.time() if now is None else now
+ if now-state.get('releases_at',0)<RELEASES_EVERY or not STORES.exists():return
+ config=json.loads(STORES.read_text());failed=[];token=None
+ for app in json.loads(cli('--app-stores'))['apps']:
+  items=[]
+  if app.get('ascId') and 'asc' in config and re.fullmatch(r'[0-9]{1,15}',app['ascId']):
+   try:items+=asc_releases(config['asc'],app['ascId'])
+   except (urllib.error.URLError,ValueError,KeyError,OSError):failed.append('App Store '+app['ascId'])
+  if app.get('playPackage') and 'play' in config and re.fullmatch(r'[A-Za-z0-9_.]{1,150}',app['playPackage']):
+   try:
+    token=token or play_token(config['play']);items+=play_releases(token,app['playPackage'])
+   except (urllib.error.URLError,ValueError,KeyError,OSError):failed.append('Google Play '+app['playPackage'])
+  if items:cli('--releases-import',data=json.dumps({'app':app['id'],'releases':items}))
+ state['releases_at']=now
+ if failed:raise RuntimeError('Release import failed for '+', '.join(failed))
 def main():
  with (STATE/'lock').open('w') as lock:
   try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
   except BlockingIOError:return
   state_path=STATE/'maintenance.json';state=json.loads(state_path.read_text()) if state_path.exists() else {}
   errors=[]
-  for label,task in [('deployment',lambda:deploy(state)),('metrics',metrics),('backup-upload',backups)]:
+  for label,task in [('deployment',lambda:deploy(state)),('metrics',metrics),('backup-upload',backups),('commit-import',lambda:changes(state)),('release-import',lambda:releases(state))]:
    try:task()
    except Exception as error:errors.append(label+': '+type(error).__name__)
   temp=STATE/'state.tmp';temp.write_text(json.dumps(state));temp.replace(state_path)
   if errors:raise SystemExit('; '.join(errors)+' (credentials and upstream response bodies suppressed)')
-  print('Release check, metrics collection and encrypted backup synchronization complete.')
+  print('Release check, metrics collection, encrypted backup synchronization and app log import complete.')
 if __name__=='__main__':main()

@@ -9,6 +9,7 @@ A private owner dashboard for all resources in this Coolify team, with a dedicat
 - One-click container logs with text filtering, copying, Coolify redaction and an additional panel credential filter; metadata and logs are never returned directly from the raw Coolify API. Late log responses cannot overwrite a different project’s viewer.
 - Display names and private project notes persisted in SQLite, with save feedback and protection against closing unsaved drafts. Refreshing status keeps the project drawer and draft in place.
 - Project-specific modules: website, generic service and Table Tennis Bot, selected in the project drawer. Modules expose runtime health, error observations and operation history; the bot module opens its dedicated business administration page. The registry supports adding further project adapters without mounting their data.
+- Apps: a dashboard of every mobile and desktop app and its full log, separated by platform (iOS, Mac, Android, ...). Each day shows every change in full (imported GitHub commits or entries logged by hand), what still needs testing (needs testing, tested, failed, no test needed, with notes and a per-day "mark tested"), and every App Store version, TestFlight build and Google Play track release with its status history. App pages show live, next and latest-build status per platform.
 - Bot statistics, seven-day usage, pending profile claims with approve/reject, feedback replies with review before sending, verified player links with unlink confirmation, popular players, readiness and downloadable bot SQLite backups.
 - Monitoring: minute-by-minute Coolify runtime health, seven days of host CPU/memory/disk history, deduplicated error-line observations, incidents and Telegram operator alerts.
 - Encrypted admin database snapshots, scheduled retention, isolated restore rehearsals, downloads and private GitHub off-server copies.
@@ -32,6 +33,22 @@ Sidebar and button styling adapts shadcn/ui components to the native HTML fronte
 The UI tests exercise MFA login, new feature pages, reviewed bot replies, URL filters and sorting, search and keyboard shortcuts, action confirmation and uncertain results, unsaved drafts and failed saves, slow log responses, stale connections, mobile navigation, session expiry, escaped feedback and setup links in a DOM harness. Ktor tests cover authentication, CSRF, session revocation, database persistence, throttling, deduplication, credential redaction, the Coolify adapter, RFC TOTP vectors, replay and recovery-code protection, encrypted chunk corruption/truncation/reordering, isolated restore, operation reconciliation, alert deduplication and all new route authorization boundaries. The bot's own suite tests the protected integration using fake Telegram calls. `./gradlew liveIntegrationCheck` additionally tests the complete HTTP pipeline against live integrations using a temporary SQLite owner account, without creating an owner on the deployed panel or sending workload actions.
 
 Run the server with `PUBLIC_URL=http://localhost:8080`, `COOLIFY_API_URL`, `COOLIFY_API_TOKEN`, `COOLIFY_DASHBOARD_URL`, `BOT_ADMIN_URL`, `BOT_ADMIN_TOKEN`, `SELF_RESOURCE_UUID` and `BOT_RESOURCE_UUID` set privately in the environment. `DATABASE_PATH` defaults to `data/admin.db`. Use `./gradlew run` after setting these variables. For local development only, HTTP URLs produce non-Secure cookies; production requires HTTPS.
+
+## App log imports
+
+The panel never holds GitHub or store credentials. The host maintenance timer collects both and hands them to the container CLI:
+
+- **Commits** (every 10 minutes): default-branch commits of every repository linked to an app, via the operator `gh` login. The first import reaches back three days; later runs overlap three days so late pushes are caught, and known commits are ignored. Each commit's changed paths are reduced to platform hints (`androidApp`, `iosApp`, `commonMain`, Swift, `Mac` paths, ...) that the panel combines with the title and repository name to tag iOS, Mac and Android. Docs, version bumps, skills, store keyword and marketing commits default to "No test needed". A deleted imported commit stays hidden and is never re-imported.
+- **Releases** (every 15 minutes): App Store versions and the latest 50 TestFlight builds through the App Store Connect API, and the current release on every Google Play track through a read-only edit that is always discarded. A release seen for the first time and every later status change become log events. App Store and TestFlight events keep Apple's dates; Play gives no dates, so Play releases are dated when first seen.
+
+Store access is configured on the host in `~/.config/smashy-control/stores.json` (mode `0600`), which only points at the existing key files:
+
+```json
+{"asc":{"key_path":"~/.secrets/app-stores/AuthKey_XXXXXXXXXX.p8","key_id":"XXXXXXXXXX","issuer_id":"…"},
+ "play":{"service_account_path":"~/.secrets/app-stores/google-play-service-account.json"}}
+```
+
+Without that file, release import is skipped. Signing uses the host's `python3-jwt` and `python3-cryptography`. Each app stores its App Store app ID (the number in its App Store link) and Google Play package; edit them in the app's Edit dialog. Container commands: `--app-repos`, `--changes-import` (JSON stdin), `--app-stores`, `--releases-import` (JSON stdin).
 
 ## Coolify on this host
 

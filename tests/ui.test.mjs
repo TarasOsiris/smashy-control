@@ -232,3 +232,60 @@ test('verification throttling shows retry countdown without spending more attemp
   click(w,'[data-security-action="enroll"]');await until(()=>w.document.querySelector('#security-secrets').textContent.includes('RETRY-TEST-KEY'));assert.equal(calls.filter(c=>c.path==='/api/security/enroll').length,2);
  }finally{dom.window.close();}
 });
+
+const appList={platforms:['iPhone','iPad','Watch','Mac','Android','Windows','Linux','Web'],apps:[
+ {id:1,slug:'captions-bro',name:'Captions Bro',platforms:['iPhone','iPad','Mac','Android'],platformKeys:['ios','mac','android'],repos:['TarasOsiris/caption-bro'],website:'https://captionsbro.app/',appStore:'',playStore:'',ascId:'6770987720',playPackage:'com.smashyapps.captionsbro',created:1,total:3,needs:2,failed:0,lastAt:Date.now()},
+ {id:2,slug:'screenshot-bro-win',name:'Screenshot Bro Windows',platforms:['Windows'],platformKeys:['windows'],repos:[],website:'',appStore:'',playStore:'',ascId:'',playPackage:'',created:1,total:1,needs:0,failed:1,lastAt:Date.now()-86400000*3}]};
+const longDetails=Array.from({length:8},(_,i)=>`Line ${i+1} of the full commit message`).join('\n');
+const changeList=()=>({changes:[
+ {id:11,appId:1,day:null,at:Date.now(),title:'<img src=x onerror=alert(1)> Karaoke highlighting',details:longDetails,platforms:'ios',source:'git',repo:'TarasOsiris/caption-bro',sha:'a'.repeat(40),url:'https://github.com/TarasOsiris/caption-bro/commit/'+'a'.repeat(40),testing:'needs',note:'',testedAt:null},
+ {id:14,appId:1,day:null,at:Date.now()-1000,title:'Android playhead fix',details:'',platforms:'android',source:'git',repo:'TarasOsiris/captions-bro-android',sha:'b'.repeat(40),url:'https://github.com/x/y',testing:'needs',note:'',testedAt:null},
+ {id:12,appId:1,day:'2026-01-05',at:Date.now(),title:'Old passed change',details:'',platforms:'mac',source:'manual',repo:'',sha:null,url:'',testing:'passed',note:'Checked on the Mac',testedAt:Date.now()},
+ {id:13,appId:2,day:'2026-01-04',at:Date.now(),title:'Export crashes',details:'',platforms:'windows',source:'manual',repo:'',sha:null,url:'',testing:'failed',note:'',testedAt:Date.now()}]});
+const releaseList=()=>({releases:[
+ {id:1,appId:1,platform:'ios',store:'app_store',track:'App Store',version:'1.11',build:'',status:'READY_FOR_DISTRIBUTION',url:'',created:Date.now()-5*86400000,updated:Date.now()},
+ {id:2,appId:1,platform:'ios',store:'app_store',track:'App Store',version:'1.12',build:'',status:'WAITING_FOR_REVIEW',url:'https://appstoreconnect.apple.com/apps/6770987720/distribution',created:Date.now()-3600000,updated:Date.now()},
+ {id:3,appId:1,platform:'android',store:'play',track:'production',version:'0.1.18',build:'27',status:'completed',url:'',created:Date.now()-2*86400000,updated:Date.now()}],
+ events:[{id:21,releaseId:2,at:Date.now()-60000,status:'WAITING_FOR_REVIEW',first:0,dated:1,appId:1,platform:'ios',store:'app_store',track:'App Store',version:'1.12',build:'',url:'https://appstoreconnect.apple.com/apps/6770987720/distribution'},
+  {id:22,releaseId:3,at:Date.now()-2*86400000,status:'completed',first:1,dated:0,appId:1,platform:'android',store:'play',track:'production',version:'0.1.18',build:'27',url:''}]});
+function withApps(control){control.handler=path=>{if(path==='/api/apps')return response(structuredClone(appList));if(path.startsWith('/api/changes?'))return response(changeList());if(path.startsWith('/api/releases'))return response(releaseList());if(path==='/api/changes'||path.startsWith('/api/changes/'))return response({id:99,ok:true,updated:1});};}
+test('apps dashboard shows every app, live versions and an escaped log separated by platform',async()=>{
+ const {w,dom,control}=setup('#apps');withApps(control);try{
+  await ready(w,'.app-card');assert.equal(w.document.querySelectorAll('.app-card').length,2);
+  assert.equal(w.document.querySelector('#apps-count').textContent,'2');
+  assert.match(w.document.querySelector('.app-card .live-versions').textContent,/iOS 1\.11.*Android 0\.1\.18/);
+  assert.equal(w.document.querySelector('.change-list img'),null);assert.match(w.document.querySelector('.change-list').textContent,/<img src=x/);
+  assert.match(w.document.querySelector('.day-head h3').textContent,/^Today/);assert.ok(w.document.querySelector('[data-bulk-ids="11,14"]'));
+  assert.match(w.document.querySelector('.release-row').textContent,/App Store · Version 1\.12.*Waiting for review/);
+  click(w,'.platform-toggle [data-platform="android"]');assert.equal(w.location.hash,'#apps?platform=android');
+  assert.equal(w.document.querySelectorAll('.app-card').length,1);assert.deepEqual([...w.document.querySelectorAll('.change-row strong')].map(e=>e.textContent),['Android playhead fix','Google Play · Production 0.1.18 (27)']);
+  click(w,'.platform-toggle [data-platform="all"]');click(w,'[data-log-filter="releases"]');assert.equal(w.document.querySelectorAll('.change-row').length,2);assert.equal(w.document.querySelectorAll('.release-row').length,2);
+  click(w,'[data-log-filter="needs"]');assert.equal(w.location.hash,'#apps?show=needs');assert.equal(w.document.querySelectorAll('.change-row').length,2);
+ }finally{dom.window.close();}
+});
+test('app pages show per-platform release status, full messages and send testing changes with csrf',async()=>{
+ const {w,dom,control,calls}=setup('#apps?app=captions-bro');withApps(control);try{
+  await ready(w,'.platform-card');assert.equal(w.document.querySelector('#crumb').textContent,'Apps / Captions Bro');
+  assert.equal(w.document.querySelectorAll('.platform-card').length,3);const ios=w.document.querySelector('.platform-card[data-platform="ios"]').textContent;
+  assert.match(ios,/Live1\.11/);assert.match(ios,/Next1\.12/);assert.match(ios,/1 change to test/);
+  assert.ok(w.document.querySelector('#details-11.clamped'));click(w,'[data-expand="11"]');assert.equal(w.document.querySelector('#details-11.clamped'),null);assert.match(w.document.querySelector('#details-11').textContent,/Line 8/);
+  click(w,'.platform-card[data-platform="mac"]');assert.match(w.location.hash,/platform=mac/);assert.match(w.document.querySelector('#main').textContent,/Checked on the Mac/);assert.equal(w.document.querySelectorAll('.change-row').length,1);
+  click(w,'.platform-toggle [data-platform="all"]');
+  const select=w.document.querySelector('#testing-11');select.value='passed';select.dispatchEvent(new w.Event('change',{bubbles:true}));
+  await until(()=>calls.some(c=>c.path==='/api/changes/11'));const call=calls.find(c=>c.path==='/api/changes/11');
+  assert.equal(call.options.method,'POST');assert.equal(call.options.headers['X-CSRF-Token'],'csrf');assert.deepEqual(JSON.parse(call.options.body),{testing:'passed'});
+  await until(()=>/Marked as tested/.test(w.document.querySelector('#toast').textContent)&&!w.document.querySelector('#testing-11').disabled);
+ }finally{dom.window.close();}
+});
+test('logging a change preselects the app and its platforms and posts the entry',async()=>{
+ const {w,dom,control,calls}=setup('#apps?app=captions-bro&platform=android');withApps(control);try{
+  await ready(w,'[data-change-form="1"]');click(w,'[data-change-form="1"]');assert.equal(w.document.querySelector('#feature-dialog').open,true);
+  const form=w.document.querySelector('#change-form');assert.equal(form.elements.app.value,'1');
+  assert.deepEqual([...form.querySelectorAll('[name="platforms"]:checked')].map(e=>e.value),['android']);
+  form.elements.title.value='Widget refresh';form.elements.needs.checked=false;
+  form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
+  await until(()=>calls.some(c=>c.path==='/api/changes'&&c.options.method==='POST'));const body=JSON.parse(calls.find(c=>c.path==='/api/changes').options.body);
+  assert.equal(body.app,1);assert.equal(body.title,'Widget refresh');assert.equal(body.testing,'none');assert.deepEqual(body.platforms,['android']);assert.match(body.day,/^\d{4}-\d{2}-\d{2}$/);
+  await until(()=>!w.document.querySelector('#feature-dialog').open,'Dialog stayed open');
+ }finally{dom.window.close();}
+});

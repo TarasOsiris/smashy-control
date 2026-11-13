@@ -79,4 +79,50 @@ class ReleaseDeploymentTest(unittest.TestCase):
         self.assertEqual((calls,restarts,record),([],0,None))
 
 
+class CommitImportTest(unittest.TestCase):
+    def test_commits_are_imported_per_repository_and_throttled(self):
+        sent=[];queries=[]
+        def cli(*args,data=None):
+            if args==('--app-repos',):return json.dumps({'repos':['TarasOsiris/caption-bro','TarasOsiris/missing','bad repo']})
+            sent.append(json.loads(data));return '{"added":1}'
+        def gh(*args):
+            path=next(a for a in args if a.startswith('repos/'));queries.append(path)
+            if 'missing' in path:raise maintenance.subprocess.CalledProcessError(1,'gh')
+            if '/commits/' in path:return json.dumps(['TableTennisTracker/androidApp/src/main/Main.kt','website/index.html'])
+            return json.dumps({'sha':'a'*40,'message':'Add widgets','date':'2026-11-13T10:00:00Z','parents':1})+'\n'
+        state={'changes_since':{'TarasOsiris/caption-bro':1_000_000}}
+        with patch.object(maintenance,'cli',side_effect=cli),patch.object(maintenance,'gh',side_effect=gh):
+            with self.assertRaisesRegex(RuntimeError,'TarasOsiris/missing'):maintenance.changes(state,now=2_000_000)
+            self.assertEqual(sent,[{'repo':'TarasOsiris/caption-bro','commits':[{'sha':'a'*40,'message':'Add widgets','date':'2026-11-13T10:00:00Z','parents':1,'hints':['android','other']}]}])
+            self.assertIn('since=1970-01-09T13:46:40Z',queries[0])
+            self.assertEqual(len(queries),3)
+            self.assertEqual(state['changes_since'],{'TarasOsiris/caption-bro':2_000_000})
+            maintenance.changes(state,now=2_000_100)
+            self.assertEqual(len(queries),3)
+
+    def test_paths_become_platform_hints(self):
+        hint=maintenance.path_hints
+        self.assertEqual(hint(['TableTennisTracker/shared/src/commonMain/kotlin/Streak.kt']),['shared'])
+        self.assertEqual(hint(['iosApp/iosApp/ContentView.swift']),['ios'])
+        self.assertEqual(hint(['CaptionsBro/Shared/Timeline.swift']),['apple'])
+        self.assertEqual(hint(['shared/src/main/Model.kt']),['shared'])
+        self.assertEqual(hint(['CaptionsBro/Editor/MacRenameField.swift']),['mac'])
+        self.assertEqual(hint(['CaptionsBro/Editor/Machine.swift']),['apple'])
+        self.assertEqual(hint(['app/src/main/java/Player.kt','README.md']),['android','other'])
+
+    def test_store_releases_are_imported_per_app(self):
+        sent=[]
+        def cli(*args,data=None):
+            if args==('--app-stores',):return json.dumps({'apps':[{'id':1,'ascId':'123','playPackage':'com.example.app'},{'id':2,'ascId':'','playPackage':''}]})
+            sent.append(json.loads(data));return '{"events":1}'
+        with tempfile.TemporaryDirectory() as directory:
+            stores=Path(directory)/'stores.json';stores.write_text(json.dumps({'asc':{},'play':{}}))
+            asc=[{'key':'asv:1','platform':'ios','store':'app_store','status':'READY_FOR_DISTRIBUTION'}]
+            play=[{'key':'play:production:27','platform':'android','store':'play','status':'completed'}]
+            with patch.object(maintenance,'STORES',stores),patch.object(maintenance,'cli',side_effect=cli),patch.object(maintenance,'asc_releases',return_value=asc),patch.object(maintenance,'play_token',return_value='token'),patch.object(maintenance,'play_releases',return_value=play) as tracks:
+                state={};maintenance.releases(state,now=5000)
+                self.assertEqual(sent,[{'app':1,'releases':asc+play}]);tracks.assert_called_once_with('token','com.example.app')
+                maintenance.releases(state,now=5100);self.assertEqual(len(sent),1)
+
+
 if __name__=='__main__':unittest.main()

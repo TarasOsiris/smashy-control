@@ -1,0 +1,147 @@
+package com.smashy.admin
+
+import io.ktor.client.request.*
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.*
+import io.ktor.server.testing.testApplication
+import kotlinx.serialization.json.*
+import org.junit.jupiter.api.Test
+import java.nio.file.Files
+import kotlin.test.*
+
+class AppLogTest {
+    private fun commit(sha: Char, message: String, date: String = "2026-11-13T09:30:00Z", parents: Int = 1) =
+        obj("sha" to sha.toString().repeat(40), "message" to message, "date" to date, "parents" to parents)
+
+    @Test fun `mobile apps are seeded once and stay deleted`() {
+        val dir = Files.createTempDirectory("app-seed"); val path = dir.resolve("admin.db").toString()
+        try {
+            Store(path).use { db ->
+                val log = AppLog(db)
+                assertEquals(listOf("Captions Bro", "Checklist Routines", "Screenshot Bro", "Table Tennis Tracker", "Tennis Tracker"), log.apps().map { it.str("name") })
+                assertContains(log.repos(), "TarasOsiris/captions-bro-android")
+                log.delete(log.apps().first { it.str("name") == "Screenshot Bro" }.long("id"))
+            }
+            Store(path).use { db -> assertEquals(4, AppLog(db).apps().size) }
+        } finally { dir.toFile().deleteRecursively() }
+    }
+
+    @Test fun `apps and changes are validated and testing status is tracked`() {
+        Store(":memory:").use { db ->
+            val log = AppLog(db)
+            val app = log.create(obj("name" to "Screenshot Bro", "platforms" to listOf("Windows"), "repos" to listOf("TarasOsiris/screenshot-bro-win")))
+            assertEquals("screenshot-bro-2", app.str("slug"))
+            assertFailsWith<IllegalArgumentException> { log.create(obj("name" to "No platform", "platforms" to emptyList<String>())) }
+            assertFailsWith<IllegalArgumentException> { log.create(obj("name" to "Bad repo", "platforms" to listOf("Mac"), "repos" to listOf("not a repo"))) }
+            assertFailsWith<IllegalArgumentException> { log.create(obj("name" to "Bad link", "platforms" to listOf("Mac"), "website" to "javascript:alert(1)")) }
+            val id = app.long("id")
+            assertFailsWith<IllegalArgumentException> { log.log(obj("app" to id, "day" to "2026-13-40", "title" to "Export")) }
+            assertFailsWith<IllegalArgumentException> { log.log(obj("app" to id, "day" to "2026-11-13", "title" to "")) }
+            val change = log.log(obj("app" to id, "day" to "2026-11-13", "title" to "Batch export", "details" to "Exports every frame"))
+            assertEquals("needs", change.str("testing")); assertEquals("manual", change.str("source"))
+            assertEquals(1L, log.app(id).long("needs"))
+            val failed = log.edit(change.long("id"), obj("testing" to "failed", "note" to "Crashes on 4K frames"))
+            assertEquals("Crashes on 4K frames", failed.str("note")); assertTrue(failed.long("testedAt") > 0)
+            assertEquals(1L, log.app(id).long("failed")); assertEquals(0L, log.app(id).long("needs"))
+            assertEquals(1, log.bulk(obj("ids" to listOf(change.long("id")), "testing" to "passed")))
+            assertEquals("passed", log.change(change.long("id")).str("testing"))
+            log.delete(id); assertFailsWith<NoSuchElementException> { log.change(change.long("id")) }
+        }
+    }
+
+    @Test fun `commit import classifies, skips merges and never duplicates`() {
+        Store(":memory:").use { db ->
+            val log = AppLog(db)
+            val captions = log.apps().first { it.str("name") == "Captions Bro" }.long("id")
+            val batch = obj("repo" to "TarasOsiris/caption-bro", "commits" to listOf(
+                commit('a', "Add karaoke word highlighting\n\nWords light up as they are spoken.\n\nCo-Authored-By: Someone <x@y.z>"),
+                commit('b', "docs: explain the export pipeline"),
+                commit('c', "Merge branch 'feature'", parents = 2),
+                commit('d', "Website: refresh the hero"),
+            ))
+            assertEquals(3, log.import(batch)); assertEquals(0, log.import(batch))
+            val changes = log.changes(captions, 100).associateBy { it.str("title") }
+            assertEquals(setOf("Add karaoke word highlighting", "docs: explain the export pipeline", "Website: refresh the hero"), changes.keys)
+            val feature = changes.getValue("Add karaoke word highlighting")
+            assertEquals("needs", feature.str("testing")); assertEquals("Words light up as they are spoken.", feature.str("details"))
+            assertEquals("https://github.com/TarasOsiris/caption-bro/commit/${"a".repeat(40)}", feature.str("url"))
+            assertEquals("none", changes.getValue("docs: explain the export pipeline").str("testing"))
+            assertEquals("none", changes.getValue("Website: refresh the hero").str("testing"))
+            assertEquals("none", AppLog.classify("Add UI tests for onboarding")); assertEquals("needs", AppLog.classify("Fix crash when importing long videos"))
+            for (t in listOf("Bump version to 1.12 (323)", "Add the update-carousel skill for Edits-style posts", "Add whisper to the en-US and Mac keyword fields", "Document Edits as the Mac design north star", "Add the shape, extract and replace screenshot scenes")) assertEquals("none", AppLog.classify(t), t)
+            for (t in listOf("Make getting back to Projects work like a Mac app", "Revert \"Detach the outgoing player\"", "Keep the timeline smooth while scrubbing on a slow phone")) assertEquals("needs", AppLog.classify(t), t)
+            log.remove(feature.long("id")); assertEquals(0, log.import(batch))
+            assertFalse(log.changes(captions, 100).any { it.str("title") == "Add karaoke word highlighting" })
+            assertEquals(0, log.import(obj("repo" to "TarasOsiris/unlinked", "commits" to listOf(commit('e', "Something")))))
+        }
+    }
+
+    @Test fun `app log APIs require a session, origin and csrf`() = testApplication {
+        val dir = Files.createTempDirectory("app-routes")
+        Store(":memory:").use { db ->
+            val token0 = randomToken(); db.prepareSetup(token0); check(db.setup(token0, "owner", "owner password for test only"))
+            application { adminModule(db, object : ProjectControl {
+                override suspend fun projects(force: Boolean) = obj("resources" to emptyList<String>(), "groups" to emptyList<String>())
+                override suspend fun action(uuid: String, action: String) {}
+                override suspend fun logs(uuid: String, container: String) = ""
+            }, object : BotControl {
+                override suspend fun overview() = obj(); override suspend fun decide(id: Long, decision: String) = obj(); override suspend fun backup() = byteArrayOf(); override suspend fun operatorAlert(text: String) {}
+            }, "https://admin.test") }
+            assertEquals(HttpStatusCode.Unauthorized, client.get("/api/apps").status)
+            assertEquals(HttpStatusCode.Unauthorized, client.get("/api/changes").status)
+            val token = db.newSession(); val cookie = "admin_session=$token"
+            val body = obj("app" to 1, "day" to "2026-11-13", "title" to "Widget refresh").toString()
+            assertEquals(HttpStatusCode.Forbidden, client.post("/api/changes") { header(HttpHeaders.Cookie, cookie); header("Origin", "https://admin.test"); header("X-Admin-Request", "1"); setBody(body) }.status)
+            val created = client.post("/api/changes") {
+                header(HttpHeaders.Cookie, cookie); header("Origin", "https://admin.test"); header("X-Admin-Request", "1"); header("X-CSRF-Token", digest("csrf:$token"))
+                contentType(ContentType.Application.Json); setBody(body)
+            }
+            assertEquals(HttpStatusCode.OK, created.status, created.bodyAsText())
+            val apps = Json.parseToJsonElement(client.get("/api/apps") { header(HttpHeaders.Cookie, cookie) }.bodyAsText()).jsonObject["apps"]!!.jsonArray
+            assertEquals(1L, apps.first { it.jsonObject.long("id") == 1L }.jsonObject.long("needs"))
+            val listed = client.get("/api/changes?app=1") { header(HttpHeaders.Cookie, cookie) }.bodyAsText()
+            assertContains(listed, "Widget refresh")
+        }
+        dir.toFile().deleteRecursively()
+    }
+
+    @Test fun `commits are tagged with the platforms they touch`() {
+        val all = listOf("ios", "mac", "android")
+        assertEquals(listOf("android"), AppLog.platformsFor("Keep the playhead cap rim inside its bounds", listOf("android"), "TarasOsiris/captions-bro-android", all))
+        assertEquals(listOf("mac"), AppLog.platformsFor("Polish the Mac sticker maker", listOf("apple"), "TarasOsiris/caption-bro", all))
+        assertEquals(listOf("ios"), AppLog.platformsFor("Keep the timeline smooth while scrubbing", listOf("apple"), "TarasOsiris/caption-bro", all))
+        assertEquals(listOf("mac"), AppLog.platformsFor("Drive experiments from MCP", listOf("apple"), "TarasOsiris/screenshot-mac", listOf("ios", "mac")))
+        assertEquals(listOf("ios", "android"), AppLog.platformsFor("Share streak logic", listOf("shared"), "TarasOsiris/tttracker", listOf("ios", "android")))
+        assertEquals(listOf("ios"), AppLog.platformsFor("Fix the iOS widget", listOf("ios", "other"), "TarasOsiris/tttracker", listOf("ios", "android")))
+        assertEquals(emptyList(), AppLog.platformsFor("Website: refresh the hero", listOf("other"), "TarasOsiris/tttracker", listOf("ios", "android")))
+        assertEquals(emptyList(), AppLog.platformsFor("Polish the Mac layout", listOf("apple"), "TarasOsiris/tttracker", listOf("ios", "android")).filter { it == "mac" })
+        Store(":memory:").use { db ->
+            val log = AppLog(db)
+            val captions = log.apps().first { it.str("name") == "Captions Bro" }
+            assertEquals(listOf("ios", "mac", "android"), captions["platformKeys"]!!.jsonArray.map { it.jsonPrimitive.content })
+            log.import(obj("repo" to "TarasOsiris/caption-bro", "commits" to listOf(commit('f', "Give the Mac timeline a travelling playhead").let { JsonObject(it + ("hints" to JsonArray(listOf(JsonPrimitive("apple"))))) })))
+            assertEquals("mac", log.changes(captions.long("id"), 10).single().str("platforms"))
+            val manual = log.log(obj("app" to captions.long("id"), "day" to "2026-11-13", "title" to "Android export", "platforms" to listOf("android")))
+            assertEquals("android", manual.str("platforms"))
+            assertFailsWith<IllegalArgumentException> { log.log(obj("app" to log.apps().first { it.str("name") == "Tennis Tracker" }.long("id"), "day" to "2026-11-13", "title" to "Mac only", "platforms" to listOf("mac"))) }
+        }
+    }
+
+    @Test fun `store releases keep their history of status changes`() {
+        Store(":memory:").use { db ->
+            val log = AppLog(db)
+            val captions = log.apps().first { it.str("name") == "Captions Bro" }.long("id")
+            assertTrue(log.storeIds().any { it.str("ascId") == "6770987720" && it.str("playPackage") == "com.smashyapps.captionsbro" })
+            fun version(status: String) = obj("key" to "asv:abc", "platform" to "ios", "store" to "app_store", "track" to "App Store", "version" to "1.12", "status" to status, "at" to 1_700_000_000_000L)
+            val play = obj("key" to "play:production:27", "platform" to "android", "store" to "play", "track" to "production", "version" to "0.1.18", "build" to "27", "status" to "completed")
+            assertEquals(2, log.importReleases(obj("app" to captions, "releases" to listOf(version("PREPARE_FOR_SUBMISSION"), play, obj("key" to "x", "platform" to "vision", "store" to "app_store", "status" to "A")))))
+            assertEquals(0, log.importReleases(obj("app" to captions, "releases" to listOf(version("PREPARE_FOR_SUBMISSION"), play))))
+            assertEquals(1, log.importReleases(obj("app" to captions, "releases" to listOf(version("WAITING_FOR_REVIEW")))))
+            val events = log.releaseEvents(captions, 10)
+            assertEquals(listOf("WAITING_FOR_REVIEW", "completed", "PREPARE_FOR_SUBMISSION"), events.map { it.str("status") })
+            assertEquals(1_700_000_000_000L, events.last().long("at")); assertEquals(1L, events.last().long("dated"))
+            assertEquals(0L, events.first { it.str("store") == "play" }.long("dated"))
+            assertEquals("WAITING_FOR_REVIEW", log.releases(captions).first { it.str("store") == "app_store" }.str("status"))
+        }
+    }
+}

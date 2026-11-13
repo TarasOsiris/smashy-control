@@ -13,6 +13,8 @@ const selected = {
  users:'users', download:'download', terminal:'square-terminal', globe:'globe',
  clock:'clock', lock:'lock-keyhole', heart:'heart', pulse:'heart-pulse',
  play:'play', stop:'square',
+ smartphone:'smartphone', commit:'git-commit-horizontal', flask:'flask-conical', calendar:'calendar-days',
+ trash:'trash', edit:'pencil', monitor:'monitor',
 };
 const attribute = value => String(value).replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;');
 const icons = Object.fromEntries(Object.entries(selected).map(([name, source]) => {
