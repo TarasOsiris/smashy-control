@@ -371,12 +371,18 @@ def rc_customers(key,project):
    # A subscriber who also bought something keeps their subscription status.
    if c.get('app_user_id') and (status!='purchase' or c['app_user_id'] not in found):found[c['app_user_id']]=[c.get('status') or status,round(float(c.get('total_spent') or 0),2)]
  return found
+def product_label(store_id):
+ """A readable name for a product without a display name: "xyz.tleskiv.tt.pro.lifetime" → "Pro Lifetime"."""
+ parts=store_id.split('.')
+ if len(parts)>3:parts=parts[3:]
+ words=re.split(r'[._:\-\s]+',' '.join(parts))
+ return ' '.join(w[:1].upper()+w[1:] for w in words if w)
 def rc_products(key,project):
  products={}
  for p in rc_list(key,'/projects/'+project+'/products?limit=100'):
   duration=(p.get('subscription') or {}).get('duration')
   one_time=p.get('type')!='subscription'
-  products[p.get('id')]={'name':(p.get('display_name') or p.get('store_identifier') or '')[:120],'period':PERIODS.get(duration,duration or ('lifetime' if one_time and p.get('type')!='consumable' else '')),'store_id':p.get('store_identifier') or '','one_time':one_time}
+  products[p.get('id')]={'name':(p.get('display_name') or product_label(p.get('store_identifier') or ''))[:120],'period':PERIODS.get(duration,duration or ('lifetime' if one_time and p.get('type')!='consumable' else '')),'store_id':p.get('store_identifier') or '','one_time':one_time}
  return products
 def gross(revenue):
  return round(float((revenue or {}).get('gross') or 0),2),((revenue or {}).get('currency') or '')[:3]

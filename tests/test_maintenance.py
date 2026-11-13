@@ -269,3 +269,7 @@ class OneTimePurchaseTest(unittest.TestCase):
             self.assertEqual([(e['kind'],e['at'],e['usd'],e['product'],e['customer']) for e in events],[('purchase',1794594159000,5.0,'Pro Lifetime','buyer')])
             # Unchanged spend: the buyer is not read again.
             self.assertEqual(maintenance.customer_events('sk','proj1',products,cache,now=6),[])
+
+    def test_products_without_a_display_name_get_a_readable_one(self):
+        self.assertEqual(maintenance.product_label('xyz.tleskiv.tt.pro.lifetime'),'Pro Lifetime')
+        self.assertEqual(maintenance.product_label('captions_pro_monthly'),'Captions Pro Monthly')
