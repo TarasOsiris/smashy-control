@@ -5,7 +5,7 @@ import io.ktor.server.routing.*
 import kotlinx.serialization.json.*
 
 /**
- * The full log of each app: every change (logged by hand or imported from GitHub commits), what still
+ * The full log of each app: every change (imported from GitHub commits), what still
  * needs testing, and every App Store, TestFlight and Google Play release with its status history.
  * Changes and releases are tagged by platform (iOS, Mac, Android, ...). Store and GitHub data are
  * collected by the host timer and handed to the panel through its CLI; no store credentials enter the panel.
@@ -19,7 +19,6 @@ class AppLog(private val db: Store) {
         val stores = setOf("app_store", "testflight", "play")
         private val repo = Regex("[A-Za-z0-9_.-]{1,39}/[A-Za-z0-9_.-]{1,100}")
         private val sha = Regex("[a-f0-9]{40}")
-        private val day = Regex("\\d{4}-\\d{2}-\\d{2}")
         private val releaseKey = Regex("[A-Za-z0-9:._,()% -]{1,200}")
         private val noTestPrefix = Regex("^(docs|chore|ci|test|tests|build|style)(\\([^)]*\\))?!?:", RegexOption.IGNORE_CASE)
         private val noTestArea = Regex("^(website|site|marketing|readme|docs?|aso|store listing)\\b", RegexOption.IGNORE_CASE)
@@ -43,7 +42,7 @@ class AppLog(private val db: Store) {
          */
         fun platformsFor(title: String, hints: List<String>, repoName: String, appKeys: List<String>): List<String> {
             val name = repoName.substringAfter('/').lowercase()
-            val repoDefault = when { "android" in name -> "android"; Regex("(^|[^a-z])mac").containsMatchIn(name) -> "mac"; else -> null }
+            val repoDefault = when { "android" in name -> "android"; Regex("(^|[^a-z])mac").containsMatchIn(name) -> "mac"; Regex("(^|[^a-z])win(dows)?([^a-z]|$)").containsMatchIn(name) -> "windows"; else -> null }
             val found = linkedSetOf<String>()
             if (repoDefault == "android") { if (hints.isEmpty() || hints.any { it != "other" }) found += "android" }
             else {
@@ -54,7 +53,9 @@ class AppLog(private val db: Store) {
                 if ("apple" in hints && "ios" !in found && "mac" !in found) found += repoDefault ?: if ("ios" in appKeys || appKeys.isEmpty()) "ios" else "mac"
                 if (hints.isEmpty() && found.isEmpty() && repoDefault != null) found += repoDefault
             }
-            return found.filter { appKeys.isEmpty() || it in appKeys }.sortedBy(platformKeys::indexOf)
+            val result = found.filter { appKeys.isEmpty() || it in appKeys }.sortedBy(platformKeys::indexOf)
+            // An app on a single platform: anything that is not purely docs or website work is for that platform.
+            return if (result.isEmpty() && appKeys.size == 1 && (hints.isEmpty() || hints.any { it != "other" })) appKeys else result
         }
 
         private val seeds = listOf(
@@ -165,33 +166,15 @@ class AppLog(private val db: Store) {
         return p.sortedBy(platformKeys::indexOf).joinToString(",")
     }
 
-    fun log(value: JsonObject): JsonObject {
-        val appId = value.long("app")
-        if (db.rows("SELECT id FROM apps WHERE id=?", appId).isEmpty()) throw NoSuchElementException("App not found.")
-        val d = value.str("day")
-        require(day.matches(d) && runCatching { java.time.LocalDate.parse(d) }.isSuccess) { "Choose the day this was implemented." }
-        val title = value.str("title").trim(); val details = value.str("details").trim()
-        require(title.length in 1..200) { "Describe what was implemented in up to 200 characters." }
-        require(details.length <= 4000) { "Details are limited to 4000 characters." }
-        val t = value.str("testing", "needs"); require(t in testing) { "Unknown testing status." }
-        val platforms = platformList(value["platforms"], appId)
-        val id = db.atomic {
-            db.execute("INSERT INTO app_changes(app_id,day,at,title,details,platforms,source,testing) VALUES(?,?,?,?,?,?,'manual',?)", appId, d, System.currentTimeMillis(), title, details, platforms, t)
-            db.rows("SELECT last_insert_rowid() id").single().long("id")
-        }
-        return change(id)
-    }
-
+    /** Entries come only from GitHub and the stores; the owner sets testing status, notes and corrects platform tags. */
     fun edit(id: Long, value: JsonObject): JsonObject {
         val current = db.rows("SELECT * FROM app_changes WHERE id=?", id).firstOrNull() ?: throw NoSuchElementException("Change not found.")
         fun text(key: String, column: String = key) = if (value.containsKey(key)) value.str(key).trim() else current.str(column)
         val t = text("testing"); require(t in testing) { "Unknown testing status." }
         val note = text("note"); require(note.length <= 500) { "Testing notes are limited to 500 characters." }
-        val title = text("title"); require(title.length in 1..200) { "Describe what was implemented in up to 200 characters." }
-        val details = text("details"); require(details.length <= 4000) { "Details are limited to 4000 characters." }
         val platforms = if (value.containsKey("platforms")) platformList(value["platforms"], current.long("app_id")) else current.str("platforms")
         val testedAt = if (t == current.str("testing")) current["tested_at"]?.jsonPrimitive?.longOrNull else if (t == "passed" || t == "failed") System.currentTimeMillis() else null
-        db.execute("UPDATE app_changes SET testing=?,note=?,title=?,details=?,platforms=?,tested_at=? WHERE id=?", t, note, title, details, platforms, testedAt, id)
+        db.execute("UPDATE app_changes SET testing=?,note=?,platforms=?,tested_at=? WHERE id=?", t, note, platforms, testedAt, id)
         return change(id)
     }
 
@@ -206,8 +189,7 @@ class AppLog(private val db: Store) {
 
     /** Imported commits are hidden rather than deleted, so the next import does not bring them back. */
     fun remove(id: Long) {
-        val removed = db.execute("UPDATE app_changes SET hidden=1 WHERE id=? AND source='git' AND hidden=0", id) + db.execute("DELETE FROM app_changes WHERE id=? AND source='manual'", id)
-        if (removed != 1) throw NoSuchElementException("Change not found.")
+        if (db.execute("UPDATE app_changes SET hidden=1 WHERE id=? AND hidden=0", id) != 1) throw NoSuchElementException("Change not found.")
     }
 
     /** Every repository linked to an app, for the host commit importer. */
@@ -307,7 +289,6 @@ fun Route.appLogRoutes(log: AppLog, db: Store) {
     post("/api/apps/{id}/delete") { val a = log.app(call.id()); log.delete(call.id()); db.audit(db.owner().orEmpty(), "app:${a.str("slug")}", "app", "deleted"); call.json(obj("ok" to true)) }
     get("/api/changes") { call.json(obj("changes" to log.changes(call.app(), call.request.queryParameters["limit"]?.toIntOrNull() ?: 400))) }
     get("/api/releases") { val app = call.app(); call.json(obj("releases" to log.releases(app), "events" to log.releaseEvents(app, call.request.queryParameters["limit"]?.toIntOrNull() ?: 600))) }
-    post("/api/changes") { call.json(log.log(call.input())) }
     post("/api/changes/bulk") { call.json(obj("updated" to log.bulk(call.input()))) }
     post("/api/changes/{id}") { call.json(log.edit(call.id(), call.input())) }
     post("/api/changes/{id}/delete") { log.remove(call.id()); call.json(obj("ok" to true)) }

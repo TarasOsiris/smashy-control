@@ -43,10 +43,11 @@ class AppLogTest {
             assertFailsWith<IllegalArgumentException> { log.create(obj("name" to "Bad repo", "platforms" to listOf("Mac"), "repos" to listOf("not a repo"))) }
             assertFailsWith<IllegalArgumentException> { log.create(obj("name" to "Bad link", "platforms" to listOf("Mac"), "website" to "javascript:alert(1)")) }
             val id = app.long("id")
-            assertFailsWith<IllegalArgumentException> { log.log(obj("app" to id, "day" to "2026-13-40", "title" to "Export")) }
-            assertFailsWith<IllegalArgumentException> { log.log(obj("app" to id, "day" to "2026-11-13", "title" to "")) }
-            val change = log.log(obj("app" to id, "day" to "2026-11-13", "title" to "Batch export", "details" to "Exports every frame"))
-            assertEquals("needs", change.str("testing")); assertEquals("manual", change.str("source"))
+            assertEquals(1, log.import(obj("repo" to "TarasOsiris/screenshot-bro-win", "commits" to listOf(commit('a', "Batch export\n\nExports every frame")))))
+            val change = log.changes(id, 10).single()
+            assertEquals("needs", change.str("testing")); assertEquals("git", change.str("source")); assertEquals("windows", change.str("platforms"))
+            assertFailsWith<IllegalArgumentException> { log.edit(change.long("id"), obj("testing" to "maybe")) }
+            assertEquals("Batch export", log.edit(change.long("id"), obj("title" to "Rewritten")).str("title"))
             assertEquals(1L, log.app(id).long("needs"))
             val failed = log.edit(change.long("id"), obj("testing" to "failed", "note" to "Crashes on 4K frames"))
             assertEquals("Crashes on 4K frames", failed.str("note")); assertTrue(failed.long("testedAt") > 0)
@@ -98,17 +99,23 @@ class AppLogTest {
             assertEquals(HttpStatusCode.Unauthorized, client.get("/api/apps").status)
             assertEquals(HttpStatusCode.Unauthorized, client.get("/api/changes").status)
             val token = db.newSession(); val cookie = "admin_session=$token"
-            val body = obj("app" to 1, "day" to "2026-11-13", "title" to "Widget refresh").toString()
-            assertEquals(HttpStatusCode.Forbidden, client.post("/api/changes") { header(HttpHeaders.Cookie, cookie); header("Origin", "https://admin.test"); header("X-Admin-Request", "1"); setBody(body) }.status)
-            val created = client.post("/api/changes") {
+            AppLog(db).import(obj("repo" to "TarasOsiris/caption-bro", "commits" to listOf(commit('c', "Widget refresh"))))
+            val id = AppLog(db).changes(1, 10).single().long("id")
+            val body = obj("testing" to "passed", "note" to "Checked on iPhone").toString()
+            assertEquals(HttpStatusCode.Forbidden, client.post("/api/changes/$id") { header(HttpHeaders.Cookie, cookie); header("Origin", "https://admin.test"); header("X-Admin-Request", "1"); setBody(body) }.status)
+            val manual = client.post("/api/changes") {
+                header(HttpHeaders.Cookie, cookie); header("Origin", "https://admin.test"); header("X-Admin-Request", "1"); header("X-CSRF-Token", digest("csrf:$token"))
+                contentType(ContentType.Application.Json); setBody(obj("app" to 1, "day" to "2026-11-13", "title" to "Manual").toString())
+            }
+            assertEquals(HttpStatusCode.MethodNotAllowed, manual.status)
+            val saved = client.post("/api/changes/$id") {
                 header(HttpHeaders.Cookie, cookie); header("Origin", "https://admin.test"); header("X-Admin-Request", "1"); header("X-CSRF-Token", digest("csrf:$token"))
                 contentType(ContentType.Application.Json); setBody(body)
             }
-            assertEquals(HttpStatusCode.OK, created.status, created.bodyAsText())
+            assertEquals(HttpStatusCode.OK, saved.status, saved.bodyAsText())
             val apps = Json.parseToJsonElement(client.get("/api/apps") { header(HttpHeaders.Cookie, cookie) }.bodyAsText()).jsonObject["apps"]!!.jsonArray
-            assertEquals(1L, apps.first { it.jsonObject.long("id") == 1L }.jsonObject.long("needs"))
-            val listed = client.get("/api/changes?app=1") { header(HttpHeaders.Cookie, cookie) }.bodyAsText()
-            assertContains(listed, "Widget refresh")
+            assertEquals(0L, apps.first { it.jsonObject.long("id") == 1L }.jsonObject.long("needs"))
+            assertContains(client.get("/api/changes?app=1") { header(HttpHeaders.Cookie, cookie) }.bodyAsText(), "Checked on iPhone")
         }
         dir.toFile().deleteRecursively()
     }
@@ -129,9 +136,9 @@ class AppLogTest {
             assertEquals(listOf("ios", "mac", "android"), captions["platformKeys"]!!.jsonArray.map { it.jsonPrimitive.content })
             log.import(obj("repo" to "TarasOsiris/caption-bro", "commits" to listOf(commit('f', "Give the Mac timeline a travelling playhead").let { JsonObject(it + ("hints" to JsonArray(listOf(JsonPrimitive("apple"))))) })))
             assertEquals("mac", log.changes(captions.long("id"), 10).single().str("platforms"))
-            val manual = log.log(obj("app" to captions.long("id"), "day" to "2026-11-13", "title" to "Android export", "platforms" to listOf("android")))
-            assertEquals("android", manual.str("platforms"))
-            assertFailsWith<IllegalArgumentException> { log.log(obj("app" to log.apps().first { it.str("name") == "Tennis Tracker" }.long("id"), "day" to "2026-11-13", "title" to "Mac only", "platforms" to listOf("mac"))) }
+            val tagged = log.changes(captions.long("id"), 10).single().long("id")
+            assertEquals("ios,mac", log.edit(tagged, obj("platforms" to listOf("mac", "ios"))).str("platforms"))
+            assertFailsWith<IllegalArgumentException> { log.edit(tagged, obj("platforms" to listOf("windows"))) }
         }
     }
 

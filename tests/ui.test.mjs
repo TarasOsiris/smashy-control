@@ -278,15 +278,15 @@ test('app pages show per-platform release status, full messages and send testing
   await until(()=>/Marked as tested/.test(w.document.querySelector('#toast').textContent)&&!w.document.querySelector('#testing-11').disabled);
  }finally{dom.window.close();}
 });
-test('logging a change preselects the app and its platforms and posts the entry',async()=>{
- const {w,dom,control,calls}=setup('#apps?app=captions-bro&platform=android');withApps(control);try{
-  await ready(w,'[data-change-form="1"]');click(w,'[data-change-form="1"]');assert.equal(w.document.querySelector('#feature-dialog').open,true);
-  const form=w.document.querySelector('#change-form');assert.equal(form.elements.app.value,'1');
-  assert.deepEqual([...form.querySelectorAll('[name="platforms"]:checked')].map(e=>e.value),['android']);
-  form.elements.title.value='Widget refresh';form.elements.needs.checked=false;
+test('changes come only from imports: no manual logging, and the editor sets testing, notes and platforms',async()=>{
+ const {w,dom,control,calls}=setup('#apps?app=captions-bro');withApps(control);try{
+  await ready(w,'[data-edit-change="11"]');assert.equal(w.document.querySelector('[data-change-form]'),null);assert.equal(w.document.querySelector('.app-stats'),null);
+  click(w,'[data-edit-change="11"]');const form=w.document.querySelector('#edit-change-form');assert.ok(form);assert.equal(form.elements.title,undefined);
+  assert.match(w.document.querySelector('.change-summary').textContent,/Line 8/);assert.deepEqual([...form.querySelectorAll('[name="platforms"]:checked')].map(e=>e.value),['ios']);
+  form.elements.testing.value='failed';form.elements.note.value='Crashes on iPad';form.querySelector('[value="mac"]').checked=true;
   form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
-  await until(()=>calls.some(c=>c.path==='/api/changes'&&c.options.method==='POST'));const body=JSON.parse(calls.find(c=>c.path==='/api/changes').options.body);
-  assert.equal(body.app,1);assert.equal(body.title,'Widget refresh');assert.equal(body.testing,'none');assert.deepEqual(body.platforms,['android']);assert.match(body.day,/^\d{4}-\d{2}-\d{2}$/);
+  await until(()=>calls.some(c=>c.path==='/api/changes/11'&&c.options.method==='POST'));
+  assert.deepEqual(JSON.parse(calls.find(c=>c.path==='/api/changes/11').options.body),{platforms:['ios','mac'],testing:'failed',note:'Crashes on iPad'});
   await until(()=>!w.document.querySelector('#feature-dialog').open,'Dialog stayed open');
  }finally{dom.window.close();}
 });
