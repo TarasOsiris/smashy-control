@@ -14,6 +14,8 @@ A private owner dashboard for all resources in this Coolify team, with a dedicat
 - Monitoring: minute-by-minute Coolify runtime health, seven days of host CPU/memory/disk history, deduplicated error-line observations, incidents and Telegram operator alerts.
 - Encrypted admin database snapshots, scheduled retention, isolated restore rehearsals, downloads and private GitHub off-server copies.
 - Automatic deployments of tested main-branch GitHub releases, source/checksum verification, local and HTTPS health checks, and automatic fallback to the previous image.
+- Navigation keeps the app log (home page, with each app and its store icon in the sidebar) separate from Coolify infrastructure (overview, projects, operations, monitoring, backups) and bot administration.
+- Light and dark themes: every color is a theme token in `app.css`; the page follows the system setting until the topbar switch picks System, Light or Dark. `theme.js` applies a saved choice before first paint (an external script, so the strict CSP stays intact).
 - Responsive mobile project cards, larger touch controls, keyboard-accessible navigation and dialogs, visible connection errors, and retained last-known data when a service cannot refresh. Stale claims cannot be decided until the bot reconnects.
 - Single owner account, PBKDF2 password hashing, hashed session tokens, 12-hour sessions, global verification throttling, strict origin checks, CSRF protection and an audit trail. Optional TOTP two-factor sign-in with replay protection, one-use recovery codes and password recovery.
 
@@ -48,7 +50,9 @@ Store access is configured on the host in `~/.config/smashy-control/stores.json`
  "play":{"service_account_path":"~/.secrets/app-stores/google-play-service-account.json"}}
 ```
 
-Without that file, release import is skipped. Signing uses the host's `python3-jwt` and `python3-cryptography`. Each app stores its App Store app ID (the number in its App Store link) and Google Play package; edit them in the app's Edit dialog. Container commands: `--app-repos`, `--changes-import` (JSON stdin), `--app-stores`, `--releases-import` (JSON stdin).
+- **Icons** (daily): each app's icon from its public App Store listing (iTunes lookup), or its Google Play listing when there is no App Store ID, stored as a small data URI because the CSP allows only `data:` images.
+
+Without that file, release import is skipped. Signing uses the host's `python3-jwt` and `python3-cryptography`. Each app stores its App Store app ID (the number in its App Store link) and Google Play package; edit them in the app's Edit dialog. Container commands: `--app-repos`, `--changes-import` (JSON stdin), `--app-stores`, `--releases-import` (JSON stdin), `--app-icon` (JSON stdin).
 
 ## Coolify on this host
 

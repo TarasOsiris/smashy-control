@@ -24,8 +24,8 @@ function setup(hash='',signedIn=true,options={}){
  w.eval(script);return {w,dom,calls,control,intervals};
 }
 test('overview renders real resource state, and filtering finds stopped projects',async()=>{
- const {w,dom}=setup();try{
- await ready(w,'.stats');assert.match(w.document.querySelector('#main').textContent,/Workspace overview/);assert.match(w.document.querySelector('#main').textContent,/Legacy site/);
+ const {w,dom}=setup('#overview');try{
+ await ready(w,'.stats');assert.match(w.document.querySelector('#main').textContent,/Infrastructure overview/);assert.equal(w.document.querySelector('#crumb-root').textContent,'Infrastructure');assert.match(w.document.querySelector('#main').textContent,/Legacy site/);
  w.location.hash='projects';await ready(w,'#search');const input=w.document.querySelector('#search');input.value='Legacy';input.dispatchEvent(new w.Event('input',{bubbles:true}));assert.equal(w.document.querySelectorAll('.resource-row').length,1);assert.match(w.document.querySelector('.resource-row').textContent,/Stopped/);
  }finally{dom.window.close();}
 });
@@ -67,7 +67,7 @@ test('project filters restore from URLs, clear together and search project notes
  }finally{dom.window.close();}
 });
 test('overview status shortcuts and global keyboard search expose useful filters',async()=>{
- const {w,dom}=setup();try{
+ const {w,dom}=setup('#overview');try{
   await ready(w,'.overview-stats');click(w,'.overview-stats a[href="#projects?status=attention"]');await ready(w,'#status-filter');assert.equal(w.document.querySelector('#status-filter').value,'attention');assert.equal(w.document.querySelectorAll('.resource-row').length,1);
   w.location.hash='settings';await ready(w,'#password-form');w.document.dispatchEvent(new w.KeyboardEvent('keydown',{key:'k',ctrlKey:true,bubbles:true}));await until(()=>w.document.activeElement.id==='search');assert.match(w.location.hash,/status=attention/);
  }finally{dom.window.close();}
@@ -119,7 +119,7 @@ test('uncertain action results remain visible and cannot be blindly resubmitted'
  }finally{dom.window.close();}
 });
 test('mobile navigation locks the background and closes with Escape and the backdrop',async()=>{
- const {w,dom}=setup('',true,{mobile:true});try{
+ const {w,dom}=setup('#overview',true,{mobile:true});try{
   await ready(w,'.stats');click(w,'#menu');assert.equal(w.document.querySelector('#menu').getAttribute('aria-expanded'),'true');assert.equal(w.document.activeElement.id,'nav-close');assert.equal(w.document.querySelector('.main-wrap').inert,true);assert.equal(w.document.querySelector('#nav-backdrop').hidden,false);
   w.document.dispatchEvent(new w.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));assert.equal(w.document.querySelector('#menu').getAttribute('aria-expanded'),'false');assert.equal(w.document.querySelector('.main-wrap').inert,false);assert.equal(w.document.activeElement.id,'menu');
   click(w,'#menu');click(w,'#nav-backdrop');assert.equal(w.document.querySelector('#sidebar').classList.contains('open'),false);assert.equal(w.document.querySelector('#sidebar').inert,true);
@@ -234,7 +234,7 @@ test('verification throttling shows retry countdown without spending more attemp
 });
 
 const appList={platforms:['iPhone','iPad','Watch','Mac','Android','Windows','Linux','Web'],apps:[
- {id:1,slug:'captions-bro',name:'Captions Bro',platforms:['iPhone','iPad','Mac','Android'],platformKeys:['ios','mac','android'],repos:['TarasOsiris/caption-bro'],website:'https://captionsbro.app/',appStore:'',playStore:'',ascId:'6770987720',playPackage:'com.smashyapps.captionsbro',created:1,total:3,needs:2,failed:0,lastAt:Date.now()},
+ {id:1,slug:'captions-bro',name:'Captions Bro',platforms:['iPhone','iPad','Mac','Android'],platformKeys:['ios','mac','android'],repos:['TarasOsiris/caption-bro'],website:'https://captionsbro.app/',appStore:'',playStore:'',ascId:'6770987720',playPackage:'com.smashyapps.captionsbro',icon:'data:image/png;base64,iVBORw0KGgo=',iconAt:1,created:1,total:3,needs:2,failed:0,lastAt:Date.now()},
  {id:2,slug:'screenshot-bro-win',name:'Screenshot Bro Windows',platforms:['Windows'],platformKeys:['windows'],repos:[],website:'',appStore:'',playStore:'',ascId:'',playPackage:'',created:1,total:1,needs:0,failed:1,lastAt:Date.now()-86400000*3}]};
 const longDetails=Array.from({length:8},(_,i)=>`Line ${i+1} of the full commit message`).join('\n');
 const changeList=()=>({changes:[
@@ -249,9 +249,10 @@ const releaseList=()=>({releases:[
  events:[{id:21,releaseId:2,at:Date.now()-60000,status:'WAITING_FOR_REVIEW',first:0,dated:1,appId:1,platform:'ios',store:'app_store',track:'App Store',version:'1.12',build:'',url:'https://appstoreconnect.apple.com/apps/6770987720/distribution'},
   {id:22,releaseId:3,at:Date.now()-2*86400000,status:'completed',first:1,dated:0,appId:1,platform:'android',store:'play',track:'production',version:'0.1.18',build:'27',url:''}]});
 function withApps(control){control.handler=path=>{if(path==='/api/apps')return response(structuredClone(appList));if(path.startsWith('/api/changes?'))return response(changeList());if(path.startsWith('/api/releases'))return response(releaseList());if(path==='/api/changes'||path.startsWith('/api/changes/'))return response({id:99,ok:true,updated:1});};}
-test('apps dashboard shows every app, live versions and an escaped log separated by platform',async()=>{
- const {w,dom,control}=setup('#apps');withApps(control);try{
-  await ready(w,'.app-card');assert.equal(w.document.querySelectorAll('.app-card').length,2);
+test('apps dashboard is the home page with store icons, live versions and an escaped log separated by platform',async()=>{
+ const {w,dom,control}=setup('');withApps(control);try{
+  await ready(w,'.app-card');assert.equal(w.document.querySelector('#crumb-root').textContent,'Apps');
+  assert.equal(w.document.querySelectorAll('#apps-nav .app-nav-link').length,2);assert.equal(w.document.querySelector('.app-card .app-icon img').getAttribute('src'),'data:image/png;base64,iVBORw0KGgo=');assert.ok(w.document.querySelector('#apps-nav .app-icon-fallback'));assert.equal(w.document.querySelectorAll('.app-card').length,2);
   assert.equal(w.document.querySelector('#apps-count').textContent,'2');
   assert.match(w.document.querySelector('.app-card .live-versions').textContent,/iOS 1\.11.*Android 0\.1\.18/);
   assert.equal(w.document.querySelector('.change-list img'),null);assert.match(w.document.querySelector('.change-list').textContent,/<img src=x/);
@@ -265,7 +266,7 @@ test('apps dashboard shows every app, live versions and an escaped log separated
 });
 test('app pages show per-platform release status, full messages and send testing changes with csrf',async()=>{
  const {w,dom,control,calls}=setup('#apps?app=captions-bro');withApps(control);try{
-  await ready(w,'.platform-card');assert.equal(w.document.querySelector('#crumb').textContent,'Apps / Captions Bro');
+  await ready(w,'.platform-card');assert.equal(w.document.querySelector('#crumb-root').textContent,'Apps');assert.equal(w.document.querySelector('#crumb').textContent,'Captions Bro');assert.ok(w.document.querySelector('#apps-nav .app-nav-link.active'));
   assert.equal(w.document.querySelectorAll('.platform-card').length,3);const ios=w.document.querySelector('.platform-card[data-platform="ios"]').textContent;
   assert.match(ios,/Live1\.11/);assert.match(ios,/Next1\.12/);assert.match(ios,/1 change to test/);
   assert.ok(w.document.querySelector('#details-11.clamped'));click(w,'[data-expand="11"]');assert.equal(w.document.querySelector('#details-11.clamped'),null);assert.match(w.document.querySelector('#details-11').textContent,/Line 8/);
@@ -287,5 +288,13 @@ test('logging a change preselects the app and its platforms and posts the entry'
   await until(()=>calls.some(c=>c.path==='/api/changes'&&c.options.method==='POST'));const body=JSON.parse(calls.find(c=>c.path==='/api/changes').options.body);
   assert.equal(body.app,1);assert.equal(body.title,'Widget refresh');assert.equal(body.testing,'none');assert.deepEqual(body.platforms,['android']);assert.match(body.day,/^\d{4}-\d{2}-\d{2}$/);
   await until(()=>!w.document.querySelector('#feature-dialog').open,'Dialog stayed open');
+ }finally{dom.window.close();}
+});
+test('theme switch cycles system, light and dark and remembers the choice',async()=>{
+ const {w,dom,control}=setup('#apps');withApps(control);try{
+  await ready(w,'.app-card');const root=w.document.documentElement;assert.equal(root.getAttribute('data-theme'),null);assert.match(w.document.querySelector('#theme-toggle').getAttribute('aria-label'),/match system\. Switch to light/);
+  click(w,'#theme-toggle');assert.equal(root.getAttribute('data-theme'),'light');assert.equal(w.localStorage.getItem('theme'),'light');
+  click(w,'#theme-toggle');assert.equal(root.getAttribute('data-theme'),'dark');assert.equal(w.localStorage.getItem('theme'),'dark');
+  click(w,'#theme-toggle');assert.equal(root.getAttribute('data-theme'),null);assert.equal(w.localStorage.getItem('theme'),null);
  }finally{dom.window.close();}
 });

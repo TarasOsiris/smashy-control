@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Operator-side release deployer, metrics collector, encrypted backup uploader and app log importer (GitHub commits, App Store Connect, Google Play). No credentials enter the image."""
-import datetime,fcntl,hashlib,json,os,pathlib,re,shutil,subprocess,tarfile,tempfile,time,urllib.error,urllib.parse,urllib.request
+import base64,datetime,fcntl,hashlib,json,os,pathlib,re,shutil,subprocess,tarfile,tempfile,time,urllib.error,urllib.parse,urllib.request
 ROOT=pathlib.Path(__file__).resolve().parent.parent
 DEPLOY=json.loads((ROOT/'deployment.json').read_text())
 REPO='TarasOsiris/smashy-control'
@@ -186,13 +186,47 @@ def releases(state,now=None):
   if items:cli('--releases-import',data=json.dumps({'app':app['id'],'releases':items}))
  state['releases_at']=now
  if failed:raise RuntimeError('Release import failed for '+', '.join(failed))
+ICONS_EVERY=86400
+def download(url,limit=1_000_000):
+ request=urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0 (X11; Linux x86_64) SmashyControl/1.0'})
+ with urllib.request.urlopen(request,timeout=30) as response:
+  data=response.read(limit+1)
+  if len(data)>limit:raise ValueError('Download too large')
+  return data
+def icon_url(app):
+ """A small icon from the public App Store listing, or the Google Play listing's preview image."""
+ if app.get('ascId') and re.fullmatch(r'[0-9]{1,15}',app['ascId']):
+  for country in ('us','gb','ua'):
+   results=json.loads(download('https://itunes.apple.com/lookup?id='+app['ascId']+'&country='+country)).get('results',[])
+   if results and results[0].get('artworkUrl512'):return re.sub(r'/\d+x\d+bb\.\w+$','/160x160bb.jpg',results[0]['artworkUrl512'])
+ if app.get('playPackage') and re.fullmatch(r'[A-Za-z0-9_.]{1,150}',app['playPackage']):
+  page=download('https://play.google.com/store/apps/details?id='+app['playPackage']+'&hl=en',3_000_000).decode('utf-8','replace')
+  found=re.search(r'<meta property="og:image" content="(https://play-lh\.googleusercontent\.com/[^"]+)"',page)
+  if found:return re.sub(r'=[^/=]*$','',found.group(1))+'=s160'
+ return None
+def icons(state,now=None):
+ """Refresh every app's icon once a day."""
+ now=time.time() if now is None else now
+ if now-state.get('icons_at',0)<ICONS_EVERY:return
+ failed=[]
+ for app in json.loads(cli('--app-stores'))['apps']:
+  try:
+   url=icon_url(app)
+   if not url:continue
+   data=download(url,150_000)
+   kind='png' if data.startswith(b'\x89PNG') else 'jpeg' if data.startswith(b'\xff\xd8') else 'webp' if data[8:12]==b'WEBP' else None
+   if not kind:raise ValueError('Not an image')
+   cli('--app-icon',data=json.dumps({'app':app['id'],'icon':'data:image/'+kind+';base64,'+base64.b64encode(data).decode()}))
+  except (urllib.error.URLError,ValueError,KeyError,OSError,subprocess.CalledProcessError):failed.append(str(app.get('id')))
+ state['icons_at']=now
+ if failed:raise RuntimeError('Icon refresh failed for apps '+', '.join(failed))
 def main():
  with (STATE/'lock').open('w') as lock:
   try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
   except BlockingIOError:return
   state_path=STATE/'maintenance.json';state=json.loads(state_path.read_text()) if state_path.exists() else {}
   errors=[]
-  for label,task in [('deployment',lambda:deploy(state)),('metrics',metrics),('backup-upload',backups),('commit-import',lambda:changes(state)),('release-import',lambda:releases(state))]:
+  for label,task in [('deployment',lambda:deploy(state)),('metrics',metrics),('backup-upload',backups),('commit-import',lambda:changes(state)),('release-import',lambda:releases(state)),('icons',lambda:icons(state))]:
    try:task()
    except Exception as error:errors.append(label+': '+type(error).__name__)
   temp=STATE/'state.tmp';temp.write_text(json.dumps(state));temp.replace(state_path)

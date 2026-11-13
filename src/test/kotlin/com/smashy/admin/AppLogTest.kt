@@ -13,6 +13,14 @@ class AppLogTest {
     private fun commit(sha: Char, message: String, date: String = "2026-11-13T09:30:00Z", parents: Int = 1) =
         obj("sha" to sha.toString().repeat(40), "message" to message, "date" to date, "parents" to parents)
 
+    @Test fun `apps created before icons existed gain the icon columns`() {
+        val dir = Files.createTempDirectory("app-migrate"); val path = dir.resolve("admin.db").toString()
+        try {
+            Store(path).use { db -> db.execute("CREATE TABLE apps(id INTEGER PRIMARY KEY, slug TEXT NOT NULL UNIQUE, name TEXT NOT NULL, platforms TEXT NOT NULL DEFAULT '', repos TEXT NOT NULL DEFAULT '', website TEXT NOT NULL DEFAULT '', app_store TEXT NOT NULL DEFAULT '', play_store TEXT NOT NULL DEFAULT '', asc_id TEXT NOT NULL DEFAULT '', play_package TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL)") }
+            Store(path).use { db -> val log = AppLog(db); assertEquals(5, log.apps().size); assertEquals("", log.apps().first().str("icon")) }
+        } finally { dir.toFile().deleteRecursively() }
+    }
+
     @Test fun `mobile apps are seeded once and stay deleted`() {
         val dir = Files.createTempDirectory("app-seed"); val path = dir.resolve("admin.db").toString()
         try {
@@ -132,6 +140,10 @@ class AppLogTest {
             val log = AppLog(db)
             val captions = log.apps().first { it.str("name") == "Captions Bro" }.long("id")
             assertTrue(log.storeIds().any { it.str("ascId") == "6770987720" && it.str("playPackage") == "com.smashyapps.captionsbro" })
+            val jpeg = "data:image/jpeg;base64," + java.util.Base64.getEncoder().encodeToString(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 1, 2))
+            log.setIcon(obj("app" to captions, "icon" to jpeg)); assertEquals(jpeg, log.app(captions).str("icon")); assertTrue(log.app(captions).long("iconAt") > 0)
+            assertFailsWith<IllegalArgumentException> { log.setIcon(obj("app" to captions, "icon" to "data:image/png;base64,AAAAAAAAAAAAAA==")) }
+            assertFailsWith<IllegalArgumentException> { log.setIcon(obj("app" to captions, "icon" to "https://example.com/icon.png")) }
             fun version(status: String) = obj("key" to "asv:abc", "platform" to "ios", "store" to "app_store", "track" to "App Store", "version" to "1.12", "status" to status, "at" to 1_700_000_000_000L)
             val play = obj("key" to "play:production:27", "platform" to "android", "store" to "play", "track" to "production", "version" to "0.1.18", "build" to "27", "status" to "completed")
             assertEquals(2, log.importReleases(obj("app" to captions, "releases" to listOf(version("PREPARE_FOR_SUBMISSION"), play, obj("key" to "x", "platform" to "vision", "store" to "app_store", "status" to "A")))))

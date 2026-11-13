@@ -80,6 +80,10 @@ class AppLog(private val db: Store) {
         db.execute("CREATE TABLE IF NOT EXISTS apps(id INTEGER PRIMARY KEY, slug TEXT NOT NULL UNIQUE, name TEXT NOT NULL, platforms TEXT NOT NULL DEFAULT '', repos TEXT NOT NULL DEFAULT '', website TEXT NOT NULL DEFAULT '', app_store TEXT NOT NULL DEFAULT '', play_store TEXT NOT NULL DEFAULT '', asc_id TEXT NOT NULL DEFAULT '', play_package TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS app_changes(id INTEGER PRIMARY KEY, app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, day TEXT, at INTEGER NOT NULL, title TEXT NOT NULL, details TEXT NOT NULL DEFAULT '', platforms TEXT NOT NULL DEFAULT '', source TEXT NOT NULL, repo TEXT NOT NULL DEFAULT '', sha TEXT, url TEXT NOT NULL DEFAULT '', testing TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', tested_at INTEGER, hidden INTEGER NOT NULL DEFAULT 0, UNIQUE(app_id, sha))")
         db.execute("CREATE INDEX IF NOT EXISTS app_changes_by_app ON app_changes(app_id, at)")
+        // Columns added after the first release of this table.
+        val appColumns = db.rows("PRAGMA table_info(apps)").map { it.str("name") }
+        if ("icon" !in appColumns) db.execute("ALTER TABLE apps ADD COLUMN icon TEXT NOT NULL DEFAULT ''")
+        if ("icon_at" !in appColumns) db.execute("ALTER TABLE apps ADD COLUMN icon_at INTEGER NOT NULL DEFAULT 0")
         db.execute("CREATE TABLE IF NOT EXISTS app_releases(id INTEGER PRIMARY KEY, app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, key TEXT NOT NULL, platform TEXT NOT NULL, store TEXT NOT NULL, track TEXT NOT NULL DEFAULT '', version TEXT NOT NULL DEFAULT '', build TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, url TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, updated INTEGER NOT NULL, UNIQUE(app_id, key))")
         db.execute("CREATE TABLE IF NOT EXISTS app_release_events(id INTEGER PRIMARY KEY, release_id INTEGER NOT NULL REFERENCES app_releases(id) ON DELETE CASCADE, at INTEGER NOT NULL, status TEXT NOT NULL, first INTEGER NOT NULL, dated INTEGER NOT NULL)")
         db.execute("CREATE INDEX IF NOT EXISTS app_release_events_by_time ON app_release_events(at)")
@@ -119,11 +123,12 @@ class AppLog(private val db: Store) {
         put("repos", JsonArray(split(row.str("repos")).map(::JsonPrimitive)))
         put("website", row.str("website")); put("appStore", row.str("app_store")); put("playStore", row.str("play_store"))
         put("ascId", row.str("asc_id")); put("playPackage", row.str("play_package")); put("created", row.long("created"))
+        put("icon", row.str("icon")); put("iconAt", row.long("icon_at"))
         listOf("total", "needs", "failed", "lastAt").forEach { k -> put(k, row[k] ?: JsonPrimitive(0)) }
     }
 
     fun apps(): List<JsonObject> = db.rows(
-        "SELECT a.*, COUNT(c.id) total, COALESCE(SUM(c.testing='needs'),0) needs, COALESCE(SUM(c.testing='failed'),0) failed, COALESCE(MAX(c.at),0) lastAt " +
+        "SELECT a.id, a.slug, a.name, a.platforms, a.repos, a.website, a.app_store, a.play_store, a.asc_id, a.play_package, a.created, a.icon, a.icon_at, COUNT(c.id) total, COALESCE(SUM(c.testing='needs'),0) needs, COALESCE(SUM(c.testing='failed'),0) failed, COALESCE(MAX(c.at),0) lastAt " +
             "FROM apps a LEFT JOIN app_changes c ON c.app_id=a.id AND c.hidden=0 GROUP BY a.id ORDER BY a.name COLLATE NOCASE"
     ).map(::shape)
 
@@ -232,6 +237,17 @@ class AppLog(private val db: Store) {
             )
         }
         return added
+    }
+
+    /** Store the app's icon, fetched from its store listing by the host, as a small data URI (the page's CSP allows only data: images). */
+    fun setIcon(value: JsonObject) {
+        val appId = value.long("app"); val icon = value.str("icon")
+        val match = Regex("data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)").matchEntire(icon) ?: throw IllegalArgumentException("Icons must be PNG, JPEG or WebP data.")
+        require(icon.length <= 200_000) { "Icon is too large." }
+        val bytes = java.util.Base64.getDecoder().decode(match.groupValues[2])
+        val magic = when (match.groupValues[1]) { "png" -> bytes.size > 8 && bytes[0] == 0x89.toByte() && bytes[1] == 'P'.code.toByte(); "jpeg" -> bytes.size > 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte(); else -> bytes.size > 12 && String(bytes, 8, 4) == "WEBP" }
+        require(magic) { "Icon data does not match its type." }
+        if (db.execute("UPDATE apps SET icon=?, icon_at=? WHERE id=?", icon, System.currentTimeMillis(), appId) != 1) throw NoSuchElementException("App not found.")
     }
 
     /** Store identifiers of every app, for the host release importer. */

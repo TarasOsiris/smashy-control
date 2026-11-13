@@ -164,7 +164,7 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
         get("/") { call.respondText(javaClass.getResource("/web/index.html")!!.readText(),ContentType.Text.Html) }
         get("/assets/{file}") {
             val name=call.parameters["file"].orEmpty()
-            val type=when(name) { "app.js" -> ContentType.Application.JavaScript; "app.css" -> ContentType.Text.CSS; "inter.woff2" -> ContentType("font","woff2"); "favicon.svg" -> ContentType.Image.SVG; else -> null }
+            val type=when(name) { "app.js","theme.js" -> ContentType.Application.JavaScript; "app.css" -> ContentType.Text.CSS; "inter.woff2" -> ContentType("font","woff2"); "favicon.svg" -> ContentType.Image.SVG; else -> null }
             if(type == null) call.respondText("Not found",status=HttpStatusCode.NotFound)
             else call.respondBytes(javaClass.getResourceAsStream("/web/$name")!!.readBytes(),type)
         }
@@ -192,6 +192,7 @@ fun main(args: Array<String>) {
         store.execute("INSERT INTO operations(id,uuid,action,at,updated,status,detail) VALUES(?,?,?,?,?,?,?)",java.util.UUID.randomUUID().toString(),env["SELF_RESOURCE_UUID"].orEmpty(),"auto-deploy",System.currentTimeMillis(),System.currentTimeMillis(),b.str("status"),"${b.str("commit").take(12)}: ${b.str("detail").take(400)}");store.close();return
     }
     if(args.firstOrNull()=="--app-repos"){println(obj("repos" to AppLog(store).repos()));store.close();return}
+    if(args.firstOrNull()=="--app-icon"){AppLog(store).setIcon(Json.parseToJsonElement(readln()).jsonObject);store.close();return}
     if(args.firstOrNull()=="--app-stores"){println(obj("apps" to AppLog(store).storeIds()));store.close();return}
     if(args.firstOrNull()=="--releases-import"){val events=AppLog(store).importReleases(Json.parseToJsonElement(readln()).jsonObject);println(obj("events" to events));store.close();return}
     if(args.firstOrNull()=="--changes-import"){val added=AppLog(store).import(Json.parseToJsonElement(readln()).jsonObject);println(obj("added" to added));store.close();return}

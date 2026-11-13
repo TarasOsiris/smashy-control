@@ -125,4 +125,21 @@ class CommitImportTest(unittest.TestCase):
                 maintenance.releases(state,now=5100);self.assertEqual(len(sent),1)
 
 
+class IconTest(unittest.TestCase):
+    def test_store_icons_are_downloaded_daily_as_data(self):
+        sent=[];urls=[]
+        def cli(*args,data=None):
+            if args==('--app-stores',):return json.dumps({'apps':[{'id':1,'ascId':'123','playPackage':''}]})
+            sent.append(json.loads(data));return ''
+        def download(url,limit=0):
+            urls.append(url)
+            if 'lookup' in url:return json.dumps({'results':[{'artworkUrl512':'https://is1.example/a/AppIcon.png/512x512bb.jpg'}]}).encode()
+            return b'\xff\xd8\xff\xe0icon'
+        with patch.object(maintenance,'cli',side_effect=cli),patch.object(maintenance,'download',side_effect=download):
+            state={};maintenance.icons(state,now=100_000)
+            self.assertEqual(urls[1],'https://is1.example/a/AppIcon.png/160x160bb.jpg')
+            self.assertEqual(sent,[{'app':1,'icon':'data:image/jpeg;base64,/9j/4Gljb24='}])
+            maintenance.icons(state,now=100_100);self.assertEqual(len(sent),1)
+
+
 if __name__=='__main__':unittest.main()
