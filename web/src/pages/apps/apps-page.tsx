@@ -20,8 +20,8 @@ import { useState } from "react"
 function RefreshButton() {
   const refresh = useRefreshAll(), toast = useToast(), [busy, setBusy] = useState(false)
   return (
-    <Button variant="outline" disabled={busy} onClick={async () => { setBusy(true); try { await refresh(); toast("Refreshed.") } catch (e) { toast((e as Error).message, true) } finally { setBusy(false) } }}>
-      <RefreshCw className={cn(busy && "animate-spin")} /> Refresh
+    <Button variant="outline" size="icon" aria-label="Refresh" title="Refresh" disabled={busy} onClick={async () => { setBusy(true); try { await refresh(); toast("Refreshed.") } catch (e) { toast((e as Error).message, true) } finally { setBusy(false) } }}>
+      <RefreshCw className={cn(busy && "animate-spin")} />
     </Button>
   )
 }
@@ -81,7 +81,7 @@ function Dashboard({ data }: { data: AppsData }) {
   const apps = data.apps.filter((a) => platform === "all" || a.platformKeys.includes(platform)), ids = new Set(apps.map((a) => a.id))
   return (
     <>
-      <PageHeader title="Apps" actions={<><RefreshButton />{isOwner && <AppFormDialog trigger={<Button><Plus /> Add app</Button>} />}</>} />
+      <PageHeader title="Apps" actions={<><RefreshButton />{isOwner && <AppFormDialog trigger={<Button aria-label="Add app"><Plus /><span className="hidden sm:inline">Add app</span></Button>} />}</>} />
       <nav aria-label="Apps" className="mb-6 flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none] sm:flex-wrap sm:overflow-visible sm:pb-0">{apps.map((a) => <AppCard key={a.id} app={a} data={data} />)}</nav>
       <LogToolbar platforms={keys} platform={platform} view={view} onPlatform={(p) => set({ platform: p })} onView={(v) => set({ show: v })} />
       <DailyLog key={`${platform}-${view}`} items={timeline(data, ids, platform, view)} data={data} perApp view={view} platform={platform} appIds={ids} />

@@ -38,6 +38,9 @@ describe("app log", () => {
     expect(rows.map((r) => r.at)).toEqual([...rows.map((r) => r.at)].sort((a, b) => b - a))
     const old = entries(byDay(timeline(d, new Set([1]), "all", "all")).find((g) => g.day === "2026-01-05")!.items)
     expect(old.map((r) => r.kind)).toEqual(["change", "minor"])
+    // "Nothing to test" commits fold in with the minor changes.
+    const quiet = entries([1, 2].map((i) => ({ kind: "change" as const, day: "2026-01-06", at: i, item: { ...d.changes[0], id: 100 + i, type: "ui", minor: false, details: "How to test: nothing to test — agent instructions" } })))
+    expect(quiet.map((r) => r.kind)).toEqual(["minor"])
     expect(old[1].kind === "minor" && old[1].items).toHaveLength(2)
     const direct = entries(timeline(d, new Set([1]), "mac", "releases")).find((r) => r.kind === "milestone")
     expect(direct?.kind === "milestone" && direct.item.notes).toMatch(/Faster export/)
@@ -45,6 +48,9 @@ describe("app log", () => {
   it("adds up a day for its header", () => {
     const d = data(), today = byDay(timeline(d, new Set([1]), "all", "all"))[0]
     expect(daySummary(today.items, d.purchases)).toMatchObject({ releases: 0, changes: 2, revenue: 50.94, subscribers: 1, cancellations: 1, incomplete: true })
+    d.customers.push({ ...d.customers[0], id: 99, kind: "purchase", product: "Pro Lifetime", period: "lifetime" })
+    const withPurchase = byDay(timeline(d, new Set([1]), "all", "all"))[0]
+    expect(daySummary(withPurchase.items, d.purchases)).toMatchObject({ subscribers: 1, purchases: 1 })
   })
   it("names customers and links them to RevenueCat", () => {
     expect(customerName("$RCAnonymousID:004264b7a623430aab5ad041d7e2348a")).toBe("#e2348a")

@@ -1,7 +1,7 @@
-import { useState, type ReactNode } from "react"
+import { createContext, useContext, useState, type ReactNode } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import {
-  Apple, ArrowRight, BadgeCheck, BadgeDollarSign, BookOpen, Bot, Bug, CheckCheck, ChevronDown, Circle, CircleCheck, CircleSlash, ClipboardList, Code, CreditCard, Download, ExternalLink, FlaskConical, Gauge, GitCommitHorizontal, MapPin,
+  Apple, ArrowRight, BadgeCheck, BadgeDollarSign, BookOpen, Bot, Bug, CheckCheck, ChevronDown, Circle, CircleCheck, ClipboardList, Code, CreditCard, Download, ExternalLink, FlaskConical, Gauge, GitCommitHorizontal, MapPin,
   Hourglass, Languages, Layers, Megaphone, Palette, Plane, Play, Repeat, RotateCcw, Rocket, Search, ShoppingBag, Sparkles, Tag, TestTubeDiagonal, TimerOff, Undo2, User, UserMinus, UserPlus, UserX, Wrench,
   type LucideIcon,
 } from "lucide-react"
@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { AppIcon } from "@/components/app-icon"
@@ -50,7 +51,7 @@ const CUSTOMER: Record<string, [string, LucideIcon, string, boolean]> = {
   new: ["New subscriber", UserPlus, GOOD, true],
   conversion: ["Trial converted", BadgeCheck, GOOD, true],
   renewal: ["Renewed", Repeat, GOOD, true],
-  purchase: ["Purchase", ShoppingBag, GOOD, true],
+  purchase: ["Bought", ShoppingBag, GOOD, true],
   cancel: ["Cancelled", UserX, WARN, false],
   trial_cancel: ["Trial cancelled", TimerOff, WARN, false],
   resume: ["Turned auto-renew back on", RotateCcw, INFO, false],
@@ -89,20 +90,27 @@ function useMark(id: number) {
 
 /* ---------- Timeline rows ---------- */
 
-/** One entry of the timeline: its time, a node on the line and the content. */
-function Row({ at, node, tint, children, last, approx }: { at: number | null; node: LucideIcon; tint: string; children: ReactNode; last?: boolean; approx?: ReactNode }) {
-  const Icon = node
+/** A row's time, for the details line on phones where there is no time column. */
+const RowTime = createContext<ReactNode>(null)
+function PhoneTime() {
+  const time = useContext(RowTime)
+  return time ? <span className="tabular-nums sm:hidden">{time}</span> : null
+}
+
+/** One entry of the timeline: its time, a node on the line (named by `label`) and the content. */
+function Row({ at, node, tint, children, last, approx, label }: { at: number | null; node: LucideIcon; tint: string; children: ReactNode; last?: boolean; approx?: ReactNode; label?: string }) {
+  const Icon = node, time = approx ?? (at ? clock(at) : "")
   return (
-    <li className="timeline-row relative grid grid-cols-[2.75rem_1.75rem_minmax(0,1fr)] gap-x-2 sm:grid-cols-[4.5rem_2rem_minmax(0,1fr)] sm:gap-x-3">
-      <span className="pt-1.5 text-right text-[11px] tabular-nums text-muted-foreground sm:whitespace-nowrap sm:text-xs">{approx ?? (at ? clock(at) : "")}</span>
+    <li className="timeline-row relative grid grid-cols-[1.75rem_minmax(0,1fr)] gap-x-3 sm:grid-cols-[4.25rem_2rem_minmax(0,1fr)]">
+      <span className="hidden pt-1.5 text-right text-xs whitespace-nowrap tabular-nums text-muted-foreground sm:block">{time}</span>
       <span className="relative flex justify-center">
         {!last && <span aria-hidden className="absolute top-2 -bottom-2 w-px bg-border" />}
         {/* The opaque backing keeps the line from showing through the tinted circle. */}
-        <span className="relative z-[1] rounded-full bg-background outline-4 outline-background">
-          <span className={cn("grid size-7 place-items-center rounded-full ring-1 ring-inset sm:size-8", tint)}><Icon className="size-3.5 sm:size-4" /></span>
+        <span className="relative z-[1] rounded-full bg-background outline-4 outline-background" title={label}>
+          <span className={cn("grid size-7 place-items-center rounded-full ring-1 ring-inset sm:size-8", tint)}><Icon className="size-3.5 sm:size-4" />{label && <span className="sr-only">{label}</span>}</span>
         </span>
       </span>
-      <div className={cn("min-w-0 pb-4", last && "pb-1")}>{children}</div>
+      <div className={cn("min-w-0 pb-4", last && "pb-1")}><RowTime.Provider value={time}>{children}</RowTime.Provider></div>
     </li>
   )
 }
@@ -127,63 +135,67 @@ function GuideCard({ guide }: { guide: TestGuide }) {
 
 function ChangeRow({ change, app, perApp, last, nested }: { change: Change; app?: App; perApp: boolean; last?: boolean; nested?: boolean }) {
   const mark = useMark(change.id), [open, setOpen] = useState(false), [testing, setTesting] = useState(false)
-  const [, Icon, tint] = TYPES[change.type] ?? TYPES.feature
-  const { text, guide } = splitGuide(change.details)
+  const [label, Icon, tint] = TYPES[change.type] ?? TYPES.feature
+  const { text, guide } = splitGuide(change.details), steps = guide && !guide.none ? guide : null
   const repo = app && app.repos.length > 1 ? `${change.repo.split("/")[1]} ` : ""
   const body = (
     <article data-change={change.id} className={cn("flex gap-2", change.marked && "opacity-70")}>
       <div className="min-w-0 flex-1 pt-1">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          {!nested && <TypeBadge type={change.type} />}
-          <strong className={cn("font-medium leading-snug", change.marked && "text-muted-foreground")}>{change.title}</strong>
+        <strong className={cn("block font-medium leading-snug", change.marked && "text-muted-foreground")}>{change.title}</strong>
+        {steps && (
+          <button type="button" data-guide={change.id} aria-expanded={testing} onClick={() => setTesting(!testing)}
+            className="mt-1 flex max-w-full items-center gap-1.5 rounded-md text-left text-sm text-sky-700 hover:underline dark:text-sky-300">
+            <FlaskConical className="size-4 shrink-0" /><span className="shrink-0 font-medium">How to test</span>
+            {steps.where[0] && <span className="min-w-0 truncate text-muted-foreground">· {steps.where[0]}</span>}
+            <ChevronDown className={cn("size-4 shrink-0 transition-transform", testing && "rotate-180")} />
+          </button>
+        )}
+        {steps && testing && <GuideCard guide={steps} />}
+        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+          {nested ? <span className="tabular-nums">{clock(change.at)}</span> : <PhoneTime />}
+          {nested && <TypeBadge type={change.type} />}
+          {perApp && <AppTag app={app} />}
+          {platformsOf(change).map((p) => <PlatformChip key={p} platform={p} />)}
+          {change.author && (
+            <span className="author inline-flex items-center gap-1" title={change.coauthors ? `${change.author} with ${change.coauthors}` : "Author"}>
+              <User className="size-3.5" />{change.author}{change.coauthors && <Bot aria-label={`with ${change.coauthors}`} className="size-3.5" />}
+            </span>
+          )}
+          {change.source === "git" && <a className="inline-flex items-center gap-1 hover:text-foreground" href={change.url} target="_blank" rel="noopener noreferrer" title="Open commit on GitHub"><GitCommitHorizontal className="size-3.5" />{repo}{change.sha?.slice(0, 7)}</a>}
           {text && (
-            <button type="button" data-expand={change.id} aria-expanded={open} aria-label={`${open ? "Hide" : "Show"} details`} onClick={() => setOpen(!open)} className="rounded text-muted-foreground hover:text-foreground">
-              <ChevronDown className={cn("size-4 transition-transform", open && "rotate-180")} />
+            <button type="button" data-expand={change.id} aria-expanded={open} onClick={() => setOpen(!open)} className="inline-flex items-center gap-0.5 rounded hover:text-foreground">
+              {open ? "Hide details" : "Details"}<ChevronDown className={cn("size-3.5 transition-transform", open && "rotate-180")} />
             </button>
           )}
         </div>
         {text && open && <p id={`details-${change.id}`} className="mt-1.5 whitespace-pre-line rounded-md bg-muted/50 px-3 py-2 text-sm text-muted-foreground">{text}</p>}
-        {guide && !guide.none && (
-          <button type="button" data-guide={change.id} aria-expanded={testing} onClick={() => setTesting(!testing)}
-            className="mt-1.5 flex max-w-full items-center gap-1.5 rounded-md text-left text-sm text-sky-700 hover:underline dark:text-sky-300">
-            <FlaskConical className="size-4 shrink-0" /><span className="shrink-0 font-medium">How to test</span>
-            {guide.where[0] && <span className="min-w-0 truncate text-muted-foreground">· {guide.where[0]}</span>}
-            <ChevronDown className={cn("size-4 shrink-0 transition-transform", testing && "rotate-180")} />
-          </button>
-        )}
-        {guide && !guide.none && testing && <GuideCard guide={guide} />}
-        {guide?.none && <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground"><CircleSlash className="size-3.5" />Nothing to test: {guide.none}</p>}
-        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-          {perApp && <AppTag app={app} />}
-          {platformsOf(change).map((p) => <PlatformChip key={p} platform={p} />)}
-          {change.author && <span className="author inline-flex items-center gap-1" title="Author"><User className="size-3.5" />{change.author}</span>}
-          {change.coauthors && <span className="author inline-flex items-center gap-1" title="Co-author"><Bot className="size-3.5" />{change.coauthors}</span>}
-          {change.source === "git" && <a className="inline-flex items-center gap-1 hover:text-foreground" href={change.url} target="_blank" rel="noopener noreferrer" title="Open commit"><GitCommitHorizontal className="size-3.5" />{repo}{change.sha?.slice(0, 7)}</a>}
-          {nested && <span>{clock(change.at)}</span>}
-        </div>
       </div>
       {markable(change) && <button type="button" data-mark={change.id} aria-pressed={change.marked} disabled={mark.isPending}
-        aria-label={`${change.marked ? "Unmark" : "Mark"} ${change.title}`} title={change.marked ? "Marked — click to unmark" : guide && !guide.none ? "Mark as tested" : "Mark as checked"} onClick={() => mark.mutate(!change.marked)}
+        aria-label={`${change.marked ? "Unmark" : "Mark"} ${change.title}`} title={change.marked ? "Marked — click to unmark" : steps ? "Mark as tested" : "Mark as checked"} onClick={() => mark.mutate(!change.marked)}
         className={cn("mt-1 shrink-0 self-start rounded-md p-0.5 text-muted-foreground/50 transition-colors hover:text-foreground", change.marked && "text-emerald-600 dark:text-emerald-400")}>
         {change.marked ? <CircleCheck className="size-5" /> : <Circle className="size-5" />}
       </button>}
     </article>
   )
-  return nested ? <div className="py-2.5 pl-3">{body}</div> : <Row at={change.at} node={Icon} tint={tint} last={last}>{body}</Row>
+  return nested ? <div className="py-2.5 pl-3">{body}</div> : <Row at={change.at} node={Icon} tint={tint} last={last} label={label}>{body}</Row>
 }
 
-function MinorRow({ items, app, perApp, last }: { items: Change[]; app?: App; perApp: boolean; last?: boolean }) {
-  const types = [...new Set(items.map((c) => c.type))]
+function MinorRow({ items, apps, perApp, last }: { items: Change[]; apps: App[]; perApp: boolean; last?: boolean }) {
+  const types = [...new Set(items.map((c) => c.type))], several = apps.length > 1
   return (
-    <Row at={items[0].at} node={Layers} tint={MUTED} last={last}>
+    <Row at={items[0].at} node={Layers} tint={MUTED} last={last} label="Minor changes">
       <Collapsible className="change-group">
         <CollapsibleTrigger className="group flex w-full items-center gap-2 rounded-md pt-1 text-left">
           <strong className="whitespace-nowrap text-sm font-medium">{plural(items.length, "minor change")}</strong>
           <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{items.map((c) => c.title).join(" · ")}</span>
           <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180" />
         </CollapsibleTrigger>
-        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">{perApp && <AppTag app={app} />}{types.map((t) => <TypeBadge key={t} type={t} />)}</div>
-        <CollapsibleContent className="mt-2 divide-y border-l-2 border-border">{items.map((c) => <ChangeRow key={c.id} change={c} app={app} perApp={false} nested />)}</CollapsibleContent>
+        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+          <PhoneTime />
+          {perApp && (several ? <span className="flex items-center gap-1">{apps.map((a) => <a key={a.id} href={href("apps", { app: a.slug })} title={a.name}><AppIcon app={a} className="size-4 rounded text-[7px]" /></a>)}</span> : apps[0] && <AppTag app={apps[0]} />)}
+          <span>{types.map((t) => (TYPES[t] ?? TYPES.feature)[0]).join(", ")}</span>
+        </div>
+        <CollapsibleContent className="mt-2 divide-y border-l-2 border-border">{items.map((c) => <ChangeRow key={c.id} change={c} app={apps.find((a) => a.id === c.appId)} perApp={perApp && several} nested />)}</CollapsibleContent>
       </Collapsible>
     </Row>
   )
@@ -218,13 +230,14 @@ function Notes({ text }: { text: string }) {
 function MilestoneRow({ e, app, perApp, last }: { e: MergedRelease; app?: App; perApp: boolean; last?: boolean }) {
   const StoreIcon = STORE_ICONS[e.store] ?? Tag
   return (
-    <Row at={e.at} approx={approxTime(e)} node={Rocket} tint="bg-emerald-600 text-white ring-emerald-600" last={last}>
+    <Row at={e.at} approx={approxTime(e)} node={Rocket} tint="bg-emerald-600 text-white ring-emerald-600" last={last} label="Release">
       <div className="release-hero rounded-xl border border-emerald-500/30 bg-gradient-to-r from-emerald-500/10 to-transparent px-3.5 py-3">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-base font-semibold">
           {perApp && app && <><AppIcon app={app} className="size-5 rounded-md text-[8px]" /><span>{app.name}</span></>}
           <span>{releaseWhat(e)} released</span>
         </div>
         <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
+          <PhoneTime />
           {e.platforms.map((p) => <PlatformChip key={p} platform={p} />)}
           <span className="inline-flex items-center gap-1"><StoreIcon className="size-3.5" />{STORES[e.store] ?? e.store}</span>
           <ReleaseLink e={e} />
@@ -241,7 +254,7 @@ function ProgressRow({ steps, app, perApp, last }: { steps: MergedRelease[]; app
   const platforms = [...new Set(steps.flatMap((s) => s.platforms))], tracks = [...new Set(steps.flatMap((s) => s.tracks))]
   const tint = tone === "bad" ? BAD : tone === "pending" ? WARN : tone === "ready" || tone === "live" ? INFO : MUTED
   return (
-    <Row at={e.at} approx={approxTime(e)} node={Icon} tint={tint} last={last}>
+    <Row at={e.at} approx={approxTime(e)} node={Icon} tint={tint} last={last} label={STORES[e.store] ?? e.store}>
       <article className="release-row pt-1">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <strong className="font-medium">{STORES[e.store] ?? e.store} {releaseWhat(e)}</strong>
@@ -258,7 +271,7 @@ function ProgressRow({ steps, app, perApp, last }: { steps: MergedRelease[]; app
             </li>
           ))}
         </ol>
-        <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">{perApp && <AppTag app={app} />}{platforms.map((p) => <PlatformChip key={p} platform={p} />)}</span>
+        <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground"><PhoneTime />{perApp && <AppTag app={app} />}{platforms.map((p) => <PlatformChip key={p} platform={p} />)}</span>
         </div>
       </article>
     </Row>
@@ -303,23 +316,24 @@ function CustomerRow({ c, data, app, perApp, last }: { c: CustomerEvent; data: A
   const product = productName(c.product, app?.name)
   const period = c.period && !product.toLowerCase().includes(c.period.replace(/^\d+ /, "").replace(/s$/, "")) ? c.period : ""
   return (
-    <Row at={c.at} node={Icon} tint={tint} last={last} approx={dated ? undefined : <Hint tip="RevenueCat doesn’t record when this happened; the time is when the import noticed it (checked every 30 minutes).">≈ {clock(c.at)}</Hint>}>
+    <Row at={c.at} node={Icon} tint={tint} last={last} label={label} approx={dated ? undefined : <Hint tip="RevenueCat doesn’t record when this happened; the time is when the import noticed it (checked every 30 minutes).">≈ {clock(c.at)}</Hint>}>
       <article data-customer-event={c.id} className="customer-row pt-1">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <strong className="font-medium">{label}</strong>
           {product && <span className="text-muted-foreground">{product}{period && ` · per ${period}`}</span>}
           <Price c={c} />
-          <button type="button" aria-expanded={open} aria-label={`${open ? "Hide" : "Show"} customer history`} onClick={() => setOpen(!open)} className="rounded text-muted-foreground hover:text-foreground">
-            <ChevronDown className={cn("size-4 transition-transform", open && "rotate-180")} />
-          </button>
         </div>
         <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+          <PhoneTime />
           {perApp && <AppTag app={app} />}
           <a href={customerUrl(c)} target="_blank" rel="noopener noreferrer" className="customer-link inline-flex items-center gap-1 font-mono hover:text-foreground" title="Open this customer in RevenueCat">
             <User className="size-3.5" />{customerName(c.customer)}<ExternalLink className="size-3" />
           </a>
           {c.country && <span title={countryName(c.country)}>{flag(c.country)} {c.country}</span>}
           {c.store && <span>{RC_STORES[c.store] ?? c.store}</span>}
+          <button type="button" aria-expanded={open} aria-label={`${open ? "Hide" : "Show"} customer history`} onClick={() => setOpen(!open)} className="inline-flex items-center gap-0.5 rounded hover:text-foreground">
+            History<ChevronDown className={cn("size-3.5 transition-transform", open && "rotate-180")} />
+          </button>
         </div>
         {open && <CustomerHistory c={c} data={data} app={app} />}
       </article>
@@ -331,7 +345,7 @@ function EntryRow({ entry, data, perApp, last }: { entry: Entry; data: AppsData;
   const appOf = (id: number) => data.apps.find((a) => a.id === id)
   switch (entry.kind) {
     case "change": return <ChangeRow change={entry.item} app={appOf(entry.item.appId)} perApp={perApp} last={last} />
-    case "minor": return <MinorRow items={entry.items} app={appOf(entry.appId)} perApp={perApp} last={last} />
+    case "minor": return <MinorRow items={entry.items} apps={entry.appIds.map(appOf).filter((a): a is App => !!a)} perApp={perApp} last={last} />
     case "milestone": return <MilestoneRow e={entry.item} app={appOf(entry.item.appId)} perApp={perApp} last={last} />
     case "progress": return <ProgressRow steps={entry.steps} app={appOf(entry.appId)} perApp={perApp} last={last} />
     case "customer": return <CustomerRow c={entry.item} data={data} app={appOf(entry.item.appId)} perApp={perApp} last={last} />
@@ -357,6 +371,7 @@ function DaySummary({ items, purchases, perApp, data }: { items: LogItem[]; purc
       {part(s.changes, GitCommitHorizontal, plural(s.changes, "change"))}
       {s.revenue !== null && <Hint tip={revenueTip}><span className="inline-flex items-center gap-1 font-medium text-foreground"><BadgeDollarSign className="size-3.5" />{money(s.revenue, s.currency)}{s.incomplete ? " so far" : ""}</span></Hint>}
       {part(s.subscribers, UserPlus, plural(s.subscribers, "new subscriber"))}
+      {part(s.purchases, ShoppingBag, plural(s.purchases, "one-time purchase"))}
       {part(s.trials, Hourglass, plural(s.trials, "trial"))}
       {part(s.cancellations, UserX, plural(s.cancellations, "cancellation"))}
       {part(s.refunds, Undo2, plural(s.refunds, "refund"))}
@@ -367,20 +382,26 @@ function DaySummary({ items, purchases, perApp, data }: { items: LogItem[]; purc
 /* ---------- Toolbar and log ---------- */
 
 export function LogToolbar({ platforms, platform, view, onPlatform, onView }: { platforms: string[]; platform: string; view: LogView; onPlatform: (p: string) => void; onView: (v: LogView) => void }) {
-  const names: Record<string, string> = { ios: "iOS", mac: "Mac", android: "Android", windows: "Windows", linux: "Linux", web: "Web" }
+  const names: Record<string, string> = { all: "All platforms", ios: "iOS", mac: "Mac", android: "Android", windows: "Windows", linux: "Linux", web: "Web" }
   return (
-    <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
       <ToggleGroup type="single" variant="outline" size="sm" value={view} onValueChange={(v) => v && onView(v as LogView)} aria-label="Show">
-        <ToggleGroupItem value="all">Everything</ToggleGroupItem>
+        <ToggleGroupItem value="all">All</ToggleGroupItem>
         <ToggleGroupItem value="changes">Changes</ToggleGroupItem>
         <ToggleGroupItem value="releases">Releases</ToggleGroupItem>
         <ToggleGroupItem value="purchases">Purchases</ToggleGroupItem>
       </ToggleGroup>
       {platforms.length > 1 && (
-        <ToggleGroup type="single" variant="outline" size="sm" value={platform} onValueChange={(v) => v && onPlatform(v)} aria-label="Platform" className="platform-toggle">
-          <ToggleGroupItem value="all">All platforms</ToggleGroupItem>
-          {platforms.map((p) => <ToggleGroupItem key={p} value={p}>{names[p] ?? p}</ToggleGroupItem>)}
-        </ToggleGroup>
+        <>
+          {/* Phones get a menu; wider screens one button per platform. */}
+          <Select value={platform} onValueChange={onPlatform}>
+            <SelectTrigger size="sm" aria-label="Platform menu" className="sm:hidden"><SelectValue /></SelectTrigger>
+            <SelectContent>{["all", ...platforms].map((p) => <SelectItem key={p} value={p}>{names[p] ?? p}</SelectItem>)}</SelectContent>
+          </Select>
+          <ToggleGroup type="single" variant="outline" size="sm" value={platform} onValueChange={(v) => v && onPlatform(v)} aria-label="Platform" className="platform-toggle hidden sm:flex">
+            {["all", ...platforms].map((p) => <ToggleGroupItem key={p} value={p}>{names[p] ?? p}</ToggleGroupItem>)}
+          </ToggleGroup>
+        </>
       )}
     </div>
   )

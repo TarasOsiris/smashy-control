@@ -63,7 +63,10 @@ describe("apps", () => {
     expect(link.href).toBe("https://app.revenuecat.com/projects/f6cc2c24/customers/%24RCAnonymousID%3A004264b7a623430aab5ad041d7e2348a")
     expect(document.querySelector(".release-row")?.textContent).toMatch(/1\.12.*Ready for review.*Waiting for review/)
     expect(screen.getByRole("alert")).toHaveTextContent(/No new store releases since 3h ago/)
-    expect(screen.getAllByTitle("Co-author")[0]).toHaveTextContent("Claude Opus 5.5")
+    expect(screen.getAllByTitle("TarasOsiris with Claude Opus 5.5")[0]).toHaveTextContent("TarasOsiris")
+    // The circle names the change type once; there is no second type chip on the row.
+    expect(screen.getAllByTitle("Feature").length).toBeGreaterThan(0)
+    expect(document.querySelector('[data-change="11"]')?.textContent).not.toMatch(/^Feature/)
   })
 
   it("filters by platform and view through the URL", async () => {

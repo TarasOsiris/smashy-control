@@ -102,34 +102,39 @@ export function mergeReleases(list: LogItem[]): LogItem[] {
 /** A row of a day's timeline, newest first. */
 export type Entry =
   | { kind: "change"; at: number; item: Change }
-  | { kind: "minor"; at: number; appId: number; items: Change[] }
+  | { kind: "minor"; at: number; appIds: number[]; items: Change[] }
   | { kind: "milestone"; at: number; item: MergedRelease }
   | { kind: "progress"; at: number; appId: number; steps: MergedRelease[] }
   | { kind: "customer"; at: number; item: CustomerEvent }
 
 /**
  * A day's items as timeline entries: production releases stand alone as milestones, the other store states of one
- * version become a single row of steps, and minor changes in a row (docs, tooling, ...) of one app collapse together.
+ * version become a single row of steps, and the day's minor changes (docs, tooling, nothing to test, ...) collapse together.
  */
 export function entries(items: LogItem[]): Entry[] {
   const merged = mergeReleases([...items].sort((a, b) => b.at - a.at))
   const progress = new Map<string, Extract<Entry, { kind: "progress" }>>()
   const out: Entry[] = []
+  let group: Extract<Entry, { kind: "minor" }> | null = null
   for (const x of merged) {
     if (x.kind === "release" && x.prod) out.push({ kind: "milestone", at: x.at, item: x.item })
     else if (x.kind === "release") {
       const key = [x.item.appId, x.item.store, x.item.version || x.item.builds.join(",")].join("|"), g = progress.get(key)
       if (g) { g.steps.unshift(x.item); g.at = Math.max(g.at, x.at) } else { const entry = { kind: "progress" as const, at: x.at, appId: x.item.appId, steps: [x.item] }; progress.set(key, entry); out.push(entry) }
     } else if (x.kind === "customer") out.push({ kind: "customer", at: x.at, item: x.item })
-    else if (x.item.minor) {
-      const last = out[out.length - 1]
-      if (last?.kind === "minor" && last.appId === x.item.appId) last.items.push(x.item)
-      else if (last?.kind === "change" && last.item.minor && last.item.appId === x.item.appId) out[out.length - 1] = { kind: "minor", at: last.at, appId: x.item.appId, items: [last.item, x.item] }
-      else out.push({ kind: "change", at: x.at, item: x.item })
+    else if (quiet(x.item)) {
+      // A day's minor changes, of any app, collapse into one row where the newest of them happened.
+      if (!group) { group = { kind: "minor", at: x.at, appIds: [], items: [] }; out.push(group) }
+      group.items.push(x.item)
+      if (!group.appIds.includes(x.item.appId)) group.appIds.push(x.item.appId)
     } else out.push({ kind: "change", at: x.at, item: x.item })
   }
-  return out
+  // A lone minor change needs no group.
+  return out.map((e) => e.kind === "minor" && e.items.length === 1 ? { kind: "change" as const, at: e.at, item: e.items[0] } : e)
 }
+
+/** Changes that need no attention: docs, tooling, versions, store text, ..., or commits that say there is nothing to test. */
+const quiet = (c: Change) => c.minor || !!splitGuide(c.details).guide?.none
 
 /** What a day adds up to, for its header. */
 export function daySummary(items: LogItem[], purchases: Purchase[]) {
@@ -142,7 +147,7 @@ export function daySummary(items: LogItem[], purchases: Purchase[]) {
     revenue: purchases.length ? purchases.reduce((n, p) => n + (p.currency === currency ? p.revenue : 0), 0) : null,
     currency, incomplete: purchases.some((p) => p.incomplete),
     transactions: purchases.reduce((n, p) => n + p.transactions, 0), refunds: purchases.reduce((n, p) => n + p.refunds, 0),
-    subscribers: count(["new", "conversion", "purchase"]), trials: count(["trial"]), cancellations: count(["cancel", "trial_cancel"]),
+    subscribers: count(["new", "conversion"]), purchases: count(["purchase"]), trials: count(["trial"]), cancellations: count(["cancel", "trial_cancel"]),
   }
 }
 

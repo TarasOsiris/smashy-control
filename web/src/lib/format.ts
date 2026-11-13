@@ -1,6 +1,6 @@
 export const number = (v: unknown) => new Intl.NumberFormat().format(Number(v || 0))
 export const time = (v: unknown) => v ? new Date(Number(v)).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "Not available"
-export const clock = (v: unknown) => new Date(Number(v)).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
+export const clock = (v: unknown) => new Date(Number(v)).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
 export function relative(v: unknown) {
   const m = Math.max(0, Math.floor((Date.now() - Number(v)) / 60000))
   return m < 1 ? "just now" : m < 60 ? `${m}m ago` : m < 1440 ? `${Math.floor(m / 60)}h ago` : `${Math.floor(m / 1440)}d ago`
