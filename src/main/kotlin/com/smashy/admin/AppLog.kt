@@ -267,8 +267,8 @@ class AppLog(private val db: Store) {
     }
 
     /** Store identifiers of every app, for the host release, icon and purchase importers. */
-    fun storeIds(): List<JsonObject> = db.rows("SELECT id, slug, asc_id, play_package FROM apps")
-        .map { obj("id" to it.long("id"), "slug" to it.str("slug"), "ascId" to it.str("asc_id"), "playPackage" to it.str("play_package")) }
+    fun storeIds(): List<JsonObject> = db.rows("SELECT id, slug, asc_id, play_package, repos FROM apps")
+        .map { obj("id" to it.long("id"), "slug" to it.str("slug"), "ascId" to it.str("asc_id"), "playPackage" to it.str("play_package"), "repos" to split(it.str("repos"))) }
 
     /** Daily purchase figures from RevenueCat; days are re-imported while they are incomplete. */
     fun importPurchases(value: JsonObject): Int {
@@ -342,6 +342,9 @@ class AppLog(private val db: Store) {
                     db.execute("UPDATE app_releases SET track=?,version=?,build=?,url=?,status=?,updated=? WHERE id=?", track, version, build, link, status, now, existing.long("id"))
                     if (existing.str("status") != status) { db.execute("INSERT INTO app_release_events(release_id,at,status,first,dated) VALUES(?,?,?,0,1)", existing.long("id"), now, status); events++ }
                 }
+                // Releases found on the first import with no store date take their version-bump commit's date, marked approximate (dated=2).
+                val approxAt = r.long("approxAt").takeIf { it in 1..now }
+                if (approxAt != null) db.execute("UPDATE app_release_events SET at=?, dated=2, baseline=0 WHERE release_id=(SELECT id FROM app_releases WHERE app_id=? AND key=?) AND first=1 AND dated=0 AND baseline=1", approxAt, appId, key)
                 // Apple publishes when the live version was released; that is when its "released" event happened.
                 if (releasedAt != null) db.execute("UPDATE app_release_events SET at=?, dated=1 WHERE release_id=(SELECT id FROM app_releases WHERE app_id=? AND key=?) AND status=?", releasedAt, appId, key, status)
             }

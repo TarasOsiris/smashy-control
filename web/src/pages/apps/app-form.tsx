@@ -1,0 +1,77 @@
+import { useState, type FormEvent, type ReactNode } from "react"
+import { useQueryClient } from "@tanstack/react-query"
+import { Trash2 } from "lucide-react"
+import { api } from "@/lib/api"
+import type { App } from "@/lib/applog"
+import { href, navigate } from "@/lib/router"
+import { useAppsData } from "@/lib/queries"
+import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import { Textarea } from "@/components/ui/textarea"
+import { useConfirm } from "@/components/confirm"
+import { useToast } from "@/components/toaster"
+
+const DEVICES = ["iPhone", "iPad", "Watch", "Mac", "Android", "Windows", "Linux", "Web"]
+
+/** Owner-only: add an app or change where its commits, releases and purchases come from. */
+export function AppFormDialog({ app, trigger }: { app?: App; trigger: ReactNode }) {
+  const [open, setOpen] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState("")
+  const client = useQueryClient(), toast = useToast(), confirm = useConfirm(), devices = useAppsData().data?.platforms ?? DEVICES
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault(); const d = new FormData(e.currentTarget)
+    const body = {
+      name: String(d.get("name")).trim(), platforms: d.getAll("platforms"),
+      repos: String(d.get("repos")).split(/[\s,]+/).map((r) => r.trim().replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "").replace(/\/$/, "")).filter(Boolean),
+      ascId: String(d.get("ascId")).trim(), playPackage: String(d.get("playPackage")).trim(),
+      website: String(d.get("website")).trim(), appStore: String(d.get("appStore")).trim(), playStore: String(d.get("playStore")).trim(),
+    }
+    if (!body.platforms.length) { setError("Choose at least one device."); return }
+    setBusy(true); setError("")
+    try {
+      const saved = await api<App>(app ? `/api/apps/${app.id}` : "/api/apps", { method: "POST", body })
+      await client.invalidateQueries({ queryKey: ["apps"] }); setOpen(false)
+      toast(app ? "App saved." : `${saved.name} added. Its commits and releases appear after the next import.`)
+      if (!app) navigate(href("apps", { app: saved.slug }))
+    } catch (err) { setError((err as Error).message) } finally { setBusy(false) }
+  }
+  const remove = () => app && confirm({
+    title: `Delete ${app.name}?`, description: "Its whole log, including release and purchase history, is deleted with it. This can’t be undone.", action: "Delete app", destructive: true,
+    run: async () => { await api(`/api/apps/${app.id}/delete`, { method: "POST" }); setOpen(false); navigate("#apps"); await client.invalidateQueries({ queryKey: ["apps"] }); toast("App deleted.") },
+  })
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>{trigger}</DialogTrigger>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{app ? `Edit ${app.name}` : "Add app"}</DialogTitle>
+          <DialogDescription>Commits come from the linked repositories, releases from the store IDs.</DialogDescription>
+        </DialogHeader>
+        <form id="app-form" className="grid gap-4" onSubmit={submit}>
+          <Label className="grid gap-2">Name<Input name="name" required maxLength={60} defaultValue={app?.name} autoComplete="off" /></Label>
+          <fieldset className="grid gap-2">
+            <legend className="mb-2 text-sm font-medium">Devices</legend>
+            <div className="flex flex-wrap gap-x-4 gap-y-2">
+              {devices.map((p) => <Label key={p} className="flex items-center gap-2 font-normal"><Checkbox name="platforms" value={p} defaultChecked={app?.platforms.includes(p)} />{p}</Label>)}
+            </div>
+          </fieldset>
+          <Label className="grid gap-2">GitHub repositories<Textarea name="repos" rows={2} spellCheck={false} placeholder="owner/repository, one per line" defaultValue={app?.repos.join("\n")} /></Label>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Label className="grid gap-2">App Store app ID<Input name="ascId" inputMode="numeric" maxLength={15} defaultValue={app?.ascId} placeholder="6770987720" /></Label>
+            <Label className="grid gap-2">Google Play package<Input name="playPackage" maxLength={150} spellCheck={false} defaultValue={app?.playPackage} placeholder="com.example.app" /></Label>
+          </div>
+          <Label className="grid gap-2">Website<Input name="website" type="url" placeholder="https://" defaultValue={app?.website} /></Label>
+          <Label className="grid gap-2">App Store link<Input name="appStore" type="url" placeholder="https://apps.apple.com/…" defaultValue={app?.appStore} /></Label>
+          <Label className="grid gap-2">Google Play link<Input name="playStore" type="url" placeholder="https://play.google.com/…" defaultValue={app?.playStore} /></Label>
+          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+          <DialogFooter className="gap-2 sm:justify-between">
+            {app ? <Button type="button" variant="destructive" onClick={remove}><Trash2 /> Delete app</Button> : <span />}
+            <Button type="submit" disabled={busy}>{busy ? "Saving…" : app ? "Save app" : "Add app"}</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}

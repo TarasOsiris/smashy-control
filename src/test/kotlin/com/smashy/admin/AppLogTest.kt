@@ -208,6 +208,9 @@ class AppLogTest {
             log.importReleases(obj("app" to captions, "releases" to listOf(JsonObject(mac + ("releasedAt" to JsonPrimitive(1_762_978_839_000L))))))
             assertEquals(1_762_978_839_000L, log.releaseEvents(captions, 20).single { it.str("version") == "1.11" }.long("at"))
             assertEquals(1L, events.first { it.str("store") == "play" }.long("baseline"))
+            log.importReleases(obj("app" to captions, "releases" to listOf(JsonObject(play + ("approxAt" to JsonPrimitive(1_762_968_822_000L))))))
+            val dated = log.releaseEvents(captions, 20).first { it.str("store") == "play" && it.str("version") == "0.1.18" }
+            assertEquals(1_762_968_822_000L, dated.long("at")); assertEquals(2L, dated.long("dated")); assertEquals(0L, dated.long("baseline"))
             log.importReleases(obj("app" to captions, "releases" to listOf(obj("key" to "play:production:28", "platform" to "android", "store" to "play", "track" to "production", "version" to "0.1.19", "build" to "28", "status" to "completed"))))
             assertEquals(0L, log.releaseEvents(captions, 10).first { it.str("version") == "0.1.19" }.long("baseline"))
         }

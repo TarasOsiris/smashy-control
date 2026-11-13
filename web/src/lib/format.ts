@@ -1,0 +1,20 @@
+export const number = (v: unknown) => new Intl.NumberFormat().format(Number(v || 0))
+export const time = (v: unknown) => v ? new Date(Number(v)).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "Not available"
+export const clock = (v: unknown) => new Date(Number(v)).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
+export function relative(v: unknown) {
+  const m = Math.max(0, Math.floor((Date.now() - Number(v)) / 60000))
+  return m < 1 ? "just now" : m < 60 ? `${m}m ago` : m < 1440 ? `${Math.floor(m / 60)}h ago` : `${Math.floor(m / 1440)}d ago`
+}
+export const plural = (n: number, word: string) => `${number(n)} ${word}${Number(n) === 1 ? "" : "s"}`
+export function money(amount: number, currency = "USD") {
+  return new Intl.NumberFormat(undefined, { style: "currency", currency, maximumFractionDigits: 2 }).format(amount || 0)
+}
+export function localDay(ms: number) {
+  const d = new Date(Number(ms))
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
+}
+export function dayLabel(day: string) {
+  const date = new Date(`${day}T12:00:00`), now = new Date(), yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12)
+  const full = date.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", ...(date.getFullYear() !== now.getFullYear() ? { year: "numeric" } : {}) })
+  return day === localDay(now.getTime()) ? `Today · ${full}` : day === localDay(yesterday.getTime()) ? `Yesterday · ${full}` : full
+}

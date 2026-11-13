@@ -5,5 +5,6 @@ build
 data
 .env
 *.secret
-node_modules
+**/node_modules
 __pycache__
+src/main/resources/web

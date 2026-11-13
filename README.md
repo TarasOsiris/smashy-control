@@ -1,6 +1,6 @@
 # Smashy Control
 
-A private owner dashboard for all resources in this Coolify team, with a dedicated Table Tennis Bot administration page. Kotlin 2.4.21, Ktor 3.6.1, Java 21 and SQLite. The frontend is self-hosted HTML, CSS and JavaScript; no external CDN or browser credentials.
+A private owner dashboard for all resources in this Coolify team, with a dedicated Table Tennis Bot administration page. Kotlin 2.4.21, Ktor 3.6.1, Java 21 and SQLite. The frontend is a React app (Vite, TypeScript, Tailwind CSS v4, shadcn/ui on Radix, TanStack Query) built into the server's resources and served by Ktor; no external CDN or browser credentials.
 
 ## Features
 
@@ -24,15 +24,16 @@ Domains, environment variables, new resource configuration and management of the
 ## Development and checks
 
 ```sh
-npm ci
-npm test
+npm --prefix web ci
+npm --prefix web test          # Vitest + Testing Library
+npm --prefix web run build     # typecheck, then bundle into src/main/resources/web
 python3 -m unittest discover -s tests -p 'test_*.py'
 ./gradlew test installDist
 ```
 
-Sidebar and button styling adapts shadcn/ui components to the native HTML frontend. UI glyphs come from pinned Lucide sources, generated into the self-hosted script with `npm run icons`; the project paddle stays a Smashy brand mark. The Docker build regenerates the selected icons, with their license included, before testing.
+The UI lives in `web/`: shadcn/ui components in `web/src/components/ui`, pages in `web/src/pages`, the app-log logic as pure functions in `web/src/lib/applog.ts`. Navigation uses hash routes (`#apps?app=…`, `#projects?open=…`), so single-use `#setup=` and `#invite=` links keep working and are removed from the address bar on load. The build writes fixed asset names under `/assets`, which Ktor serves with the strict CSP (`script-src 'self'; style-src 'self'`): libraries that inject `<style>` tags are avoided (toasts use Radix Toast rather than Sonner), and the scroll lock Radix dialogs would inject is applied from `body[data-scroll-locked]` in `index.css`. `src/main/resources/web/` is generated and ignored by Git; the Docker build produces it before the Kotlin tests.
 
-The UI tests exercise MFA login, new feature pages, reviewed bot replies, URL filters and sorting, search and keyboard shortcuts, action confirmation and uncertain results, unsaved drafts and failed saves, slow log responses, stale connections, mobile navigation, session expiry, escaped feedback and setup links in a DOM harness. Ktor tests cover authentication, CSRF, session revocation, database persistence, throttling, deduplication, credential redaction, the Coolify adapter, RFC TOTP vectors, replay and recovery-code protection, encrypted chunk corruption/truncation/reordering, isolated restore, operation reconciliation, alert deduplication and all new route authorization boundaries. The bot's own suite tests the protected integration using fake Telegram calls. `./gradlew liveIntegrationCheck` additionally tests the complete HTTP pipeline against live integrations using a temporary SQLite owner account, without creating an owner on the deployed panel or sending workload actions.
+The UI tests (Vitest, jsdom, Testing Library) cover sign-in with two-factor, owner setup and member invite links, the app log (platform and view filters, release merging, production releases, purchases, marks with CSRF and request IDs, collapsed minor changes, stale-import warnings), members seeing only the app log, project filters from the URL, confirmed project actions with idempotency keys, unsaved-notes protection, escaped bot feedback, confirmed claim decisions, authenticator setup, the command menu and the theme switch.
 
 Run the server with `PUBLIC_URL=http://localhost:8080`, `COOLIFY_API_URL`, `COOLIFY_API_TOKEN`, `COOLIFY_DASHBOARD_URL`, `BOT_ADMIN_URL`, `BOT_ADMIN_TOKEN`, `SELF_RESOURCE_UUID` and `BOT_RESOURCE_UUID` set privately in the environment. `DATABASE_PATH` defaults to `data/admin.db`. Use `./gradlew run` after setting these variables. For local development only, HTTP URLs produce non-Secure cookies; production requires HTTPS.
 

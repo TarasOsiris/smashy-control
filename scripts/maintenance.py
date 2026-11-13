@@ -187,6 +187,35 @@ def play_releases(token,package):
    if release.get('userFraction'):status+=' '+str(round(float(release['userFraction'])*100))+'%'
    items.append({'key':'play:'+track['track']+':'+('-'.join(codes) or release.get('name') or 'draft'),'platform':'android','store':'play','track':track['track'],'version':release.get('name') or '','build':','.join(codes),'status':status,'at':0,'url':'https://play.google.com/store/apps/details?id='+package if track['track']=='production' else ''})
  return items
+def gh_search_commits(query):
+ out=gh('api','-X','GET','search/commits','-f','q='+query,'-f','sort=committer-date','-f','order=asc','-f','per_page=100','--jq','.items[] | {date: .commit.committer.date, message: .commit.message}')
+ return [json.loads(line) for line in out.splitlines() if line.strip()]
+def bump_date(repos,version,code):
+ """When an Android version was bumped in a linked repo: Google Play publishes no release dates, so this dates releases found on the first import."""
+ if not version:return None
+ v=re.escape(version);c=re.escape(code) if code else None
+ named=re.compile(r'android[^\n]{0,60}?(?<![\d.])'+v+r'(?![\d.])',re.I)
+ coded=re.compile(r'android[^\n]{0,80}?(?<![\d.])'+v+r'(?![\d.])[^\n]{0,30}?(\(|versioncode\s*|build\s*)'+c+r'\b',re.I) if c else None
+ code_only=re.compile(r'android[^\n]{0,60}?versioncode\s*'+c+r'\b',re.I) if c else None
+ best=None
+ for repo in repos:
+  if not re.fullmatch(r'[A-Za-z0-9_.-]{1,39}/[A-Za-z0-9_.-]{1,100}',repo):continue
+  for query in ['repo:'+repo+' "'+version+'"']+(['repo:'+repo+' versionCode '+code] if c else []):
+   for item in gh_search_commits(query):
+    message=item.get('message','');score=3 if coded and coded.search(message) else 2 if named.search(message) else 1 if code_only and code_only.search(message) else 0
+    if score and (best is None or score>best[0] or (score==best[0] and item['date']<best[1])):best=(score,item['date'])
+ return epoch_ms(best[1]) if best else None
+def date_play_releases(state,app,items,now):
+ """Attach approximate dates to Play releases from their version-bump commits; results are cached, misses retried daily."""
+ cache=state.setdefault('play_dates',{})
+ for item in items:
+  if item.get('store')!='play':continue
+  key=app.get('playPackage','')+':'+item['key'];hit=cache.get(key)
+  if hit is None or (hit[0] is None and now-hit[1]>86400):
+   try:hit=[bump_date(app.get('repos') or [],item.get('version',''),(item.get('build') or '').split(',')[0]),now]
+   except (subprocess.CalledProcessError,subprocess.TimeoutExpired,ValueError):continue
+   cache[key]=hit
+  if hit[0]:item['approxAt']=hit[0]
 def releases(state,now=None):
  """Record App Store Connect and Google Play release state for every app with store IDs."""
  now=time.time() if now is None else now
@@ -199,7 +228,7 @@ def releases(state,now=None):
    except (urllib.error.URLError,ValueError,KeyError,OSError):failed.append('App Store '+app['ascId'])
   if app.get('playPackage') and 'play' in config and re.fullmatch(r'[A-Za-z0-9_.]{1,150}',app['playPackage']):
    try:
-    token=token or play_token(config['play']);items+=play_releases(token,app['playPackage'])
+    token=token or play_token(config['play']);play=play_releases(token,app['playPackage']);date_play_releases(state,app,play,now);items+=play
    except (urllib.error.URLError,ValueError,KeyError,OSError):failed.append('Google Play '+app['playPackage'])
   if items:cli('--releases-import',data=json.dumps({'app':app['id'],'releases':items}))
  state['releases_at']=now

@@ -1,18 +1,17 @@
 # syntax=docker/dockerfile:1
-FROM node:24-alpine AS ui-check
-WORKDIR /workspace
-COPY package.json package-lock.json ./
+FROM node:24-slim AS ui
+WORKDIR /workspace/web
+COPY web/package.json web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
-COPY tests ./tests
-COPY scripts/generate-icons.mjs ./scripts/generate-icons.mjs
-COPY src/main/resources/web ./src/main/resources/web
-RUN npm run icons && npm test
+COPY web ./
+# Vitest suite, typecheck, then the production bundle into ../src/main/resources/web.
+RUN npm test && npm run build
 FROM eclipse-temurin:21-jdk-jammy AS build
 WORKDIR /workspace
 COPY gradlew settings.gradle.kts build.gradle.kts gradle.properties ./
 COPY gradle ./gradle
 COPY src ./src
-COPY --from=ui-check /workspace/src/main/resources/web ./src/main/resources/web
+COPY --from=ui /workspace/src/main/resources/web ./src/main/resources/web
 RUN --mount=type=cache,target=/root/.gradle ./gradlew --no-daemon test installDist
 FROM eclipse-temurin:21-jre-jammy
 RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/* \

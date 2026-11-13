@@ -183,10 +183,11 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
         }
         get("/") { call.respondText(javaClass.getResource("/web/index.html")!!.readText(),ContentType.Text.Html) }
         get("/assets/{file}") {
+            // The Vite build in /web/assets: fixed names, served only for safe names and known types.
             val name=call.parameters["file"].orEmpty()
-            val type=when(name) { "app.js","theme.js" -> ContentType.Application.JavaScript; "app.css" -> ContentType.Text.CSS; "inter.woff2" -> ContentType("font","woff2"); "favicon.svg" -> ContentType.Image.SVG; else -> null }
-            if(type == null) call.respondText("Not found",status=HttpStatusCode.NotFound)
-            else call.respondBytes(javaClass.getResourceAsStream("/web/$name")!!.readBytes(),type)
+            val type=when(name.substringAfterLast('.',"")) { "js" -> ContentType.Application.JavaScript; "css" -> ContentType.Text.CSS; "woff2" -> ContentType("font","woff2"); "svg" -> ContentType.Image.SVG; "png" -> ContentType.Image.PNG; else -> null }
+            val bytes=if(type!=null && name.matches(Regex("[A-Za-z0-9._-]{1,120}")) && !name.startsWith(".")) javaClass.getResourceAsStream("/web/assets/$name")?.use { it.readBytes() } else null
+            if(bytes==null) call.respondText("Not found",status=HttpStatusCode.NotFound) else call.respondBytes(bytes,type!!)
         }
     }
 }

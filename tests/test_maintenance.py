@@ -181,4 +181,18 @@ class ReleaseDateTest(unittest.TestCase):
         self.assertEqual(dates,{('ios','1.11'):maintenance.epoch_ms('2026-11-10T14:01:27Z'),('mac','1.11'):maintenance.epoch_ms('2026-11-12T20:20:39Z')})
 
 
+class PlayDateTest(unittest.TestCase):
+    def test_play_releases_are_dated_by_their_version_bump_commit(self):
+        commits={'repo:o/android "0.1.18"':[{'date':'2026-11-01T10:00:00Z','message':'Phase 0: 0.1.18 mentioned elsewhere'},{'date':'2026-11-10T10:00:00Z','message':'Bump Android version to 0.1.18 (26)'},{'date':'2026-11-12T18:33:42Z','message':'Bump Android version to 0.1.18 (27)'}],
+                 'repo:o/android versionCode 27':[]}
+        with patch.object(maintenance,'gh_search_commits',side_effect=lambda q:commits.get(q,[])):
+            self.assertEqual(maintenance.bump_date(['o/android'],'0.1.18','27'),maintenance.epoch_ms('2026-11-12T18:33:42Z'))
+            self.assertEqual(maintenance.bump_date(['o/android'],'0.1.18','99'),maintenance.epoch_ms('2026-11-10T10:00:00Z'))
+            self.assertIsNone(maintenance.bump_date(['o/android'],'2.0','1'))
+            state={};items=[{'key':'play:production:27','store':'play','version':'0.1.18','build':'27'},{'key':'asv:1','store':'app_store'}]
+            maintenance.date_play_releases(state,{'playPackage':'com.x','repos':['o/android']},items,now=1000)
+            self.assertEqual(items[0]['approxAt'],maintenance.epoch_ms('2026-11-12T18:33:42Z'));self.assertNotIn('approxAt',items[1])
+            self.assertIn('com.x:play:production:27',state['play_dates'])
+
+
 if __name__=='__main__':unittest.main()

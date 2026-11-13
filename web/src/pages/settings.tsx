@@ -1,0 +1,145 @@
+import { useEffect, useState, type FormEvent } from "react"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { Download, ExternalLink, KeyRound, ShieldCheck } from "lucide-react"
+import { api, ApiError, download } from "@/lib/api"
+import { useBot, useProjects } from "@/lib/queries"
+import { useSession } from "@/lib/session"
+import { Alert, AlertDescription } from "@/components/ui/alert"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import { useConfirm } from "@/components/confirm"
+import { PageHeader } from "@/components/page-header"
+import { useToast } from "@/components/toaster"
+
+type Security = { twoFactor: boolean; retryAfter: number; enrollmentExpiresAt: number; recoveryCodes: number }
+type Enrollment = { secret: string; expiresAt: number; uri: string }
+
+/** Codes shown once after setup or rotation: kept for this session only, never fetched again. */
+let pendingCodes: string[] | null = null
+export function rememberRecoveryCodes(codes: string[]) { pendingCodes = codes.length ? codes : null }
+
+function PasswordCard() {
+  const { session, refresh } = useSession(), toast = useToast()
+  const [busy, setBusy] = useState(false), [error, setError] = useState("")
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault(); const f = e.currentTarget, d = new FormData(f)
+    setBusy(true); setError("")
+    try {
+      if (d.get("password") !== d.get("confirm")) throw new Error("Passwords do not match.")
+      await api("/api/password", { method: "POST", body: { current: d.get("current"), password: d.get("password"), code: d.get("code") || "" } })
+      f.reset(); await refresh(); toast("Password updated. Other sessions were signed out.")
+    } catch (err) { setError((err as Error).message) } finally { setBusy(false) }
+  }
+  return (
+    <Card>
+      <CardHeader><CardTitle>Password</CardTitle><CardDescription>Signed in as {session.owner}. Changing it signs out every other session.</CardDescription></CardHeader>
+      <CardContent>
+        <form id="password-form" className="grid gap-3" onSubmit={submit}>
+          <Label className="grid gap-2">Current password<Input name="current" type="password" autoComplete="current-password" maxLength={256} required /></Label>
+          <Label className="grid gap-2">New password<Input name="password" type="password" autoComplete="new-password" minLength={14} maxLength={256} required placeholder="At least 14 characters" /></Label>
+          <Label className="grid gap-2">Confirm new password<Input name="confirm" type="password" autoComplete="new-password" minLength={14} maxLength={256} required /></Label>
+          <Label className="grid gap-2">Authenticator or recovery code <span className="text-xs font-normal text-muted-foreground">when two-factor is on</span><Input name="code" autoComplete="one-time-code" maxLength={80} /></Label>
+          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+          <Button type="submit" disabled={busy} className="justify-self-start">{busy ? "Updating…" : "Update password"}</Button>
+        </form>
+      </CardContent>
+    </Card>
+  )
+}
+
+function SecurityCard() {
+  const client = useQueryClient(), toast = useToast(), confirm = useConfirm(), { refresh } = useSession()
+  const status = useQuery({ queryKey: ["security"], queryFn: () => api<Security>("/api/security") })
+  const [password, setPassword] = useState(""), [code, setCode] = useState(""), [error, setError] = useState("")
+  const [busy, setBusy] = useState(false), [enrollment, setEnrollment] = useState<Enrollment | null>(null), [codes, setCodes] = useState<string[] | null>(pendingCodes)
+  const [retryUntil, setRetryUntil] = useState(0), [now, setNow] = useState(Date.now())
+  useEffect(() => { if (status.data?.retryAfter) setRetryUntil(Date.now() + status.data.retryAfter * 1000) }, [status.data?.retryAfter])
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t) }, [])
+  useEffect(() => { if (enrollment && enrollment.expiresAt <= now) { setEnrollment(null); setError("Enrollment expired. Set up your authenticator again to get a new key.") } }, [enrollment, now])
+  const wait = Math.max(0, Math.ceil((retryUntil - now) / 1000)), enabled = !!status.data?.twoFactor
+
+  async function run(action: "enroll" | "confirm" | "disable" | "codes" | "key") {
+    const clean = code.replace(/\s/g, "")
+    if (action !== "confirm" && !password) { setError("Enter your current password first."); return }
+    if (action === "confirm" && !/^[0-9]{6}$/.test(clean)) { setError("Enter the current six-digit code from your authenticator."); return }
+    if (!["enroll", "confirm"].includes(action) && enabled && !clean) { setError("Enter a fresh authenticator or unused recovery code."); return }
+    setBusy(true); setError("")
+    try {
+      const result = await api<Partial<Enrollment> & { codes?: string[]; key?: string }>(`/api/security/${action}`, { method: "POST", body: { password, code: clean } })
+      if (action === "enroll") setEnrollment({ secret: result.secret!, uri: result.uri!, expiresAt: Number(result.expiresAt) || Date.now() + 600000 })
+      if (result.codes) { setCodes(result.codes); setEnrollment(null) }
+      if (action === "disable") setEnrollment(null)
+      if (action === "key") download("smashy-control-backup-key.json", JSON.stringify(result, null, 2))
+      setPassword(""); setCode(""); await refresh(); void client.invalidateQueries({ queryKey: ["security"] })
+      toast(action === "enroll" ? "Save the key in your password manager, then confirm its current code." : "Security settings updated.")
+    } catch (err) {
+      if (err instanceof ApiError && err.retryAfter) setRetryUntil(Date.now() + err.retryAfter * 1000)
+      setError((err as Error).message)
+    } finally { setBusy(false) }
+  }
+  const locked = busy || wait > 0
+  return (
+    <Card id="security-panel">
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2"><ShieldCheck className="size-5" /> Two-factor sign-in & recovery</CardTitle>
+        <CardDescription id="security-status">{status.data ? `Two-factor ${enabled ? "on" : enrollment ? "awaiting confirmation" : "off"} · ${status.data.recoveryCodes} recovery codes left` : "Loading…"}</CardDescription>
+      </CardHeader>
+      <CardContent className="grid gap-4">
+        {wait > 0 && <Alert role="status"><AlertDescription>Too many verification attempts. Try again in {Math.floor(wait / 60)}:{String(wait % 60).padStart(2, "0")}.</AlertDescription></Alert>}
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Label className="grid gap-2">Current password<Input type="password" autoComplete="current-password" maxLength={256} value={password} onChange={(e) => setPassword(e.target.value)} /></Label>
+          {(enabled || enrollment) && <Label className="grid gap-2">{enrollment ? "Six-digit code" : "Authenticator or recovery code"}<Input id="security-code" autoComplete="one-time-code" inputMode={enrollment ? "numeric" : "text"} maxLength={80} value={code} onChange={(e) => setCode(e.target.value)} /></Label>}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {!enabled && <Button disabled={locked} variant={enrollment ? "outline" : "default"} onClick={() => enrollment ? confirm({ title: "Replace the authenticator key?", description: "The current setup key stops working. Save the new key before confirming its code.", action: "Generate new key", run: () => run("enroll") }) : run("enroll")}>{enrollment ? "Start over" : "Set up authenticator"}</Button>}
+          {enrollment && !enabled && <Button disabled={locked} onClick={() => run("confirm")}>Confirm enrollment</Button>}
+          {enabled && <Button disabled={locked} variant="destructive" onClick={() => run("disable")}>Turn off two-factor</Button>}
+          <Button disabled={locked} variant="outline" onClick={() => run("codes")}>New recovery codes</Button>
+          <Button disabled={locked} variant="outline" onClick={() => run("key")}><KeyRound /> Backup recovery key</Button>
+        </div>
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        {enrollment && (
+          <Alert><AlertDescription className="grid gap-2">
+            <span>Add this key to your password manager as a one-time password (TOTP, 6 digits, 30 seconds), then enter its current code and confirm within ten minutes.</span>
+            <code className="rounded bg-muted px-2 py-1 font-mono text-sm break-all select-all">{enrollment.secret}</code>
+          </AlertDescription></Alert>
+        )}
+        {codes && (
+          <Alert><AlertDescription className="grid gap-2">
+            <strong>Save these one-use recovery codes now. Generating another set invalidates them.</strong>
+            <pre className="rounded bg-muted px-3 py-2 font-mono text-sm select-all">{codes.join("\n")}</pre>
+            <Button variant="outline" size="sm" className="justify-self-start" onClick={() => { download("smashy-control-recovery-codes.txt", "Smashy Control - one-use recovery codes\n\n" + codes.join("\n")); pendingCodes = null }}><Download /> Download codes</Button>
+          </AlertDescription></Alert>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+function ConnectionsCard() {
+  const projects = useProjects(), bot = useBot()
+  const row = (label: string, ok: boolean, bad: string) => <div className="flex items-center justify-between text-sm"><span>{label}</span>{ok ? <Badge variant="secondary">Connected</Badge> : <Badge variant="destructive">{bad}</Badge>}</div>
+  return (
+    <Card>
+      <CardHeader><CardTitle>Connections</CardTitle></CardHeader>
+      <CardContent className="grid gap-3">
+        {row("Coolify", !!projects.data && !projects.error, "Sync failed")}
+        {row("Table Tennis Bot", !!bot.data && !bot.error, "Unavailable")}
+        <Button asChild variant="outline" size="sm" className="justify-self-start"><a href="https://coolify.tleskiv.xyz" target="_blank" rel="noopener noreferrer">Open Coolify <ExternalLink /></a></Button>
+      </CardContent>
+    </Card>
+  )
+}
+
+export function SettingsPage() {
+  return (
+    <>
+      <PageHeader title="Settings" />
+      <div className="grid gap-4 lg:grid-cols-2"><PasswordCard /><ConnectionsCard /></div>
+      <div className="mt-4"><SecurityCard /></div>
+    </>
+  )
+}

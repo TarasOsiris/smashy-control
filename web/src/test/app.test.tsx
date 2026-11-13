@@ -1,0 +1,209 @@
+import { describe, expect, it } from "vitest"
+import { screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { ApiError } from "@/lib/api"
+import { json, mockApi, renderApp } from "./harness"
+import { member, owner, routes } from "./fixtures"
+
+describe("sign-in", () => {
+  it("asks for the second factor after a correct password", async () => {
+    const calls = mockApi((path) => {
+      if (path === "/api/session") return { authenticated: false, setupRequired: false, owner: null, csrf: null }
+      if (path === "/api/login") return json({ error: "Enter a fresh authenticator code or unused recovery code.", twoFactorRequired: true }, 401)
+    })
+    await renderApp()
+    const user = userEvent.setup()
+    await user.type(await screen.findByLabelText("Username"), "taras")
+    await user.type(screen.getByLabelText("Password"), "a long password here")
+    await user.click(screen.getByRole("button", { name: /sign in/i }))
+    expect(await screen.findByLabelText("Authenticator or recovery code")).toBeInTheDocument()
+    expect(screen.getByRole("alert")).toHaveTextContent(/fresh authenticator/)
+    expect(calls.find((c) => c.path === "/api/login")?.headers["X-Admin-Request"]).toBe("1")
+    expect(ApiError).toBeDefined()
+  })
+
+  it("removes the single-use setup link from the address bar and offers owner setup", async () => {
+    mockApi((path) => path === "/api/session" ? { authenticated: false, setupRequired: true, owner: null, csrf: null } : undefined)
+    await renderApp("#setup=private-setup-token")
+    expect(await screen.findByText("Create your owner account")).toBeInTheDocument()
+    expect(location.hash).toBe("")
+    expect(screen.getByLabelText("Password")).toHaveAttribute("minLength", "14")
+  })
+
+  it("lets an invited member choose a password", async () => {
+    const calls = mockApi((path) => path === "/api/session" ? { authenticated: false, setupRequired: false, owner: null, csrf: null } : undefined)
+    await renderApp("#invite=private-invite-token")
+    const user = userEvent.setup()
+    expect(location.hash).toBe("")
+    await user.type(await screen.findByLabelText("Password"), "partner long password")
+    await user.type(screen.getByLabelText("Confirm password"), "partner long password")
+    await user.click(screen.getByRole("button", { name: "Create account" }))
+    await waitFor(() => expect(calls.find((c) => c.path === "/api/invite")?.body).toEqual({ token: "private-invite-token", password: "partner long password" }))
+  })
+})
+
+describe("apps", () => {
+  it("is the home page with icons, live versions, the escaped log and production releases", async () => {
+    mockApi(routes())
+    await renderApp()
+    expect(await screen.findByRole("heading", { name: "Apps" })).toBeInTheDocument()
+    const card = (await screen.findAllByText("Captions Bro"))[0]
+    expect(card).toBeInTheDocument()
+    expect(document.querySelector('img[src="data:image/png;base64,iVBORw0KGgo="]')).not.toBeNull()
+    expect(document.querySelector(".live-versions")?.textContent).toMatch(/iOS 1\.11.*Android 0\.1\.18/)
+    expect(screen.getByText(/<img src=x onerror/)).toBeInTheDocument()
+    expect(document.querySelector('img[src="x"]')).toBeNull()
+    expect(document.querySelector(".release-hero")?.textContent).toMatch(/0\.1\.18 \(27\) released/)
+    expect(document.querySelectorAll(".release-hero")).toHaveLength(1)
+    expect(document.querySelector(".purchases-row")?.textContent).toMatch(/\$50\.94.*6 purchases.*2 new subscriptions.*1 trial.*3 cancellations.*1 expired.*so far/)
+    expect(screen.getByRole("alert")).toHaveTextContent(/No new store releases since 3h ago/)
+    expect(screen.getAllByTitle("Co-author")[0]).toHaveTextContent("Claude Opus 5.5")
+  })
+
+  it("filters by platform and view through the URL", async () => {
+    mockApi(routes())
+    await renderApp()
+    const user = userEvent.setup()
+    await screen.findByText("Android playhead fix")
+    await user.click(within(screen.getByLabelText("Platform")).getByRole("radio", { name: "Android" }))
+    expect(location.hash).toBe("#apps?platform=android")
+    expect(screen.queryByText(/Karaoke highlighting/)).toBeNull()
+    expect(document.querySelector(".purchases-row")).toBeNull()
+    await user.click(within(screen.getByLabelText("Platform")).getByRole("radio", { name: "All" }))
+    await user.click(within(screen.getByLabelText("Show")).getByRole("radio", { name: "Purchases" }))
+    expect(location.hash).toBe("#apps?show=purchases")
+    expect(document.querySelectorAll("[data-change]")).toHaveLength(0)
+    expect(document.querySelectorAll(".purchases-row")).toHaveLength(1)
+  })
+
+  it("marks a change with csrf and a request id, and collapses minor changes", async () => {
+    const calls = mockApi(routes())
+    await renderApp("#apps?app=captions-bro")
+    const user = userEvent.setup()
+    expect(await screen.findByText("iOS", { selector: ".platform-card *" })).toBeInTheDocument()
+    expect(screen.getByRole("heading", { name: "Captions Bro" })).toBeInTheDocument()
+    expect(document.querySelector("#crumb")).toHaveTextContent("Captions Bro")
+    const group = document.querySelector(".change-group")!
+    expect(group.textContent).toMatch(/ASO2 changes/)
+    expect(screen.queryByText("Store keywords for 1.12")).toBeNull()
+    await user.click(within(group as HTMLElement).getByRole("button"))
+    expect(screen.getByText("Store keywords for 1.12")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: /^Mark .*Karaoke/ }))
+    await waitFor(() => expect(calls.some((c) => c.path === "/api/changes/11")).toBe(true))
+    const call = calls.find((c) => c.path === "/api/changes/11")!
+    expect(call.method).toBe("POST"); expect(call.body).toEqual({ marked: true })
+    expect(call.headers["X-CSRF-Token"]).toBe("csrf"); expect(call.headers["X-Request-ID"]).toMatch(/^[a-f0-9-]{36}$/)
+    expect(screen.queryByText("Line 8 of the message")).toBeNull()
+    await user.click(document.querySelector('[data-expand="11"]') as HTMLElement)
+    expect(screen.getByText(/Line 8 of the message/)).toBeInTheDocument()
+  })
+
+  it("gives members only the app log and never loads Coolify or bot data", async () => {
+    const calls = mockApi(routes(member))
+    await renderApp("#overview")
+    expect(await screen.findByRole("heading", { name: "Apps" })).toBeInTheDocument()
+    expect(screen.queryByText("Infrastructure")).toBeNull()
+    expect(location.hash).toBe("#apps")
+    expect(screen.queryByRole("button", { name: /Add app/ })).toBeNull()
+    expect(calls.some((c) => c.path.startsWith("/api/projects") || c.path === "/api/bot")).toBe(false)
+  })
+})
+
+describe("infrastructure", () => {
+  it("restores project filters from the URL", async () => {
+    mockApi(routes())
+    await renderApp("#projects?status=attention")
+    expect(await screen.findByText("Legacy site")).toBeInTheDocument()
+    expect(screen.queryByText("Table Tennis Bot", { selector: ".resource-row *" })).toBeNull()
+    expect(screen.getByRole("status")).toHaveTextContent("1 of 2 projects")
+  })
+
+  it("confirms project actions and sends csrf and an idempotency key", async () => {
+    const calls = mockApi(routes())
+    await renderApp("#projects?open=bot")
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole("button", { name: /Restart/ }))
+    expect(calls.some((c) => c.path.includes("/actions/"))).toBe(false)
+    const dialog = await screen.findByRole("alertdialog")
+    expect(dialog).toHaveTextContent("Restart Table Tennis Bot?")
+    await user.click(within(dialog).getByRole("button", { name: "Restart" }))
+    await waitFor(() => expect(calls.some((c) => c.path === "/api/projects/bot/actions/restart")).toBe(true))
+    const call = calls.find((c) => c.path.includes("/actions/"))!
+    expect(call.headers["X-CSRF-Token"]).toBe("csrf"); expect(call.headers["X-Request-ID"]).toMatch(/^[a-f0-9-]{36}$/)
+  })
+
+  it("asks before discarding unsaved project notes", async () => {
+    const calls = mockApi(routes())
+    await renderApp("#projects?open=bot")
+    const user = userEvent.setup()
+    await user.type(await screen.findByLabelText("Notes"), "Check the ranking job")
+    expect(screen.getByText("Unsaved changes")).toBeInTheDocument()
+    await user.keyboard("{Escape}")
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent("Discard unsaved changes?")
+    await user.click(screen.getByRole("button", { name: "Cancel" }))
+    expect(screen.getByLabelText("Notes")).toHaveValue("Check the ranking job")
+    expect(calls.some((c) => c.path.endsWith("/metadata"))).toBe(false)
+  })
+
+  it("escapes bot feedback and confirms claim decisions", async () => {
+    mockApi(routes())
+    await renderApp("#tennis?tab=feedback")
+    expect(await screen.findByText("<script>alert(1)</script>")).toBeInTheDocument()
+    expect(document.querySelector(".feedback-card script, .feedback-card img")).toBeNull()
+  })
+})
+
+describe("theme", () => {
+  it("cycles system, light and dark and remembers the choice", async () => {
+    mockApi(routes(owner))
+    await renderApp()
+    const user = userEvent.setup()
+    const toggle = await screen.findByRole("button", { name: /Theme: match system/ })
+    await user.click(toggle)
+    expect(localStorage.getItem("theme")).toBe("light"); expect(document.documentElement).not.toHaveClass("dark")
+    await user.click(screen.getByRole("button", { name: /Theme: light/ }))
+    expect(localStorage.getItem("theme")).toBe("dark"); expect(document.documentElement).toHaveClass("dark")
+    await user.click(screen.getByRole("button", { name: /Theme: dark/ }))
+    expect(localStorage.getItem("theme")).toBeNull()
+  })
+})
+
+describe("more flows", () => {
+  it("starts authenticator setup and shows the key to save", async () => {
+    const calls = mockApi((path) => {
+      if (path === "/api/security") return { twoFactor: false, retryAfter: 0, enrollmentExpiresAt: 0, recoveryCodes: 10 }
+      if (path === "/api/security/enroll") return { secret: "JBSWY3DPEHPK3PXP", expiresAt: Date.now() + 600000, uri: "otpauth://x" }
+      return routes()(path)
+    })
+    await renderApp("#settings")
+    const user = userEvent.setup()
+    const panel = await screen.findByText(/Two-factor sign-in & recovery/)
+    const card = panel.closest("#security-panel") as HTMLElement
+    await user.type(within(card).getByLabelText("Current password"), "owner long password")
+    await user.click(within(card).getByRole("button", { name: "Set up authenticator" }))
+    expect(await within(card).findByText("JBSWY3DPEHPK3PXP")).toBeInTheDocument()
+    expect(calls.find((c) => c.path === "/api/security/enroll")?.body).toEqual({ password: "owner long password", code: "" })
+    expect(within(card).getByRole("button", { name: "Confirm enrollment" })).toBeInTheDocument()
+  })
+
+  it("sends claim decisions only after confirmation", async () => {
+    const calls = mockApi(routes())
+    await renderApp("#tennis?tab=claims")
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole("button", { name: "Approve" }))
+    expect(calls.some((c) => c.path.includes("/claims/"))).toBe(false)
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Approve claim" }))
+    await waitFor(() => expect(calls.some((c) => c.path === "/api/bot/claims/1/approve" && c.method === "POST")).toBe(true))
+  })
+
+  it("jumps to an app from the command menu", async () => {
+    mockApi(routes())
+    await renderApp()
+    const user = userEvent.setup()
+    await screen.findByRole("heading", { name: "Apps" })
+    await user.keyboard("{Control>}k{/Control}")
+    await user.type(await screen.findByPlaceholderText(/Search apps, projects and pages/), "Captions")
+    await user.keyboard("{Enter}")
+    await waitFor(() => expect(location.hash).toBe("#apps?app=captions-bro"))
+  })
+})
