@@ -160,7 +160,6 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
             call.response.header(HttpHeaders.ContentDisposition,"attachment; filename=\"table-tennis-${java.time.LocalDate.now()}.db\"")
             call.respondBytes(bytes,ContentType.Application.OctetStream)
         }
-        get("/api/audit") { call.json(obj("events" to store.audits())) }
         get("/") { call.respondText(javaClass.getResource("/web/index.html")!!.readText(),ContentType.Text.Html) }
         get("/assets/{file}") {
             val name=call.parameters["file"].orEmpty()

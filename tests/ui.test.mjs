@@ -238,7 +238,7 @@ const appList={platforms:['iPhone','iPad','Watch','Mac','Android','Windows','Lin
  {id:2,slug:'screenshot-bro-win',name:'Screenshot Bro Windows',platforms:['Windows'],platformKeys:['windows'],repos:[],website:'',appStore:'',playStore:'',ascId:'',playPackage:'',created:1,total:1,needs:0,failed:1,lastAt:Date.now()-86400000*3}]};
 const longDetails=Array.from({length:8},(_,i)=>`Line ${i+1} of the full commit message`).join('\n');
 const changeList=()=>({changes:[
- {id:11,appId:1,day:null,at:Date.now(),title:'<img src=x onerror=alert(1)> Karaoke highlighting',details:longDetails,platforms:'ios',source:'git',repo:'TarasOsiris/caption-bro',sha:'a'.repeat(40),url:'https://github.com/TarasOsiris/caption-bro/commit/'+'a'.repeat(40),testing:'needs',note:'',testedAt:null},
+ {id:11,appId:1,day:null,at:Date.now(),title:'<img src=x onerror=alert(1)> Karaoke highlighting',details:longDetails,platforms:'ios',author:'TarasOsiris',coauthors:'Claude Opus 5.5',source:'git',repo:'TarasOsiris/caption-bro',sha:'a'.repeat(40),url:'https://github.com/TarasOsiris/caption-bro/commit/'+'a'.repeat(40),testing:'needs',note:'',testedAt:null},
  {id:14,appId:1,day:null,at:Date.now()-1000,title:'Android playhead fix',type:'fix',details:'',platforms:'android',source:'git',repo:'TarasOsiris/captions-bro-android',sha:'b'.repeat(40),url:'https://github.com/x/y',testing:'needs',note:'',testedAt:null},
  {id:12,appId:1,day:'2026-01-05',at:Date.now(),title:'Old passed change',details:'',platforms:'mac',source:'manual',repo:'',sha:null,url:'',testing:'passed',note:'Checked on the Mac',testedAt:Date.now()},
  {id:13,appId:2,day:'2026-01-04',at:Date.now(),title:'Export crashes',details:'',platforms:'windows',source:'manual',repo:'',sha:null,url:'',testing:'failed',note:'',testedAt:Date.now()}]});
@@ -259,7 +259,7 @@ test('apps dashboard is the home page with store icons, live versions and an esc
   assert.match(w.document.querySelector('.day-head h3').textContent,/^Today/);assert.ok(w.document.querySelector('[data-bulk-ids="11,14"]'));
   assert.match(w.document.querySelector('.release-row').textContent,/App Store1\.12Waiting for reviewiOS/);
   assert.match(w.document.querySelector('.release-hero').textContent,/0\.1\.18 \(27\) released/);
-  const fix=[...w.document.querySelectorAll('.change-row')].find(r=>/Android playhead fix/.test(r.textContent));assert.equal(fix.querySelector('.type-chip').textContent,'Fix');
+  const fix=[...w.document.querySelectorAll('.change-row')].find(r=>/Android playhead fix/.test(r.textContent));assert.equal(fix.querySelector('.type-chip').textContent,'Fix');assert.equal(w.document.querySelector('.change-row .author').textContent,'TarasOsiris + Claude Opus 5.5');assert.equal(w.document.querySelector('[data-page="activity"]'),null);
   click(w,'.platform-toggle [data-platform="android"]');assert.equal(w.location.hash,'#apps?platform=android');
   assert.equal(w.document.querySelectorAll('.app-card').length,1);assert.deepEqual([...w.document.querySelectorAll('.change-row strong')].map(e=>e.textContent),['Android playhead fix']);assert.equal(w.document.querySelectorAll('.release-hero').length,1);
   click(w,'.platform-toggle [data-platform="all"]');click(w,'[data-log-filter="releases"]');assert.equal(w.document.querySelectorAll('.change-row').length,1);assert.equal(w.document.querySelectorAll('.release-row').length,1);assert.equal(w.document.querySelectorAll('.release-hero').length,1);

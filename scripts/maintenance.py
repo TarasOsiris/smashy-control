@@ -111,7 +111,7 @@ def changes(state,now=None):
   # Commits pushed late keep their original date, so look back past the previous run; the panel ignores known commits.
   since=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(cursors[repo]-CHANGES_OVERLAP if repo in cursors else now-CHANGES_BACKFILL))
   try:
-   out=gh('api','--paginate','repos/'+repo+'/commits?per_page=100&since='+since,'--jq','.[] | {sha, message: .commit.message, date: .commit.committer.date, parents: (.parents | length)}')
+   out=gh('api','--paginate','repos/'+repo+'/commits?per_page=100&since='+since,'--jq','.[] | {sha, message: .commit.message, date: .commit.committer.date, parents: (.parents | length), author: (.author.login // .commit.author.name)}')
    commits=[json.loads(line) for line in out.splitlines() if line.strip()][:2000]
    for commit in commits:
     sha=commit.get('sha','')

@@ -10,8 +10,8 @@ import java.nio.file.Files
 import kotlin.test.*
 
 class AppLogTest {
-    private fun commit(sha: Char, message: String, date: String = "2026-11-13T09:30:00Z", parents: Int = 1) =
-        obj("sha" to sha.toString().repeat(40), "message" to message, "date" to date, "parents" to parents)
+    private fun commit(sha: Char, message: String, date: String = "2026-11-13T09:30:00Z", parents: Int = 1, author: String = "TarasOsiris") =
+        obj("sha" to sha.toString().repeat(40), "message" to message, "date" to date, "parents" to parents, "author" to author)
 
     @Test fun `apps created before icons existed gain the icon columns`() {
         val dir = Files.createTempDirectory("app-migrate"); val path = dir.resolve("admin.db").toString()
@@ -87,6 +87,9 @@ class AppLogTest {
             assertEquals(setOf("Add karaoke word highlighting", "docs: explain the export pipeline", "Website: refresh the hero"), changes.keys)
             val feature = changes.getValue("Add karaoke word highlighting")
             assertEquals("needs", feature.str("testing")); assertEquals("Words light up as they are spoken.", feature.str("details"))
+            assertEquals("TarasOsiris", feature.str("author")); assertEquals("Someone", feature.str("coauthors"))
+            db.execute("UPDATE app_changes SET author='', coauthors='' WHERE sha=?", "a".repeat(40)); log.import(batch)
+            assertEquals("TarasOsiris", log.changes(captions, 100).first { it.str("sha") == "a".repeat(40) }.str("author"))
             assertEquals("https://github.com/TarasOsiris/caption-bro/commit/${"a".repeat(40)}", feature.str("url"))
             assertEquals("none", changes.getValue("docs: explain the export pipeline").str("testing"))
             assertEquals("none", changes.getValue("Website: refresh the hero").str("testing"))

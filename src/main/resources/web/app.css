@@ -158,3 +158,4 @@ svg.lucide { display: block; stroke-width: 2; pointer-events: none; }
 .release-row{background:none}.platform-card-head .counts{margin-left:auto}
 @media(max-width:700px){.day-head{flex-wrap:wrap}.release-hero{padding:12px 14px}.release-hero-title{font-size:15px;flex-wrap:wrap}}
 .change-meta.inline{margin:0 0 0 auto;display:inline-flex;gap:10px}.release-row .change-title{align-items:center}
+.author{display:inline-flex;align-items:center;gap:4px}.author svg{width:13px;height:13px}

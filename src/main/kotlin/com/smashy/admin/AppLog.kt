@@ -101,6 +101,9 @@ class AppLog(private val db: Store) {
         val appColumns = db.rows("PRAGMA table_info(apps)").map { it.str("name") }
         if ("icon" !in appColumns) db.execute("ALTER TABLE apps ADD COLUMN icon TEXT NOT NULL DEFAULT ''")
         if ("icon_at" !in appColumns) db.execute("ALTER TABLE apps ADD COLUMN icon_at INTEGER NOT NULL DEFAULT 0")
+        val changeColumns = db.rows("PRAGMA table_info(app_changes)").map { it.str("name") }
+        if ("author" !in changeColumns) db.execute("ALTER TABLE app_changes ADD COLUMN author TEXT NOT NULL DEFAULT ''")
+        if ("coauthors" !in changeColumns) db.execute("ALTER TABLE app_changes ADD COLUMN coauthors TEXT NOT NULL DEFAULT ''")
         db.execute("CREATE TABLE IF NOT EXISTS app_releases(id INTEGER PRIMARY KEY, app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, key TEXT NOT NULL, platform TEXT NOT NULL, store TEXT NOT NULL, track TEXT NOT NULL DEFAULT '', version TEXT NOT NULL DEFAULT '', build TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, url TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, updated INTEGER NOT NULL, UNIQUE(app_id, key))")
         db.execute("CREATE TABLE IF NOT EXISTS app_release_events(id INTEGER PRIMARY KEY, release_id INTEGER NOT NULL REFERENCES app_releases(id) ON DELETE CASCADE, at INTEGER NOT NULL, status TEXT NOT NULL, first INTEGER NOT NULL, dated INTEGER NOT NULL)")
         db.execute("CREATE INDEX IF NOT EXISTS app_release_events_by_time ON app_release_events(at)")
@@ -180,7 +183,7 @@ class AppLog(private val db: Store) {
 
     fun delete(id: Long) { if (db.execute("DELETE FROM apps WHERE id=?", id) != 1) throw NoSuchElementException("App not found.") }
 
-    private val columns = "SELECT c.id, c.app_id appId, c.day, c.at, c.title, c.details, c.platforms, c.source, c.repo, c.sha, c.url, c.testing, c.note, c.tested_at testedAt FROM app_changes c"
+    private val columns = "SELECT c.id, c.app_id appId, c.day, c.at, c.title, c.details, c.platforms, c.source, c.repo, c.sha, c.url, c.author, c.coauthors, c.testing, c.note, c.tested_at testedAt FROM app_changes c"
     fun changes(app: Long?, limit: Int): List<JsonObject> {
         val sql = "$columns WHERE c.hidden=0 ${if (app == null) "" else "AND c.app_id=?"} ORDER BY COALESCE(c.day, date(c.at/1000,'unixepoch')) DESC, c.at DESC LIMIT ?"
         return (if (app == null) db.rows(sql, limit.coerceIn(1, 2000)) else db.rows(sql, app, limit.coerceIn(1, 2000))).map(::typed)
@@ -231,21 +234,28 @@ class AppLog(private val db: Store) {
         val commits = (value["commits"] as? JsonArray).orEmpty().map { it.jsonObject }
         require(commits.size <= 2000) { "Too many commits in one import." }
         val trailer = Regex("^(Co-Authored-By|Signed-off-by|Change-Id|Claude-Session):", RegexOption.IGNORE_CASE)
-        data class Commit(val at: Long, val title: String, val details: String, val sha: String, val hints: List<String>)
+        val coauthor = Regex("^Co-Authored-By:\\s*([^<]+?)\\s*(<[^>]*>)?\\s*$", RegexOption.IGNORE_CASE)
+        data class Commit(val at: Long, val title: String, val details: String, val sha: String, val hints: List<String>, val author: String, val coauthors: String)
         val parsed = commits.mapNotNull { c ->
             val s = c.str("sha"); if (!sha.matches(s) || c.long("parents") > 1) return@mapNotNull null
             val lines = c.str("message").lines()
             val title = lines.firstOrNull().orEmpty().trim().take(200); if (title.isEmpty()) return@mapNotNull null
             val details = lines.drop(1).filterNot { trailer.containsMatchIn(it.trim()) }.joinToString("\n").trim().take(4000)
             val at = runCatching { java.time.OffsetDateTime.parse(c.str("date")).toInstant().toEpochMilli() }.getOrNull() ?: return@mapNotNull null
-            Commit(at, title, details, s, list(c["hints"]))
+            val co = lines.mapNotNull { coauthor.find(it.trim())?.groupValues?.get(1) }.distinct().joinToString(", ").take(200)
+            Commit(at, title, details, s, list(c["hints"]), c.str("author").trim().take(80), co)
         }
         var added = 0
         db.atomic {
-            for (c in parsed) for ((appId, keys) in apps) added += db.execute(
-                "INSERT OR IGNORE INTO app_changes(app_id,day,at,title,details,platforms,source,repo,sha,url,testing) VALUES(?,NULL,?,?,?,?,'git',?,?,?,?)",
-                appId, c.at, c.title, c.details, platformsFor(c.title, c.hints, r, keys).joinToString(","), r, c.sha, "https://github.com/$r/commit/${c.sha}", classify(c.title)
-            )
+            for (c in parsed) for ((appId, keys) in apps) {
+                val inserted = db.execute(
+                    "INSERT OR IGNORE INTO app_changes(app_id,day,at,title,details,platforms,source,repo,sha,url,testing,author,coauthors) VALUES(?,NULL,?,?,?,?,'git',?,?,?,?,?,?)",
+                    appId, c.at, c.title, c.details, platformsFor(c.title, c.hints, r, keys).joinToString(","), r, c.sha, "https://github.com/$r/commit/${c.sha}", classify(c.title), c.author, c.coauthors
+                )
+                // Commits imported before authors were recorded pick them up on a later import.
+                if (inserted == 0 && c.author.isNotEmpty()) db.execute("UPDATE app_changes SET author=?, coauthors=? WHERE app_id=? AND sha=? AND author=''", c.author, c.coauthors, appId, c.sha)
+                added += inserted
+            }
         }
         return added
     }

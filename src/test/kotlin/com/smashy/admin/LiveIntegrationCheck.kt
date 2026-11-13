@@ -62,7 +62,6 @@ fun main() = runBlocking {
         val logs=get("/api/projects/${tennis.str("uuid")}/logs");check(logs.str("logs").isNotBlank())
         val selfStop=http.post("$base/api/projects/$self/actions/stop") {header(HttpHeaders.Cookie,cookie);header("Origin","https://integration.invalid");header("X-Admin-Request","1");header("X-CSRF-Token",digest("csrf:$raw"));header("X-Request-ID",UUID.randomUUID().toString())}
         check(selfStop.status == HttpStatusCode.BadRequest)
-        check(get("/api/audit").getValue("events").jsonArray.isNotEmpty())
         println("Live integration passed: ${items.size} Coolify resources, real bot overview, seven usage days, container logs, anonymous rejection and panel self-protection. No workload action was sent.")
     } finally {
         server.stop(500,2000); http.close(); db.close();dir.toFile().deleteRecursively()
