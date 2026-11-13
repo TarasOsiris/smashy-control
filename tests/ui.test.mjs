@@ -241,6 +241,7 @@ const changeList=()=>({changes:[
  {id:11,appId:1,day:null,at:Date.now(),title:'<img src=x onerror=alert(1)> Karaoke highlighting',details:longDetails,platforms:'ios',author:'TarasOsiris',coauthors:'Claude Opus 5.5',source:'git',repo:'TarasOsiris/caption-bro',sha:'a'.repeat(40),url:'https://github.com/TarasOsiris/caption-bro/commit/'+'a'.repeat(40),testing:'needs',note:'',testedAt:null},
  {id:14,appId:1,day:null,at:Date.now()-1000,title:'Android playhead fix',type:'fix',details:'',platforms:'android',source:'git',repo:'TarasOsiris/captions-bro-android',sha:'b'.repeat(40),url:'https://github.com/x/y',testing:'needs',note:'',testedAt:null},
  {id:12,appId:1,day:'2026-01-05',at:Date.now(),title:'Old passed change',details:'',platforms:'mac',source:'manual',repo:'',sha:null,url:'',testing:'passed',note:'Checked on the Mac',testedAt:Date.now()},
+ {id:15,appId:1,day:'2026-01-05',at:Date.now(),title:'Store keywords for 1.12',type:'aso',details:'',platforms:'ios',source:'git',repo:'TarasOsiris/caption-bro',sha:'c'.repeat(40),url:'https://github.com/x/y',testing:'none',note:'',testedAt:null},
  {id:13,appId:2,day:'2026-01-04',at:Date.now(),title:'Export crashes',details:'',platforms:'windows',source:'manual',repo:'',sha:null,url:'',testing:'failed',note:'',testedAt:Date.now()}]});
 const releaseList=()=>({releases:[
  {id:1,appId:1,platform:'ios',store:'app_store',track:'App Store',version:'1.11',build:'',status:'READY_FOR_DISTRIBUTION',url:'',created:Date.now()-5*86400000,updated:Date.now()},
@@ -272,24 +273,22 @@ test('app pages show per-platform release status, full messages and send testing
   assert.equal(w.document.querySelectorAll('.platform-card').length,3);const ios=w.document.querySelector('.platform-card[data-platform="ios"]').textContent;
   assert.match(ios,/Live1\.11/);assert.match(ios,/Next1\.12 Waiting for review/);assert.equal(w.document.querySelector('.platform-card[data-platform="ios"] .count.needs').textContent,'1');
   assert.equal(w.document.querySelector('#details-11').hidden,true);click(w,'[data-expand="11"]');assert.equal(w.document.querySelector('#details-11').hidden,false);assert.match(w.document.querySelector('#details-11').textContent,/Line 8/);
-  click(w,'.platform-card[data-platform="mac"]');assert.match(w.location.hash,/platform=mac/);assert.match(w.document.querySelector('#main').textContent,/Checked on the Mac/);assert.equal(w.document.querySelectorAll('.change-row').length,1);
+  click(w,'.platform-card[data-platform="mac"]');assert.match(w.location.hash,/platform=mac/);assert.match(w.document.querySelector('#main').textContent,/Old passed change/);assert.equal(w.document.querySelectorAll('.change-row').length,1);
   click(w,'.platform-toggle [data-platform="all"]');
-  const select=w.document.querySelector('#testing-11');select.value='passed';select.dispatchEvent(new w.Event('change',{bubbles:true}));
+  click(w,'[data-tested="11"]');
   await until(()=>calls.some(c=>c.path==='/api/changes/11'));const call=calls.find(c=>c.path==='/api/changes/11');
   assert.equal(call.options.method,'POST');assert.equal(call.options.headers['X-CSRF-Token'],'csrf');assert.deepEqual(JSON.parse(call.options.body),{testing:'passed'});
-  await until(()=>/^Tested\./.test(w.document.querySelector('#toast').textContent)&&!w.document.querySelector('#testing-11').disabled);
+  await until(()=>!w.document.querySelector('[data-tested="11"]')?.disabled);
  }finally{dom.window.close();}
 });
-test('changes come only from imports: no manual logging, and the editor sets testing, notes and platforms',async()=>{
+test('rows only offer a tested toggle, and none for changes that need no test',async()=>{
  const {w,dom,control,calls}=setup('#apps?app=captions-bro');withApps(control);try{
-  await ready(w,'[data-edit-change="11"]');assert.equal(w.document.querySelector('[data-change-form]'),null);assert.equal(w.document.querySelector('.app-stats'),null);
-  click(w,'[data-edit-change="11"]');const form=w.document.querySelector('#edit-change-form');assert.ok(form);assert.equal(form.elements.title,undefined);
-  assert.match(w.document.querySelector('.change-summary').textContent,/Line 8/);assert.deepEqual([...form.querySelectorAll('[name="platforms"]:checked')].map(e=>e.value),['ios']);
-  form.elements.testing.value='failed';form.elements.note.value='Crashes on iPad';form.querySelector('[value="mac"]').checked=true;
-  form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
-  await until(()=>calls.some(c=>c.path==='/api/changes/11'&&c.options.method==='POST'));
-  assert.deepEqual(JSON.parse(calls.find(c=>c.path==='/api/changes/11').options.body),{platforms:['ios','mac'],testing:'failed',note:'Crashes on iPad'});
-  await until(()=>!w.document.querySelector('#feature-dialog').open,'Dialog stayed open');
+  await ready(w,'[data-tested="11"]');assert.equal(w.document.querySelector('[data-change-form],[data-edit-change],.testing-select'),null);
+  const aso=[...w.document.querySelectorAll('.change-row')].find(r=>/Store keywords/.test(r.textContent));assert.ok(aso);assert.equal(aso.querySelector('[data-tested]'),null);
+  const tested=w.document.querySelector('[data-tested="12"]');assert.equal(tested.getAttribute('aria-pressed'),'true');assert.match(tested.textContent,/Tested/);
+  click(w,'[data-tested="12"]');await until(()=>calls.some(c=>c.path==='/api/changes/12'&&c.options.method==='POST'));
+  assert.deepEqual(JSON.parse(calls.find(c=>c.path==='/api/changes/12').options.body),{testing:'needs'});
+  await until(()=>!w.document.querySelector('[data-tested="12"]')?.disabled);
  }finally{dom.window.close();}
 });
 test('theme switch cycles system, light and dark and remembers the choice',async()=>{

@@ -219,11 +219,6 @@ class AppLog(private val db: Store) {
         return db.atomic { ids.sumOf { db.execute("UPDATE app_changes SET testing=?,tested_at=? WHERE id=? AND testing<>?", t, testedAt, it, t) } }
     }
 
-    /** Imported commits are hidden rather than deleted, so the next import does not bring them back. */
-    fun remove(id: Long) {
-        if (db.execute("UPDATE app_changes SET hidden=1 WHERE id=? AND hidden=0", id) != 1) throw NoSuchElementException("Change not found.")
-    }
-
     /** Every repository linked to an app, for the host commit importer. */
     fun repos(): List<String> = db.rows("SELECT repos FROM apps").flatMap { split(it.str("repos")) }.distinct().sorted()
 
@@ -332,5 +327,4 @@ fun Route.appLogRoutes(log: AppLog, db: Store) {
     get("/api/releases") { val app = call.app(); call.json(obj("releases" to log.releases(app), "events" to log.releaseEvents(app, call.request.queryParameters["limit"]?.toIntOrNull() ?: 600))) }
     post("/api/changes/bulk") { call.json(obj("updated" to log.bulk(call.input()))) }
     post("/api/changes/{id}") { call.json(log.edit(call.id(), call.input())) }
-    post("/api/changes/{id}/delete") { log.remove(call.id()); call.json(obj("ok" to true)) }
 }

@@ -159,3 +159,4 @@ svg.lucide { display: block; stroke-width: 2; pointer-events: none; }
 @media(max-width:700px){.day-head{flex-wrap:wrap}.release-hero{padding:12px 14px}.release-hero-title{font-size:15px;flex-wrap:wrap}}
 .change-meta.inline{margin:0 0 0 auto;display:inline-flex;gap:10px}.release-row .change-title{align-items:center}
 .author{display:inline-flex;align-items:center;gap:4px}.author svg{width:13px;height:13px}
+.test-toggle{display:inline-flex;align-items:center;gap:5px;align-self:flex-start;flex-shrink:0;font-size:12px;font-weight:600;padding:5px 10px;border-radius:999px;border:1px solid var(--w2);background:var(--w1);color:var(--w4);cursor:pointer}.test-toggle svg{width:14px;height:14px}.test-toggle:hover{border-color:var(--w3)}.test-toggle.done{border-color:var(--s2);background:var(--s1);color:var(--s4)}.test-toggle.done:hover{border-color:var(--s3)}

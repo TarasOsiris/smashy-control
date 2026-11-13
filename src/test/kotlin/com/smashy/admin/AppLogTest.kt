@@ -107,8 +107,6 @@ class AppLogTest {
             for ((title, type) in expected) assertEquals(type, AppLog.typeOf(title), title)
             assertEquals("aso", log.changes(captions, 100).first { it.str("title").startsWith("docs") }.let { AppLog.typeOf("Route teleprompter searches to the product page") })
             for (t in listOf("Make getting back to Projects work like a Mac app", "Revert \"Detach the outgoing player\"", "Keep the timeline smooth while scrubbing on a slow phone")) assertEquals("needs", AppLog.classify(t), t)
-            log.remove(feature.long("id")); assertEquals(0, log.import(batch))
-            assertFalse(log.changes(captions, 100).any { it.str("title") == "Add karaoke word highlighting" })
             assertEquals(0, log.import(obj("repo" to "TarasOsiris/unlinked", "commits" to listOf(commit('e', "Something")))))
         }
     }
