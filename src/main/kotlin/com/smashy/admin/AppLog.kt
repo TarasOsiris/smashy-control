@@ -24,7 +24,7 @@ class AppLog(private val db: Store) {
         val stores = setOf("app_store", "testflight", "play", "direct")
         /** Customer events from RevenueCat: what happened to one subscriber or buyer. */
         val customerKinds = setOf("trial", "new", "conversion", "renewal", "purchase", "cancel", "resume", "billing", "expire", "trial_end", "refund")
-        private val imports = listOf("commits", "releases", "purchases", "analytics", "sentry", "portraits", "reviews", "uptime")
+        private val imports = listOf("commits", "releases", "purchases", "analytics", "sentry", "portraits", "reviews", "uptime", "ads")
         /** RevenueCat subscription metrics per day: import field → column and type. */
         private val subscriptionColumns = linkedMapOf("mrr" to ("mrr" to "REAL"), "actives" to ("actives" to "INTEGER"), "activeTrials" to ("active_trials" to "INTEGER"),
             "trialConversions" to ("trial_conversions" to "INTEGER"), "completedTrials" to ("completed_trials" to "INTEGER"), "newCustomers" to ("new_customers" to "INTEGER"))

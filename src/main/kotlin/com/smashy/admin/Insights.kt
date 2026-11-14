@@ -6,9 +6,10 @@ import kotlinx.serialization.json.*
 
 /**
  * What the stores say about each app beside its log: App Store and Google Play reviews, and daily App Store rating
- * snapshots per platform and storefront; and whether the public URLs of Coolify resources answer, checked from the host
- * every two minutes. Like every app log import, the host timer collects them and hands them to the panel through its CLI;
- * no store credentials enter the panel.
+ * snapshots per platform and storefront; whether the public URLs of Coolify resources answer, checked from the host
+ * every two minutes; and Apple Ads spend per campaign, ad group and keyword, joined with the customers it brought. Like
+ * every app log import, the host timer collects them and hands them to the panel through its CLI; no store or ads
+ * credentials enter the panel.
  */
 class Insights(private val db: Store) {
     companion object {
@@ -27,6 +28,10 @@ class Insights(private val db: Store) {
         /** Failed checks in a row that open a URL incident, and certificate days left that open a certificate incident. */
         const val DOWN_AFTER = 3
         const val CERT_DAYS = 14
+        /** Apple Ads report levels: a campaign's own totals, and its ad groups' and keywords'. */
+        val adLevels = setOf("campaign", "adgroup", "keyword")
+        private val currency = Regex("[A-Z]{3}")
+        private val matchType = Regex("[A-Z_]{0,20}")
     }
 
     init {
@@ -37,6 +42,8 @@ class Insights(private val db: Store) {
         db.execute("CREATE TABLE IF NOT EXISTS uptime_checks(uuid TEXT NOT NULL, at INTEGER NOT NULL, url TEXT NOT NULL, ok INTEGER NOT NULL, status INTEGER NOT NULL, ms INTEGER NOT NULL, cert_days INTEGER, error TEXT NOT NULL DEFAULT '', PRIMARY KEY(uuid, at))")
         db.execute("CREATE INDEX IF NOT EXISTS uptime_checks_by_time ON uptime_checks(at)")
         db.execute("CREATE TABLE IF NOT EXISTS incidents(id INTEGER PRIMARY KEY,uuid TEXT NOT NULL,at INTEGER NOT NULL,resolved INTEGER NOT NULL DEFAULT 0,detail TEXT NOT NULL,notified INTEGER NOT NULL DEFAULT 0)")
+        // Apple Ads: per app and day, one row per campaign (ad group and keyword 0), ad group (keyword 0) and keyword.
+        db.execute("CREATE TABLE IF NOT EXISTS app_ads(app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, day TEXT NOT NULL, level TEXT NOT NULL, campaign_id INTEGER NOT NULL, campaign TEXT NOT NULL DEFAULT '', ad_group_id INTEGER NOT NULL DEFAULT 0, ad_group TEXT NOT NULL DEFAULT '', keyword_id INTEGER NOT NULL DEFAULT 0, keyword TEXT NOT NULL DEFAULT '', match_type TEXT NOT NULL DEFAULT '', spend REAL NOT NULL, currency TEXT NOT NULL, impressions INTEGER NOT NULL, taps INTEGER NOT NULL, installs INTEGER NOT NULL, total_installs INTEGER NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY(app_id, day, level, campaign_id, ad_group_id, keyword_id))")
         db.execute("CREATE TABLE IF NOT EXISTS app_ratings(app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, platform TEXT NOT NULL, country TEXT NOT NULL, day TEXT NOT NULL, rating REAL, count INTEGER NOT NULL, version TEXT NOT NULL DEFAULT '', version_rating REAL, version_count INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL, PRIMARY KEY(app_id, platform, country, day))")
     }
 
@@ -162,10 +169,101 @@ class Insights(private val db: Store) {
             obj("uuid" to uuid, "url" to last.str("url"), "lastCheck" to last.long("at"), "ok" to (last.long("ok") == 1L), "status" to last.long("status"), "error" to last.str("error"),
                 "certDays" to last["certDays"], "checks" to checks.size, "succeeded" to fast.size, "successPct" to fast.size * 100.0 / checks.size, "medianMs" to median)
         }
+
+    /**
+     * Apple Ads reports of one app for the days `from` to `to`, which replace what was stored for those days (a keyword that
+     * stopped spending disappears from Apple's report rather than reporting zero). Spend is in the campaign's currency;
+     * `installs` are tap-through installs and `totalInstalls` include view-through ones.
+     */
+    fun importAds(value: JsonObject): Int {
+        val appId = value.long("app"); requireApp(appId)
+        val from = value.str("from"); val to = value.str("to")
+        require(day.matches(from) && day.matches(to) && from <= to && java.time.LocalDate.parse(from).plusDays(92) >= java.time.LocalDate.parse(to)) { "Invalid report window." }
+        val rows = (value["rows"] as? JsonArray).orEmpty().map { it.jsonObject }
+        require(rows.size <= 50_000) { "Too many rows in one import." }
+        fun text(o: JsonObject, key: String) = o.str(key).trim().take(200)
+        val now = System.currentTimeMillis()
+        stamp("ads")
+        return db.atomic {
+            db.execute("DELETE FROM app_ads WHERE app_id=? AND day>=? AND day<=?", appId, from, to)
+            var stored = 0
+            for (r in rows) {
+                val date = r.str("day"); val level = r.str("level"); val campaign = r.long("campaignId"); val group = r.long("adGroupId"); val keyword = r.long("keywordId")
+                require(day.matches(date)) { "Invalid day." }
+                if (date !in from..to || level !in adLevels || campaign <= 0 || (level != "campaign") != (group > 0) || (level == "keyword") != (keyword > 0) || !matchType.matches(r.str("matchType"))) continue
+                val spend = (r["spend"] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull ?: -1.0
+                require(spend.isFinite() && spend in 0.0..10_000_000.0) { "Invalid spend." }
+                val code = r.str("currency").uppercase(); require(currency.matches(code)) { "Invalid currency." }
+                db.execute("INSERT OR REPLACE INTO app_ads(app_id,day,level,campaign_id,campaign,ad_group_id,ad_group,keyword_id,keyword,match_type,spend,currency,impressions,taps,installs,total_installs,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    appId, date, level, campaign, text(r, "campaign"), group, text(r, "adGroup"), keyword, text(r, "keyword"), r.str("matchType"), spend, code,
+                    count(r, "impressions"), count(r, "taps"), count(r, "installs"), count(r, "totalInstalls"), now)
+                stored++
+            }
+            stored
+        }
+    }
+
+    /** What a customer's Apple Ads attribution says: campaign, ad group and keyword as names (RevenueCat) or IDs (PostHog), lowercased. */
+    private class Attributed(val campaign: Set<String>, val adGroup: Set<String>, val keyword: Set<String>, val trial: Boolean, val paying: Boolean, val spent: Double)
+
+    /**
+     * An app's Apple Ads spend: campaign-level days of the last 180 days, newest first, and per campaign, ad group and keyword
+     * its totals with the customers it brought. Customers are matched by RevenueCat's Apple Search Ads attributes (`$campaign`,
+     * `$adGroup`, `$keyword`: names) or the PostHog person properties `asa_campaign_id`, `asa_ad_group_id`, `asa_keyword_id`
+     * (IDs). Only customers first seen since the first imported ad day count, so spend and customers cover the same period.
+     * Trials are customers who started one (RevenueCat event or status), paying customers spent money, and revenue adds up
+     * their RevenueCat spend in USD; cost per trial and per paying customer divide the spend (in the ads currency) by them.
+     */
+    fun ads(app: Long): JsonObject {
+        requireApp(app)
+        val rows = db.rows("SELECT day, level, campaign_id campaignId, campaign, ad_group_id adGroupId, ad_group adGroup, keyword_id keywordId, keyword, match_type matchType, spend, currency, impressions, taps, installs, total_installs totalInstalls FROM app_ads WHERE app_id=? ORDER BY day LIMIT 200000", app)
+        val since = rows.minOfOrNull { it.str("day") }
+        val start = since?.let { java.time.LocalDate.parse(it).atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli() } ?: 0L
+        val trials = db.rows("SELECT DISTINCT customer FROM app_customer_events WHERE app_id=? AND kind='trial'", app).map { it.str("customer") }.toSet()
+        fun parse(text: String) = text.takeIf { it.isNotEmpty() }?.let { runCatching { Json.parseToJsonElement(it).jsonObject }.getOrNull() }
+        var attributed = 0
+        val customers = db.rows("SELECT customer, status, spent, revenuecat, posthog FROM app_customers WHERE app_id=?", app).mapNotNull { c ->
+            val rc = parse(c.str("revenuecat")); val ph = parse(c.str("posthog"))
+            val none = JsonObject(emptyMap()); val attributes = rc?.get("attributes") as? JsonObject ?: none; val properties = ph?.get("properties") as? JsonObject ?: none
+            fun keys(vararg values: String?) = values.mapNotNull { it?.trim()?.lowercase()?.takeIf { v -> v.isNotEmpty() && v != "null" } }.toSet()
+            val campaign = keys(attributes.str("\$campaign"), properties.str("asa_campaign_id"))
+            if (campaign.isEmpty()) return@mapNotNull null
+            attributed++
+            val first = rc?.long("firstSeen")?.takeIf { it > 0 } ?: ph?.long("firstSeen") ?: 0L
+            if (first in 1 until start) return@mapNotNull null
+            val spent = (c["spent"] as? JsonPrimitive)?.doubleOrNull ?: 0.0
+            Attributed(campaign, keys(attributes.str("\$adGroup"), properties.str("asa_ad_group_id")), keys(attributes.str("\$keyword"), properties.str("asa_keyword_id")),
+                c.str("customer") in trials || c.str("status") == "trialing", spent > 0, spent)
+        }
+        fun inCampaign(a: Attributed, r: JsonObject) = r.long("campaignId").toString() in a.campaign || r.str("campaign").lowercase() in a.campaign
+        fun inAdGroup(a: Attributed, r: JsonObject) = inCampaign(a, r) && (r.long("adGroupId").toString() in a.adGroup || r.str("adGroup").lowercase() in a.adGroup)
+        fun onKeyword(a: Attributed, r: JsonObject) = inCampaign(a, r) && (r.long("keywordId").toString() in a.keyword || (inAdGroup(a, r) && r.str("keyword").lowercase() in a.keyword))
+        val matched = mutableSetOf<Attributed>()
+        fun totals(level: String, ids: List<String>, names: List<String>, match: (Attributed, JsonObject) -> Boolean) = rows.filter { it.str("level") == level }.groupBy { r -> ids.map { r.long(it) } }.map { (_, group) ->
+            val latest = group.last(); val spend = group.sumOf { it["spend"]!!.jsonPrimitive.double }
+            val mine = customers.filter { match(it, latest) }; matched += mine
+            val trial = mine.count { it.trial }; val paying = mine.count { it.paying }
+            JsonObject(ids.associateWith { latest[it]!! } + names.associateWith { latest[it]!! } + obj(
+                "firstDay" to group.first().str("day"), "lastDay" to latest.str("day"), "spend" to Math.round(spend * 100) / 100.0, "currency" to latest.str("currency"),
+                "impressions" to group.sumOf { it.long("impressions") }, "taps" to group.sumOf { it.long("taps") }, "installs" to group.sumOf { it.long("installs") }, "totalInstalls" to group.sumOf { it.long("totalInstalls") },
+                "customers" to mine.size, "trials" to trial, "paying" to paying, "revenue" to Math.round(mine.sumOf { it.spent } * 100) / 100.0,
+                "costPerTrial" to if (trial > 0) Math.round(spend / trial * 100) / 100.0 else null, "costPerPaying" to if (paying > 0) Math.round(spend / paying * 100) / 100.0 else null))
+        }.sortedByDescending { it["spend"]!!.jsonPrimitive.double }
+        val campaigns = totals("campaign", listOf("campaignId"), listOf("campaign"), ::inCampaign)
+        val groups = totals("adgroup", listOf("campaignId", "adGroupId"), listOf("campaign", "adGroup"), ::inAdGroup)
+        val keywords = totals("keyword", listOf("campaignId", "adGroupId", "keywordId"), listOf("campaign", "adGroup", "keyword", "matchType"), ::onKeyword)
+        val recent = java.time.LocalDate.now(java.time.ZoneOffset.UTC).minusDays(180).toString()
+        val days = rows.filter { it.str("level") == "campaign" && it.str("day") >= recent }.reversed()
+            .map { JsonObject(it.filterKeys { k -> k !in setOf("level", "adGroupId", "adGroup", "keywordId", "keyword", "matchType") }) }
+        return obj("since" to since, "currency" to rows.lastOrNull()?.str("currency"), "revenueCurrency" to "USD", "days" to days, "campaigns" to campaigns, "adGroups" to groups, "keywords" to keywords,
+            "customers" to obj("attributed" to attributed, "sinceFirstAdDay" to customers.size, "matched" to matched.size))
+    }
 }
 
 fun Route.insightRoutes(insights: Insights) {
     fun ApplicationCall.app(): Long? = request.queryParameters["app"]?.let { it.toLongOrNull() ?: throw IllegalArgumentException("Invalid app.") }
     // Part of the app log: members may read it.
     get("/api/reviews") { call.json(insights.reviews(call.app())) }
+    // Owner only: members are not allowed this route.
+    get("/api/ads") { call.json(insights.ads(call.app() ?: throw IllegalArgumentException("Choose an app."))) }
 }

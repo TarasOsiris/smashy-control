@@ -4,8 +4,10 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -612,3 +614,94 @@ class UptimeTest(unittest.TestCase):
                                               {'uuid':'app2','name':'Down','url':'https://down.example.com','at':1794550000000,'ok':False,'status':0,'ms':12,'certDays':30,'error':'Connection refused'}])
         with patch.object(maintenance,'public_urls',return_value=[]),patch.object(maintenance,'cli') as cli:
             maintenance.uptime(now=1794550240);cli.assert_not_called()
+
+
+class AppleAdsTest(unittest.TestCase):
+    """Apple Ads has no credentials on this host yet: the token and report calls are mocked to Apple's documented shapes."""
+    config={'client_id':'SEARCHADS.client','team_id':'SEARCHADS.team','key_id':'key-1','org_id':'40669820'}
+
+    def write_config(self,directory,mode=0o600):
+        key=Path(directory)/'apple-ads.pem';key.write_text('-----BEGIN EC PRIVATE KEY-----\nnot a key\n-----END EC PRIVATE KEY-----\n')
+        path=Path(directory)/'apple-ads.json';path.write_text(json.dumps({**self.config,'private_key_path':str(key)}));path.chmod(mode)
+        return path
+
+    def test_the_token_is_requested_with_an_es256_client_secret(self):
+        calls={}
+        fake=type(sys)('jwt')
+        def encode(claims,key,algorithm,headers):calls['jwt']=(claims,key,algorithm,headers);return 'signed.client.secret'
+        fake.encode=encode
+        def http(url,headers,data=None,method=None,timeout=30):calls['token']=(url,headers,dict(maintenance.urllib.parse.parse_qsl(data.decode())),method);return {'access_token':'access','token_type':'Bearer','expires_in':3600}
+        with tempfile.TemporaryDirectory() as directory,patch.dict(sys.modules,{'jwt':fake}),patch.object(maintenance,'http_json',side_effect=http):
+            config=json.loads(self.write_config(directory).read_text())
+            self.assertEqual(maintenance.ads_token(config,1794550000.5),'access')
+        claims,key,algorithm,headers=calls['jwt']
+        self.assertEqual((claims,algorithm,headers),({'iss':'SEARCHADS.team','sub':'SEARCHADS.client','aud':'https://appleid.apple.com','iat':1794550000,'exp':1794553600},'ES256',{'kid':'key-1'}))
+        self.assertIn('BEGIN EC PRIVATE KEY',key)
+        self.assertEqual(calls['token'],('https://appleid.apple.com/auth/oauth2/token',{'Content-Type':'application/x-www-form-urlencoded'},
+                                         {'grant_type':'client_credentials','client_id':'SEARCHADS.client','client_secret':'signed.client.secret','scope':'searchadsorg'},'POST'))
+
+    @unittest.skipUnless(importlib.util.find_spec('jwt') and importlib.util.find_spec('cryptography'),'PyJWT and cryptography are not installed')
+    def test_the_client_secret_verifies_with_the_public_key(self):
+        import jwt
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        private=ec.generate_private_key(ec.SECP256R1())
+        sent={}
+        with tempfile.TemporaryDirectory() as directory:
+            key=Path(directory)/'key.pem';key.write_bytes(private.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
+            with patch.object(maintenance,'http_json',side_effect=lambda url,headers,data=None,method=None,timeout=30:sent.update(dict(maintenance.urllib.parse.parse_qsl(data.decode()))) or {'access_token':'access'}):
+                maintenance.ads_token({**self.config,'private_key_path':str(key)},time.time())
+        claims=jwt.decode(sent['client_secret'],private.public_key(),algorithms=['ES256'],audience='https://appleid.apple.com')
+        self.assertEqual((claims['iss'],claims['sub'],jwt.get_unverified_header(sent['client_secret'])['kid']),('SEARCHADS.team','SEARCHADS.client','key-1'))
+
+    def reports(self,url,headers,data=None,method=None,timeout=30):
+        self.assertEqual((method,headers['Authorization'],headers['X-AP-Context']),('POST','Bearer access','orgId=40669820'))
+        body=json.loads(data);self.bodies.append((url,body))
+        metrics=lambda date,amount,impressions:{'date':date,'impressions':impressions,'taps':impressions//20,'tapInstalls':impressions//100,'totalInstalls':impressions//90,'localSpend':{'amount':amount,'currency':'USD'}}
+        if url.endswith('/reports/campaigns'):
+            rows=[{'metadata':{'campaignId':111,'campaignName':'Captions Bro Ukraine','adamId':6770987720},'granularity':[metrics('2026-11-12','12.50',1000),metrics('2026-11-13','7.25',500)]},
+                  {'metadata':{'campaignId':555,'campaignName':'Someone else','adamId':999},'granularity':[metrics('2026-11-13','3.00',100)]}]
+            page=rows[body['selector']['pagination']['offset']:][:1]
+            return {'data':{'reportingDataResponse':{'row':page}},'pagination':{'totalResults':2,'startIndex':body['selector']['pagination']['offset'],'itemsPerPage':1}}
+        if url.endswith('/reports/campaigns/111/adgroups'):return {'data':{'reportingDataResponse':{'row':[{'metadata':{'adGroupId':222,'adGroupName':'Video editors'},'granularity':[metrics('2026-11-12','10.00',800)]}]}},'pagination':{'totalResults':1}}
+        if url.endswith('/reports/campaigns/111/keywords'):return {'data':{'reportingDataResponse':{'row':[{'metadata':{'keywordId':333,'keyword':'captions','matchType':'EXACT','adGroupId':222,'adGroupName':'Video editors'},'granularity':[metrics('2026-11-12','6.00',400)]}]}},'pagination':{'totalResults':1}}
+        raise AssertionError(url)
+
+    def run_import(self,state,now,directory,mode=0o600,config=True):
+        sent=[];self.bodies=[]
+        def cli(*args,data=None):
+            if args==('--app-stores',):return json.dumps({'apps':[{'id':1,'slug':'captions-bro','ascId':'6770987720'},{'id':2,'slug':'tennis-tracker','ascId':'6821315884'},{'id':3,'slug':'web-only','ascId':''}]})
+            self.assertEqual(args,('--ads-import',));sent.append(json.loads(data));return ''
+        path=self.write_config(directory,mode) if config else Path(directory)/'missing.json'
+        with patch.object(maintenance,'ADS_CONFIG',path),patch.object(maintenance,'cli',side_effect=cli),patch.object(maintenance,'ads_token',return_value='access') as token,patch.object(maintenance,'http_json',side_effect=self.reports):
+            maintenance.ads(state,now=now)
+            self.tokens=token.call_count
+        return sent
+
+    def test_reports_are_read_per_campaign_and_handed_over_per_app(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state={}
+            sent=self.run_import(state,now=1794550000,directory=directory)
+            self.assertEqual(self.tokens,1)
+            # The first import reads 30 days, page by page, ad groups and keywords only for campaigns of known apps.
+            self.assertEqual([url.rsplit('/v5',1)[1] for url,_ in self.bodies],['/reports/campaigns','/reports/campaigns','/reports/campaigns/111/adgroups','/reports/campaigns/111/keywords'])
+            body=self.bodies[0][1]
+            self.assertEqual((body['startTime'],body['endTime'],body['granularity'],body['timeZone'],body['returnRowTotals']),('2026-10-14','2026-11-13','DAILY','UTC',False))
+            self.assertEqual(self.bodies[3][1]['selector']['orderBy'],[{'field':'keywordId','sortOrder':'ASCENDING'}])
+            self.assertEqual([s['app'] for s in sent],[1,2]);self.assertEqual(sent[1]['rows'],[])
+            self.assertEqual((sent[0]['from'],sent[0]['to']),('2026-10-14','2026-11-13'))
+            rows=sent[0]['rows']
+            self.assertEqual(rows[0],{'level':'campaign','campaignId':111,'campaign':'Captions Bro Ukraine','adGroupId':0,'adGroup':'','keywordId':0,'keyword':'','matchType':'','day':'2026-11-12','spend':12.5,'currency':'USD','impressions':1000,'taps':50,'installs':10,'totalInstalls':11})
+            self.assertEqual([(r['level'],r['day'],r['spend']) for r in rows],[('campaign','2026-11-12',12.5),('campaign','2026-11-13',7.25),('adgroup','2026-11-12',10.0),('keyword','2026-11-12',6.0)])
+            self.assertEqual({k:rows[3][k] for k in ('campaignId','campaign','adGroupId','adGroup','keywordId','keyword','matchType')},{'campaignId':111,'campaign':'Captions Bro Ukraine','adGroupId':222,'adGroup':'Video editors','keywordId':333,'keyword':'captions','matchType':'EXACT'})
+            # Within six hours nothing runs; after that only the last seven days are read again.
+            self.assertEqual(self.run_import(state,now=1794550000+3600,directory=directory),[])
+            sent=self.run_import(state,now=1794550000+6*3600,directory=directory)
+            self.assertEqual(sent[0]['from'],'2026-11-06')
+
+    def test_nothing_runs_without_the_config_and_a_shared_config_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state={}
+            self.assertEqual(self.run_import(state,now=1794550000,directory=directory,config=False),[]);self.assertEqual(state,{})
+            with self.assertRaisesRegex(RuntimeError,'chmod 600'):self.run_import(state,now=1794550000,directory=directory,mode=0o644)
+            self.assertEqual(self.tokens,0)

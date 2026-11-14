@@ -110,6 +110,71 @@ class InsightsTest {
         } } finally { dir.toFile().deleteRecursively() }
     }
 
+    private fun ad(day: String, level: String, spend: Double, campaign: Long = 111, adGroup: Long = 0, keyword: Long = 0) = obj(
+        "day" to day, "level" to level, "campaignId" to campaign, "campaign" to if (campaign == 111L) "Captions Bro Ukraine" else "Other", "adGroupId" to adGroup, "adGroup" to if (adGroup == 222L) "Video editors" else "",
+        "keywordId" to keyword, "keyword" to mapOf(333L to "captions", 334L to "subtitles")[keyword].orEmpty(), "matchType" to if (keyword > 0) "EXACT" else "", "spend" to spend, "currency" to "USD",
+        "impressions" to 1000, "taps" to 50, "installs" to 10, "totalInstalls" to 12)
+
+    @Test fun `apple ads replace their report window and are joined with the customers they brought`() {
+        Store(":memory:").use { db ->
+            val log = AppLog(db); val insights = Insights(db); val app = captions(log); val now = System.currentTimeMillis()
+            val day1 = java.time.LocalDate.now(java.time.ZoneOffset.UTC).minusDays(3).toString(); val day2 = java.time.LocalDate.now(java.time.ZoneOffset.UTC).minusDays(2).toString()
+            db.setting("import_ads_at", "1")
+            assertEquals(8, insights.importAds(obj("app" to app, "from" to day1, "to" to day2, "rows" to listOf(
+                ad(day1, "campaign", 10.0), ad(day2, "campaign", 20.0), ad(day2, "campaign", 7.0, campaign = 999),
+                ad(day1, "adgroup", 8.0, adGroup = 222), ad(day2, "adgroup", 15.0, adGroup = 222),
+                ad(day1, "keyword", 5.0, adGroup = 222, keyword = 333), ad(day2, "keyword", 10.0, adGroup = 222, keyword = 333), ad(day2, "keyword", 2.0, adGroup = 222, keyword = 334),
+                // Skipped: a keyword row without its keyword, a day outside the window, an unknown level.
+                ad(day2, "keyword", 1.0, adGroup = 222), ad("2020-01-01", "campaign", 1.0), ad(day2, "ad", 1.0),
+            ))))
+            assertTrue(log.importTimes().long("ads") > now - 60_000)
+            // Customers: two from the campaign (one by RevenueCat names, one by PostHog IDs), one first seen before the first ad day,
+            // one from another campaign, one without attribution.
+            fun portrait(id: String, status: String, spent: Double, firstSeen: Long, attributes: Map<String, String> = emptyMap(), properties: Map<String, String> = emptyMap()) =
+                obj("id" to id, "status" to status, "spent" to spent, "revenuecat" to obj("firstSeen" to firstSeen, "attributes" to JsonObject(attributes.mapValues { JsonPrimitive(it.value) })),
+                    "posthog" to if (properties.isEmpty()) null else obj("firstSeen" to firstSeen, "properties" to JsonObject(properties.mapValues { JsonPrimitive(it.value) })))
+            log.importPortraits(obj("app" to app, "project" to "projf6cc2c24", "customers" to listOf(
+                portrait("a", "trialing", 0.0, now, mapOf("\$mediaSource" to "Apple Search Ads", "\$campaign" to "Captions Bro Ukraine", "\$adGroup" to "Video editors", "\$keyword" to "Captions")),
+                portrait("b", "active", 19.99, now, properties = mapOf("asa_campaign_id" to "111", "asa_ad_group_id" to "222", "asa_keyword_id" to "333")),
+                portrait("c", "active", 9.99, now - 400L * 86_400_000, properties = mapOf("asa_campaign_id" to "111", "asa_ad_group_id" to "222", "asa_keyword_id" to "334")),
+                portrait("e", "active", 4.99, now, mapOf("\$campaign" to "Other")),
+                portrait("d", "active", 50.0, now))))
+            log.importCustomers(obj("app" to app, "project" to "projf6cc2c24", "events" to listOf(obj("key" to "txn:sub1:t1", "kind" to "trial", "at" to now - 1000, "customer" to "b"))))
+            val ads = insights.ads(app)
+            assertEquals(day1, ads.str("since")); assertEquals("USD", ads.str("currency")); assertEquals("USD", ads.str("revenueCurrency"))
+            assertEquals(obj("attributed" to 4, "sinceFirstAdDay" to 3, "matched" to 3), ads["customers"])
+            val days = ads["days"]!!.jsonArray.map { it.jsonObject }
+            assertEquals(listOf(day2, day2, day1), days.map { it.str("day") }); assertFalse(days.first().containsKey("keyword"))
+            val campaigns = ads["campaigns"]!!.jsonArray.map { it.jsonObject }
+            assertEquals(listOf(111L, 999L), campaigns.map { it.long("campaignId") })
+            val ukraine = campaigns.first()
+            assertEquals(listOf(30.0, 2000L, 100L, 20L, 24L), listOf(ukraine["spend"]!!.jsonPrimitive.double, ukraine.long("impressions"), ukraine.long("taps"), ukraine.long("installs"), ukraine.long("totalInstalls")))
+            assertEquals(listOf(2L, 2L, 1L), listOf(ukraine.long("customers"), ukraine.long("trials"), ukraine.long("paying")))
+            assertEquals(19.99, ukraine["revenue"]!!.jsonPrimitive.double); assertEquals(15.0, ukraine["costPerTrial"]!!.jsonPrimitive.double); assertEquals(30.0, ukraine["costPerPaying"]!!.jsonPrimitive.double)
+            assertEquals(listOf(day1, day2), listOf(ukraine.str("firstDay"), ukraine.str("lastDay")))
+            val other = campaigns.last()
+            assertEquals(JsonNull, other["costPerTrial"]); assertEquals(7.0, other["costPerPaying"]!!.jsonPrimitive.double); assertEquals(4.99, other["revenue"]!!.jsonPrimitive.double)
+            val group = ads["adGroups"]!!.jsonArray.single().jsonObject
+            assertEquals(listOf("Video editors", "Captions Bro Ukraine"), listOf(group.str("adGroup"), group.str("campaign"))); assertEquals(23.0, group["spend"]!!.jsonPrimitive.double); assertEquals(2L, group.long("customers"))
+            val keywords = ads["keywords"]!!.jsonArray.map { it.jsonObject }.associateBy { it.str("keyword") }
+            assertEquals(2L, keywords.getValue("captions").long("customers")); assertEquals(7.5, keywords.getValue("captions")["costPerTrial"]!!.jsonPrimitive.double)
+            assertEquals(0L, keywords.getValue("subtitles").long("customers")); assertEquals("EXACT", keywords.getValue("subtitles").str("matchType"))
+            // A later report replaces its window: the other campaign stopped and the keywords had no spend that day.
+            insights.importAds(obj("app" to app, "from" to day2, "to" to day2, "rows" to listOf(ad(day2, "campaign", 25.0))))
+            val again = insights.ads(app)
+            assertEquals(listOf(35.0), again["campaigns"]!!.jsonArray.map { it.jsonObject["spend"]!!.jsonPrimitive.double })
+            assertEquals(listOf(5.0), again["keywords"]!!.jsonArray.map { it.jsonObject["spend"]!!.jsonPrimitive.double })
+            for (bad in listOf(obj("from" to day2, "to" to day1), obj("from" to "2026-01-01", "to" to "2026-06-01"), obj("from" to "yesterday", "to" to day2)))
+                assertFailsWith<IllegalArgumentException> { insights.importAds(JsonObject(obj("app" to app, "rows" to emptyList<String>()) + bad)) }
+            assertFailsWith<IllegalArgumentException> { insights.importAds(obj("app" to app, "from" to day1, "to" to day2, "rows" to listOf(ad(day1, "campaign", -1.0)))) }
+            assertFailsWith<IllegalArgumentException> { insights.importAds(obj("app" to app, "from" to day1, "to" to day2, "rows" to listOf(JsonObject(ad(day1, "campaign", 1.0) + ("currency" to JsonPrimitive("dollars")))))) }
+            assertEquals(35.0, insights.ads(app)["campaigns"]!!.jsonArray.single().jsonObject["spend"]!!.jsonPrimitive.double)
+            assertFailsWith<NoSuchElementException> { insights.ads(9999) }
+            assertEquals(obj("since" to null, "currency" to null, "revenueCurrency" to "USD", "days" to emptyList<String>(), "campaigns" to emptyList<String>(), "adGroups" to emptyList<String>(), "keywords" to emptyList<String>(),
+                "customers" to obj("attributed" to 0, "sinceFirstAdDay" to 0, "matched" to 0)), insights.ads(log.apps().first { it.str("name") == "Tennis Tracker" }.long("id")))
+        }
+    }
+
     /** Signs in a member and returns their cookie, with an owner session for comparison. */
     private suspend fun io.ktor.server.testing.ApplicationTestBuilder.member(db: Store): Pair<String, String> {
         val invite = db.inviteMember("partner@example.com", "apps")
@@ -120,7 +185,7 @@ class InsightsTest {
         return "admin_session=$token" to "admin_session=${db.newSession()}"
     }
 
-    @Test fun `members read reviews as part of the app log`() = testApplication {
+    @Test fun `members read reviews as part of the app log but not ads`() = testApplication {
         Store(":memory:").use { db ->
             val t = randomToken(); db.prepareSetup(t); check(db.setup(t, "owner", ownerPassword))
             application { adminModule(db, Projects(), Bot(), "https://admin.test") }
@@ -133,6 +198,10 @@ class InsightsTest {
                 assertEquals("Nice", Json.parseToJsonElement(response.bodyAsText()).jsonObject["reviews"]!!.jsonArray.single().jsonObject.str("body"))
             }
             assertEquals(HttpStatusCode.BadRequest, client.get("/api/reviews?app=x") { header(HttpHeaders.Cookie, owner) }.status)
+            assertEquals(HttpStatusCode.Forbidden, client.get("/api/ads?app=$app") { header(HttpHeaders.Cookie, member) }.status)
+            val ads = client.get("/api/ads?app=$app") { header(HttpHeaders.Cookie, owner) }
+            assertEquals(HttpStatusCode.OK, ads.status, ads.bodyAsText()); assertTrue(Json.parseToJsonElement(ads.bodyAsText()).jsonObject["campaigns"] is JsonArray)
+            assertEquals(HttpStatusCode.BadRequest, client.get("/api/ads") { header(HttpHeaders.Cookie, owner) }.status)
         }
     }
 }

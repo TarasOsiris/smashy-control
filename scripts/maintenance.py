@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Operator-side release deployer, metrics collector, encrypted backup uploader and app log importer (GitHub commits, App Store Connect, Google Play, Sparkle appcasts, RevenueCat, PostHog, Sentry, store reviews and ratings). No credentials enter the image."""
+"""Operator-side release deployer, metrics collector, encrypted backup uploader and app log importer (GitHub commits, App Store Connect, Google Play, Sparkle appcasts, RevenueCat, PostHog, Sentry, store reviews and ratings, Apple Ads) and website uptime checker. No credentials enter the image."""
 import base64,concurrent.futures,datetime,fcntl,hashlib,http.client,json,os,pathlib,re,shutil,socket,ssl,subprocess,tarfile,tempfile,time,urllib.error,urllib.parse,urllib.request
 ROOT=pathlib.Path(__file__).resolve().parent.parent
 DEPLOY=json.loads((ROOT/'deployment.json').read_text())
@@ -413,6 +413,57 @@ def reviews(state,now=None):
    except (urllib.error.URLError,ValueError,KeyError,TypeError,OSError):failed.append('Google Play '+package)
   if items or ratings:cli('--reviews-import',data=json.dumps({'app':app['id'],'reviews':items,'ratings':ratings}))
  if failed:raise RuntimeError('Review import failed for '+', '.join(failed))
+ADS_EVERY=6*3600
+ADS_CONFIG=pathlib.Path.home()/'.config/smashy-control/apple-ads.json'
+ADS_API='https://api.searchads.apple.com/api/v5'
+# Per campaign, the ad group and keyword reports, each sorted by its own ID so pages stay stable.
+ADS_LEVELS=(('adgroup','/adgroups','adGroupId'),('keyword','/keywords','keywordId'))
+def ads_token(config,now):
+ """An Apple Ads API access token (one hour): OAuth client credentials whose client secret is an ES256 JWT signed with the API private key."""
+ import jwt
+ secret=jwt.encode({'iss':config['team_id'],'sub':config['client_id'],'aud':'https://appleid.apple.com','iat':int(now),'exp':int(now)+3600},pathlib.Path(config['private_key_path']).expanduser().read_text(),algorithm='ES256',headers={'kid':config['key_id']})
+ body=urllib.parse.urlencode({'grant_type':'client_credentials','client_id':config['client_id'],'client_secret':secret,'scope':'searchadsorg'}).encode()
+ return http_json('https://appleid.apple.com/auth/oauth2/token',{'Content-Type':'application/x-www-form-urlencoded'},data=body,method='POST')['access_token']
+def ads_report(token,org,path,start,end,order):
+ """Every row of one daily Apple Ads report (Campaign Management API v5), 1000 per page."""
+ rows=[];offset=0
+ while True:
+  body={'startTime':start,'endTime':end,'granularity':'DAILY','timeZone':'UTC','returnRecordsWithNoMetrics':False,'returnRowTotals':False,'returnGrandTotals':False,
+        'selector':{'orderBy':[{'field':order,'sortOrder':'ASCENDING'}],'pagination':{'offset':offset,'limit':1000}}}
+  data=http_json(ADS_API+path,{'Authorization':'Bearer '+token,'X-AP-Context':'orgId='+str(org),'Content-Type':'application/json'},data=json.dumps(body).encode(),method='POST',timeout=60)
+  page=((data.get('data') or {}).get('reportingDataResponse') or {}).get('row') or []
+  rows+=page;offset+=len(page)
+  if not page or offset>=int((data.get('pagination') or {}).get('totalResults') or 0) or offset>=20000:return rows
+def ads_rows(report,level,campaign=None):
+ """Daily rows of an Apple Ads report: spend in the campaign's currency, impressions, taps, tap-through installs (installs) and all installs (totalInstalls). Ad group and keyword rows take their campaign from the campaign report."""
+ campaign=campaign or {};out=[]
+ for row in report:
+  meta=row.get('metadata') or {};app=meta.get('app') or {}
+  base={'level':level,'campaignId':int(meta.get('campaignId') or campaign.get('campaignId') or 0),'campaign':str(meta.get('campaignName') or campaign.get('campaign') or '')[:200],
+        'adamId':str(meta.get('adamId') or app.get('adamId') or campaign.get('adamId') or ''),
+        'adGroupId':int(meta.get('adGroupId') or 0) if level!='campaign' else 0,'adGroup':str(meta.get('adGroupName') or '')[:200] if level!='campaign' else '',
+        'keywordId':int(meta.get('keywordId') or 0) if level=='keyword' else 0,'keyword':str(meta.get('keyword') or '')[:200] if level=='keyword' else '','matchType':str(meta.get('matchType') or '')[:20] if level=='keyword' else ''}
+  for g in row.get('granularity') or []:
+   spend=g.get('localSpend') or {};taps=g.get('tapInstalls',g.get('installs'))
+   out.append({**base,'day':str(g.get('date') or '')[:10],'spend':round(float(spend.get('amount') or 0),2),'currency':str(spend.get('currency') or '')[:3],'impressions':int(g.get('impressions') or 0),'taps':int(g.get('taps') or 0),
+               'installs':int(taps or 0),'totalInstalls':int(g.get('totalInstalls',taps) or 0)})
+ return out
+def ads(state,now=None):
+ """Import Apple Ads spend every 6 hours once ~/.config/smashy-control/apple-ads.json exists: daily campaign, ad group and keyword reports, the last 30 days on the first import and the last 7 after that. Campaigns belong to the app whose App Store ID is their adamId."""
+ now=time.time() if now is None else now
+ if not ADS_CONFIG.exists() or now-state.get('ads_at',0)<ADS_EVERY:return
+ state['ads_at']=now
+ if ADS_CONFIG.stat().st_mode&0o077:raise RuntimeError('apple-ads.json must be readable only by its owner (chmod 600)')
+ config=json.loads(ADS_CONFIG.read_text())
+ apps={str(a['ascId']):a['id'] for a in json.loads(cli('--app-stores'))['apps'] if re.fullmatch(r'[0-9]{1,15}',str(a.get('ascId') or ''))}
+ start=time.strftime('%Y-%m-%d',time.gmtime(now-(7 if state.get('ads_ready') else 30)*86400));end=time.strftime('%Y-%m-%d',time.gmtime(now))
+ token=ads_token(config,now);org=int(config['org_id'])
+ rows=ads_rows(ads_report(token,org,'/reports/campaigns',start,end,'campaignId'),'campaign')
+ for campaign in list({r['campaignId']:r for r in rows if r['adamId'] in apps and r['campaignId']>0}.values()):
+  for level,path,order in ADS_LEVELS:rows+=ads_rows(ads_report(token,org,'/reports/campaigns/'+str(campaign['campaignId'])+path,start,end,order),level,campaign)
+ # Every app with an App Store ID gets its window, so days a campaign stopped spending are cleared too.
+ for adam,app in apps.items():cli('--ads-import',data=json.dumps({'app':app,'from':start,'to':end,'rows':[{k:v for k,v in r.items() if k!='adamId'} for r in rows if r['adamId']==adam]}))
+ state['ads_ready']=True
 PURCHASES_EVERY=3600
 RC_KEYS=pathlib.Path.home()/'.secrets/project-admin'
 # Chart → measure display name → field. MRR, actives and active trials are each day's snapshot, not a sum; trial conversions
@@ -880,7 +931,7 @@ def main():
   except BlockingIOError:return
   state_path=STATE/'maintenance.json';state=json.loads(state_path.read_text()) if state_path.exists() else {}
   errors=[]
-  for label,task in [('deployment',lambda:deploy(state)),('metrics',metrics),('uptime',uptime),('backup-upload',backups),('commit-import',lambda:changes(state)),('release-import',lambda:releases(state)),('icons',lambda:icons(state)),('purchases',lambda:purchases(state)),('customers',lambda:customers(state)),('analytics',lambda:analytics(state)),('sentry',lambda:sentry(state)),('portraits',lambda:portraits(state)),('reviews',lambda:reviews(state))]:
+  for label,task in [('deployment',lambda:deploy(state)),('metrics',metrics),('uptime',uptime),('backup-upload',backups),('commit-import',lambda:changes(state)),('release-import',lambda:releases(state)),('icons',lambda:icons(state)),('purchases',lambda:purchases(state)),('customers',lambda:customers(state)),('analytics',lambda:analytics(state)),('sentry',lambda:sentry(state)),('portraits',lambda:portraits(state)),('reviews',lambda:reviews(state)),('apple-ads',lambda:ads(state))]:
    try:task()
    except Exception as error:errors.append(label+': '+type(error).__name__)
   temp=STATE/'state.tmp';temp.write_text(json.dumps(state));temp.replace(state_path)
