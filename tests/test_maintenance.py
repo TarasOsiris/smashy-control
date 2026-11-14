@@ -320,3 +320,51 @@ class AnalyticsImportTest(unittest.TestCase):
 
     def test_nothing_runs_without_a_posthog_key(self):
         state={};self.assertEqual(self.run_import(state,now=1794550000,key=False),([],[]));self.assertEqual(state,{})
+
+
+class SentryImportTest(unittest.TestCase):
+    projects=[{'id':'11','slug':'captions-bro-android','platform':'android','firstEvent':'2026-10-21T11:37:21.405000Z'},
+              {'id':'21','slug':'tennis-tracker-ios','platform':'apple-ios','firstEvent':'2026-10-01T00:00:00Z'},
+              {'id':'22','slug':'big-tennis-tracker-ios','platform':'apple-ios','firstEvent':'2026-10-01T00:00:00Z'}]
+    def get(self,key,path):
+        self.assertEqual(key,'sentry_test');self.paths.append(path)
+        if path=='/organizations/nineva-studios/projects/':return self.projects
+        if path.startswith('/organizations/nineva-studios/releases/?project=11'):return [{'version':'com.smashyapps.captionsbro@0.1.17+26','newGroups':6}]
+        if path.startswith('/organizations/nineva-studios/releases/'):return [{'version':'xyz.tleskiv.tennistracker@1.0.0+1','newGroups':1}]
+        sessions={'11':[('com.smashyapps.captionsbro@0.1.17+26',582,124,0.7921,0.9274)],'21':[('xyz.tleskiv.tennistracker@1.0.0+1',40,10,1.0,1.0)],'22':[('xyz.tleskiv.tennistracker@1.0.0+2',20,30,0.9,0.9)]}
+        if path.startswith('/organizations/nineva-studios/sessions/?project='):
+            return {'groups':[{'by':{'release':r},'totals':{'sum(session)':s,'count_unique(user)':u,'crash_free_rate(session)':cs,'crash_free_rate(user)':cu}} for r,s,u,cs,cu in sessions[path.split('project=')[1].split('&')[0]]]}
+        if path.startswith('/organizations/nineva-studios/issues/?project=11'):return [
+            {'id':'7812421530','shortId':'CAPTIONS-BRO-ANDROID-D','title':'SIGSEGV: Segfault','culprit':'','level':'fatal','isUnhandled':True,'status':'unresolved','substatus':'ongoing','firstSeen':'2026-10-25T10:43:52Z','lastSeen':'2026-11-13T09:55:37Z','count':'65','userCount':17,'permalink':'https://nineva-studios.sentry.io/issues/7812421530/'},
+            {'id':'7812421531','title':'Found on the first day','level':'error','firstSeen':'2026-10-21T12:00:00Z','lastSeen':'2026-11-13T09:55:37Z','count':'9','userCount':9},
+            {'id':'7812421532','title':'One person','level':'error','firstSeen':'2026-11-01T12:00:00Z','lastSeen':'2026-11-13T09:55:37Z','count':'9','userCount':1}]
+        if path.startswith('/organizations/nineva-studios/issues/?'):return []
+        if path=='/organizations/nineva-studios/issues/7812421530/':return {'firstRelease':{'version':'com.smashyapps.captionsbro@0.1.0+5'}}
+        raise AssertionError(path)
+    def run_import(self,state,now):
+        sent=[];self.paths=[]
+        def cli(*args,data=None):
+            if args==('--app-stores',):return json.dumps({'apps':[{'id':1,'slug':'captions-bro','sentry':['captions-bro-android','deleted-project']},{'id':3,'slug':'tennis-tracker','sentry':['tennis-tracker-ios','big-tennis-tracker-ios']},{'id':4,'slug':'unlinked','sentry':[]}]})
+            sent.append(json.loads(data));return ''
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory)/'sentry-read.secret').write_text('sentry_test\n')
+            with patch.object(maintenance,'SENTRY_KEY',Path(directory)/'sentry-read.secret'),patch.object(maintenance,'cli',side_effect=cli),patch.object(maintenance,'sentry_get',side_effect=self.get):
+                maintenance.sentry(state,now=now)
+        return sent
+
+    def test_crash_free_releases_and_new_issues_are_imported_per_linked_app(self):
+        state={}
+        sent=self.run_import(state,now=1794550000)
+        self.assertEqual(sent[0],{'app':1,'releases':[{'platform':'android','version':'0.1.17','release':'com.smashyapps.captionsbro@0.1.17+26','sessions':582,'users':124,'crashFreeUsers':0.9274,'crashFreeSessions':0.7921,'newIssues':6,
+            'url':'https://nineva-studios.sentry.io/issues/?project=11&query=firstRelease%3A%22com.smashyapps.captionsbro%400.1.17%2B26%22'}],
+            'issues':[{'id':'7812421530','shortId':'CAPTIONS-BRO-ANDROID-D','platform':'android','title':'SIGSEGV: Segfault','culprit':'','level':'fatal','unhandled':True,'status':'unresolved','substatus':'ongoing',
+                       'firstSeen':1792925032000,'lastSeen':1794563737000,'events':65,'users':17,'version':'0.1.0','url':'https://nineva-studios.sentry.io/issues/7812421530/'}]})
+        # Two projects reporting the same app and version add up, with rates weighted by people and sessions.
+        tennis=sent[1]['releases']
+        self.assertEqual(len(tennis),1);self.assertEqual((tennis[0]['users'],tennis[0]['sessions'],tennis[0]['newIssues'],tennis[0]['release']),(40,60,1,'xyz.tleskiv.tennistracker@1.0.0+1'))
+        self.assertAlmostEqual(tennis[0]['crashFreeUsers'],0.925);self.assertAlmostEqual(tennis[0]['crashFreeSessions'],(40+18)/60)
+        self.assertEqual(len(sent),2)
+        # An issue's first release is read once; within the hour nothing runs.
+        self.assertEqual(state['sentry_first_releases'],{'7812421530':'0.1.0'})
+        self.assertEqual(self.run_import(state,now=1794550100),[])
+        self.run_import(state,now=1794553700);self.assertFalse(any(p.endswith('/issues/7812421530/') for p in self.paths))

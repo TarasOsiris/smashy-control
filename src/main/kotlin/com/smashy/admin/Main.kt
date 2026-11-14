@@ -236,6 +236,7 @@ fun main(args: Array<String>) {
     if(args.firstOrNull()=="--app-repos"){println(obj("repos" to AppLog(store).repos()));store.close();return}
     if(args.firstOrNull()=="--app-icon"){AppLog(store).setIcon(Json.parseToJsonElement(readln()).jsonObject);store.close();return}
     if(args.firstOrNull()=="--purchases-import"){println(obj("days" to AppLog(store).importPurchases(Json.parseToJsonElement(readln()).jsonObject)));store.close();return}
+    if(args.firstOrNull()=="--sentry-import"){println(obj("rows" to AppLog(store).importSentry(Json.parseToJsonElement(readln()).jsonObject)));store.close();return}
     if(args.firstOrNull()=="--analytics-import"){println(obj("rows" to AppLog(store).importAnalytics(Json.parseToJsonElement(readln()).jsonObject)));store.close();return}
     if(args.firstOrNull()=="--customers-import"){println(obj("events" to AppLog(store).importCustomers(Json.parseToJsonElement(readln()).jsonObject)));store.close();return}
     if(args.firstOrNull()=="--app-stores"){println(obj("apps" to AppLog(store).storeIds()));store.close();return}

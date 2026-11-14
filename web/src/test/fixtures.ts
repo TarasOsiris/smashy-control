@@ -3,7 +3,7 @@ export const apps = () => ({
   platforms: ["iPhone", "iPad", "Watch", "Mac", "Android", "Windows", "Linux", "Web"],
   imports: { commits: Date.now(), releases: Date.now() - 3 * 3600000, purchases: Date.now() },
   apps: [
-    { id: 1, slug: "captions-bro", name: "Captions Bro", platforms: ["iPhone", "iPad", "Mac", "Android"], platformKeys: ["ios", "mac", "android"], repos: ["TarasOsiris/caption-bro"], website: "https://captionsbro.app/", appStore: "", playStore: "", ascId: "6770987720", playPackage: "com.smashyapps.captionsbro", appcast: "", icon: "data:image/png;base64,iVBORw0KGgo=", iconAt: 1, total: 4, lastAt: Date.now(), posthogProject: 483956 },
+    { id: 1, slug: "captions-bro", name: "Captions Bro", platforms: ["iPhone", "iPad", "Mac", "Android"], platformKeys: ["ios", "mac", "android"], repos: ["TarasOsiris/caption-bro"], website: "https://captionsbro.app/", appStore: "", playStore: "", ascId: "6770987720", playPackage: "com.smashyapps.captionsbro", appcast: "", icon: "data:image/png;base64,iVBORw0KGgo=", iconAt: 1, total: 4, lastAt: Date.now(), posthogProject: 483956, sentryProjects: ["captions-bro", "captions-bro-android"] },
     { id: 2, slug: "screenshot-bro-win", name: "Screenshot Bro Windows", platforms: ["Windows"], platformKeys: ["windows"], repos: [], website: "", appStore: "", playStore: "", ascId: "", playPackage: "", appcast: "", icon: "", iconAt: 0, total: 1, lastAt: Date.now() },
   ],
 })
@@ -60,7 +60,22 @@ export const analytics = () => ({
     ...Array.from({ length: 16 }, (_, i) => [1, utcDay(i + 4), "android", "0.1.15", "paywall_offering_failed", 1, i % 2]),
     [1, utcDay(3), "android", "0.1.15", "paywall_offering_failed", 30, 12], [1, utcDay(3), "android", "0.1.17", "paywall_offering_failed", 4, 3],
   ],
+  crashFree: [
+    crashFree("0.1.15", 114, 0.9211, 10), crashFree("0.1.17", 124, 0.9274, 6), crashFree("0.1.18", 30, 0.95, 1), crashFree("0.1.19", 4, 1, 0),
+  ],
+  issues: [
+    issue("7812421531", { title: "SIGSEGV: Segfault", level: "fatal", unhandled: 1, users: 17, events: 65, version: "0.1.15", shortId: "CAPTIONS-BRO-ANDROID-D" }),
+    issue("7812421532", { title: "PlaybackStallException: playback stalled at 15 ms", users: 11, events: 30, version: "0.1.17", status: "resolved", firstSeen: Date.now() - 3 * 86400000 }),
+    issue("7812421533", { title: "A rare error", users: 3, events: 3 }),
+    issue("7812421534", { title: "PurchasesException: not allowed", level: "info", users: 76, events: 128 }),
+  ],
 })
+function crashFree(version: string, users: number, crashFreeUsers: number, newIssues: number) {
+  return { appId: 1, platform: "android", version, release: `com.smashyapps.captionsbro@${version}+1`, sessions: users * 4, users, crashFreeUsers, crashFreeSessions: 0.9, newIssues, url: `https://nineva-studios.sentry.io/issues/?project=4512288825868288&query=firstRelease%3A%22${version}%22` }
+}
+function issue(id: string, extra: Record<string, unknown>) {
+  return { appId: 1, id, shortId: "CAPTIONS-BRO-ANDROID-X", platform: "android", title: "", culprit: "", level: "error", unhandled: 0, status: "unresolved", substatus: "ongoing", firstSeen: Date.now() - 2 * 86400000 - 3600000, lastSeen: Date.now(), events: 1, users: 1, version: "", url: `https://nineva-studios.sentry.io/issues/${id}/`, ...extra }
+}
 const resource = (uuid: string, name: string, status: string, extra: Record<string, unknown> = {}) => ({ uuid, name, status, bot: false, type: "application", project: "main", environment: "production", url: "https://example.com", containers: [{ uuid: `${uuid}-c`, name: "app" }], canControl: true, dashboard: "https://coolify.example.com", meta: { display_name: "", note: "", favorite: 0 }, ...extra })
 export const projects = () => ({ groups: [{ name: "main", uuid: "g" }], updatedAt: Date.now(), resources: [resource("bot", "ligas-ranking-bot", "running:healthy", { bot: true, type: "service" }), resource("stopped", "Legacy site", "exited:unhealthy")] })
 export const bot = () => ({ stats: { chats: 7, active7d: 3, privateChats: 7, groupChats: 0, active1d: 1, subscriptions: 10, subscribedChats: 4, playersFollowed: 5, pendingClaims: 1, pending: 0, linkedChats: 2 }, players: 9, ready: true, version: "1",

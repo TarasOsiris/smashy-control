@@ -10,7 +10,8 @@ import kotlinx.serialization.json.*
  * The full log of each app: every change (imported from GitHub commits) and which ones are marked, every App Store,
  * TestFlight, Google Play and direct-download (Sparkle appcast) release with its status history, daily RevenueCat
  * figures and each customer's purchases, renewals, cancellations and expiries, and PostHog usage of every app version
- * (how many people run it and how often its actions fail, per version and per day).
+ * (how many people run it and how often its actions fail, per version and per day), and Sentry crash-free rates per release
+ * and the issues people hit.
  * Changes and releases are tagged by platform (iOS, Mac, Android, ...). Store, GitHub and PostHog data are
  * collected by the host timer and handed to the panel through its CLI; no store or analytics credentials enter the panel.
  */
@@ -22,7 +23,13 @@ class AppLog(private val db: Store) {
         val stores = setOf("app_store", "testflight", "play", "direct")
         /** Customer events from RevenueCat: what happened to one subscriber or buyer. */
         val customerKinds = setOf("trial", "new", "conversion", "renewal", "purchase", "cancel", "resume", "billing", "expire", "trial_end", "refund")
-        private val imports = listOf("commits", "releases", "purchases", "analytics")
+        private val imports = listOf("commits", "releases", "purchases", "analytics", "sentry")
+        private val sentryProject = Regex("[a-z0-9][a-z0-9_-]{0,49}")
+        private val sentryLink = Regex("https://[a-z0-9-]+\\.sentry\\.io/[^\\s\"<>]{0,380}")
+        private val issueLevels = setOf("fatal", "error", "warning", "info", "debug", "sample")
+        /** Sentry projects of the seeded apps, by app slug. */
+        private val sentrySeeds = mapOf("captions-bro" to "captions-bro,captions-bro-android", "screenshot-bro" to "screenshot-bro", "tennis-tracker" to "tennis-tracker-ios,tennis-tracker-android,big-tennis-tracker-ios,big-tennis-tracker-android",
+            "table-tennis-tracker" to "tt-tracker-ios,tt-tracker-android", "checklist-routines" to "todo-ios,todo-android")
         /** App versions as PostHog reports them ("1.11", "0.1.18"); empty in daily rows means events without a version. */
         private val versionName = Regex("[A-Za-z0-9._()+ -]{0,60}")
         private val eventName = Regex("\\$?[A-Za-z0-9_.:-]{1,80}")
@@ -112,6 +119,7 @@ class AppLog(private val db: Store) {
         if ("icon_at" !in appColumns) db.execute("ALTER TABLE apps ADD COLUMN icon_at INTEGER NOT NULL DEFAULT 0")
         if ("appcast" !in appColumns) db.execute("ALTER TABLE apps ADD COLUMN appcast TEXT NOT NULL DEFAULT ''")
         if ("posthog_project" !in appColumns) db.execute("ALTER TABLE apps ADD COLUMN posthog_project INTEGER NOT NULL DEFAULT 0")
+        if ("sentry" !in appColumns) db.execute("ALTER TABLE apps ADD COLUMN sentry TEXT NOT NULL DEFAULT ''")
         val changeColumns = db.rows("PRAGMA table_info(app_changes)").map { it.str("name") }
         if ("author" !in changeColumns) db.execute("ALTER TABLE app_changes ADD COLUMN author TEXT NOT NULL DEFAULT ''")
         if ("coauthors" !in changeColumns) db.execute("ALTER TABLE app_changes ADD COLUMN coauthors TEXT NOT NULL DEFAULT ''")
@@ -128,6 +136,9 @@ class AppLog(private val db: Store) {
         // PostHog usage: per app version (people, and failure and attempt events with the people they happened to) and per day.
         db.execute("CREATE TABLE IF NOT EXISTS app_versions(app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, platform TEXT NOT NULL, version TEXT NOT NULL, first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL, users INTEGER NOT NULL, week_users INTEGER NOT NULL, events TEXT NOT NULL DEFAULT '{}', updated INTEGER NOT NULL, PRIMARY KEY(app_id, platform, version))")
         db.execute("CREATE TABLE IF NOT EXISTS app_usage_days(app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, day TEXT NOT NULL, platform TEXT NOT NULL, version TEXT NOT NULL, event TEXT NOT NULL, count INTEGER NOT NULL, users INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(app_id, day, platform, version, event))")
+        // Sentry: crash-free rates and new issues per release, and the issues themselves.
+        db.execute("CREATE TABLE IF NOT EXISTS app_crash_free(app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, platform TEXT NOT NULL, version TEXT NOT NULL, release TEXT NOT NULL DEFAULT '', sessions INTEGER NOT NULL, users INTEGER NOT NULL, crash_free_users REAL, crash_free_sessions REAL, new_issues INTEGER NOT NULL DEFAULT 0, url TEXT NOT NULL DEFAULT '', updated INTEGER NOT NULL, PRIMARY KEY(app_id, platform, version))")
+        db.execute("CREATE TABLE IF NOT EXISTS app_issues(app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, issue TEXT NOT NULL, short_id TEXT NOT NULL DEFAULT '', platform TEXT NOT NULL, title TEXT NOT NULL, culprit TEXT NOT NULL DEFAULT '', level TEXT NOT NULL, unhandled INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT '', substatus TEXT NOT NULL DEFAULT '', first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL, events INTEGER NOT NULL, users INTEGER NOT NULL, version TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '', updated INTEGER NOT NULL, PRIMARY KEY(app_id, issue))")
         if ("baseline" !in db.rows("PRAGMA table_info(app_release_events)").map { it.str("name") }) {
             db.execute("ALTER TABLE app_release_events ADD COLUMN baseline INTEGER NOT NULL DEFAULT 0")
             // Before this column existed only the first import recorded undated releases: they are that baseline.
@@ -144,6 +155,8 @@ class AppLog(private val db: Store) {
             if (db.rows("SELECT COUNT(*) n FROM apps").single().long("n") == 0L) seeds.forEach(::create)
             db.setting("apps_seeded", "1")
         }
+        // Link the seeded apps to their Sentry projects once; the Edit dialog changes them after that.
+        if (db.setting("sentry_seeded") == null) { sentrySeeds.forEach { (slug, projects) -> db.execute("UPDATE apps SET sentry=? WHERE slug=? AND sentry=''", projects, slug) }; db.setting("sentry_seeded", "1") }
     }
 
     private fun stamp(kind: String) = db.setting("import_${kind}_at", System.currentTimeMillis().toString())
@@ -168,7 +181,9 @@ class AppLog(private val db: Store) {
         require(r.size <= 6 && r.all { repo.matches(it) }) { "Repositories must look like owner/name (up to six)." }
         val asc = value.str("ascId").trim(); require(asc.matches(Regex("[0-9]{0,15}"))) { "The App Store app ID is the number in the App Store link." }
         val play = value.str("playPackage").trim(); require(play.matches(Regex("([A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+)?")) && play.length <= 150) { "The Google Play package looks like com.example.app." }
-        return listOf(name, p.joinToString(","), r.joinToString(","), url(value.str("website"), "Website"), url(value.str("appStore"), "App Store link"), url(value.str("playStore"), "Google Play link"), asc, play, url(value.str("appcast"), "Appcast"))
+        val sentry = list(value["sentryProjects"]).map { it.lowercase() }.distinct()
+        require(sentry.size <= 6 && sentry.all { sentryProject.matches(it) }) { "Sentry projects are project slugs like captions-bro (up to six)." }
+        return listOf(name, p.joinToString(","), r.joinToString(","), url(value.str("website"), "Website"), url(value.str("appStore"), "App Store link"), url(value.str("playStore"), "Google Play link"), asc, play, url(value.str("appcast"), "Appcast"), sentry.joinToString(","))
     }
 
     private fun shape(row: JsonObject) = buildJsonObject {
@@ -180,11 +195,12 @@ class AppLog(private val db: Store) {
         put("website", row.str("website")); put("appStore", row.str("app_store")); put("playStore", row.str("play_store"))
         put("ascId", row.str("asc_id")); put("playPackage", row.str("play_package")); put("appcast", row.str("appcast")); put("created", row.long("created"))
         put("icon", row.str("icon")); put("iconAt", row.long("icon_at")); put("posthogProject", row.long("posthog_project"))
+        put("sentryProjects", JsonArray(split(row.str("sentry")).map(::JsonPrimitive)))
         listOf("total", "lastAt").forEach { k -> put(k, row[k] ?: JsonPrimitive(0)) }
     }
 
     fun apps(): List<JsonObject> = db.rows(
-        "SELECT a.id, a.slug, a.name, a.platforms, a.repos, a.website, a.app_store, a.play_store, a.asc_id, a.play_package, a.appcast, a.created, a.icon, a.icon_at, a.posthog_project, COUNT(c.id) total, COALESCE(MAX(c.at),0) lastAt " +
+        "SELECT a.id, a.slug, a.name, a.platforms, a.repos, a.website, a.app_store, a.play_store, a.asc_id, a.play_package, a.appcast, a.created, a.icon, a.icon_at, a.posthog_project, a.sentry, COUNT(c.id) total, COALESCE(MAX(c.at),0) lastAt " +
             "FROM apps a LEFT JOIN app_changes c ON c.app_id=a.id AND c.hidden=0 GROUP BY a.id ORDER BY a.name COLLATE NOCASE"
     ).map(::shape)
 
@@ -196,13 +212,13 @@ class AppLog(private val db: Store) {
         val base = slug(f[0] as String)
         var candidate = base; var n = 2
         while (db.rows("SELECT id FROM apps WHERE slug=?", candidate).isNotEmpty()) candidate = "$base-${n++}"
-        db.execute("INSERT INTO apps(slug,name,platforms,repos,website,app_store,play_store,asc_id,play_package,appcast,created) VALUES(?,?,?,?,?,?,?,?,?,?,?)", candidate, *f.toTypedArray(), System.currentTimeMillis())
+        db.execute("INSERT INTO apps(slug,name,platforms,repos,website,app_store,play_store,asc_id,play_package,appcast,sentry,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", candidate, *f.toTypedArray(), System.currentTimeMillis())
         app(db.rows("SELECT id FROM apps WHERE slug=?", candidate).single().long("id"))
     }
 
     fun update(id: Long, value: JsonObject): JsonObject {
         val f = fields(value)
-        require(db.execute("UPDATE apps SET name=?,platforms=?,repos=?,website=?,app_store=?,play_store=?,asc_id=?,play_package=?,appcast=? WHERE id=?", *f.toTypedArray(), id) == 1) { "App not found." }
+        require(db.execute("UPDATE apps SET name=?,platforms=?,repos=?,website=?,app_store=?,play_store=?,asc_id=?,play_package=?,appcast=?,sentry=? WHERE id=?", *f.toTypedArray(), id) == 1) { "App not found." }
         return app(id)
     }
 
@@ -286,8 +302,8 @@ class AppLog(private val db: Store) {
     }
 
     /** Store identifiers of every app, for the host release, icon and purchase importers. */
-    fun storeIds(): List<JsonObject> = db.rows("SELECT id, slug, asc_id, play_package, appcast, repos FROM apps")
-        .map { obj("id" to it.long("id"), "slug" to it.str("slug"), "ascId" to it.str("asc_id"), "playPackage" to it.str("play_package"), "appcast" to it.str("appcast"), "repos" to split(it.str("repos"))) }
+    fun storeIds(): List<JsonObject> = db.rows("SELECT id, slug, asc_id, play_package, appcast, repos, sentry FROM apps")
+        .map { obj("id" to it.long("id"), "slug" to it.str("slug"), "ascId" to it.str("asc_id"), "playPackage" to it.str("play_package"), "appcast" to it.str("appcast"), "repos" to split(it.str("repos")), "sentry" to split(it.str("sentry"))) }
 
     /** Daily purchase figures from RevenueCat; days are re-imported while they are incomplete. */
     fun importPurchases(value: JsonObject): Int {
@@ -455,7 +471,47 @@ class AppLog(private val db: Store) {
         }
     }
 
-    /** PostHog usage for the log: app versions, and the last 120 days of daily events as compact [app, day, platform, version, event, count, people] rows. */
+    /**
+     * Sentry figures collected by the host for one app: per release on each platform its sessions, users, crash-free
+     * rates and new issues, and the issues first seen in the last 90 days with the people they hit so far. Both upsert.
+     */
+    fun importSentry(value: JsonObject): Int {
+        val appId = value.long("app")
+        if (db.rows("SELECT id FROM apps WHERE id=?", appId).isEmpty()) throw NoSuchElementException("App not found.")
+        val releases = (value["releases"] as? JsonArray).orEmpty().map { it.jsonObject }
+        val issues = (value["issues"] as? JsonArray).orEmpty().map { it.jsonObject }
+        require(releases.size <= 2000 && issues.size <= 2000) { "Too many rows in one import." }
+        fun count(o: JsonObject, key: String) = ((o[key] as? JsonPrimitive)?.longOrNull ?: 0L).also { require(it in 0..1_000_000_000) { "Invalid $key." } }
+        fun rate(o: JsonObject, key: String) = (o[key] as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() && it in 0.0..1.0 }
+        fun link(o: JsonObject) = o.str("url").takeIf { sentryLink.matches(it) }.orEmpty()
+        val now = System.currentTimeMillis()
+        stamp("sentry")
+        return db.atomic {
+            var rows = 0
+            for (r in releases) {
+                val platform = r.str("platform"); val version = r.str("version").trim()
+                if (platform !in platformKeys || version.isEmpty() || !versionName.matches(version)) continue
+                db.execute("INSERT INTO app_crash_free(app_id,platform,version,release,sessions,users,crash_free_users,crash_free_sessions,new_issues,url,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?) " +
+                    "ON CONFLICT(app_id,platform,version) DO UPDATE SET release=excluded.release, sessions=excluded.sessions, users=excluded.users, crash_free_users=excluded.crash_free_users, crash_free_sessions=excluded.crash_free_sessions, new_issues=excluded.new_issues, url=excluded.url, updated=excluded.updated",
+                    appId, platform, version, r.str("release").take(200), count(r, "sessions"), count(r, "users"), rate(r, "crashFreeUsers"), rate(r, "crashFreeSessions"), count(r, "newIssues"), link(r), now)
+                rows++
+            }
+            for (i in issues) {
+                val id = i.str("id"); val platform = i.str("platform"); val level = i.str("level"); val version = i.str("version").trim()
+                val first = i.long("firstSeen"); val last = i.long("lastSeen")
+                if (!id.matches(Regex("[0-9]{1,20}")) || platform !in platformKeys || level !in issueLevels || !versionName.matches(version) || first !in 1..now + 86_400_000 || last < first) continue
+                db.execute("INSERT INTO app_issues(app_id,issue,short_id,platform,title,culprit,level,unhandled,status,substatus,first_seen,last_seen,events,users,version,url,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) " +
+                    "ON CONFLICT(app_id,issue) DO UPDATE SET short_id=excluded.short_id, platform=excluded.platform, title=excluded.title, culprit=excluded.culprit, level=excluded.level, unhandled=excluded.unhandled, status=excluded.status, substatus=excluded.substatus, " +
+                    "first_seen=excluded.first_seen, last_seen=excluded.last_seen, events=excluded.events, users=excluded.users, version=CASE WHEN excluded.version='' THEN app_issues.version ELSE excluded.version END, url=excluded.url, updated=excluded.updated",
+                    appId, id, i.str("shortId").take(60), platform, i.str("title").trim().take(300).ifEmpty { "Untitled issue" }, i.str("culprit").trim().take(300), level,
+                    if ((i["unhandled"] as? JsonPrimitive)?.booleanOrNull == true) 1 else 0, i.str("status").take(20), i.str("substatus").take(20), first, last, count(i, "events"), count(i, "users"), version, link(i), now)
+                rows++
+            }
+            rows
+        }
+    }
+
+    /** PostHog usage for the log: app versions, and the last 120 days of daily events as compact [app, day, platform, version, event, count, people] rows; with Sentry's crash-free releases and recent issues. */
     fun analytics(app: Long?): JsonObject {
         val since = java.time.LocalDate.now(java.time.ZoneOffset.UTC).minusDays(120).toString()
         val where = if (app == null) "" else "AND app_id=?"
@@ -464,7 +520,11 @@ class AppLog(private val db: Store) {
         val daySql = "SELECT app_id, day, platform, version, event, count, users FROM app_usage_days WHERE day>=? $where ORDER BY day LIMIT 60000"
         val days = (if (app == null) db.rows(daySql, since) else db.rows(daySql, since, app))
             .map { JsonArray(listOf(JsonPrimitive(it.long("app_id")), JsonPrimitive(it.str("day")), JsonPrimitive(it.str("platform")), JsonPrimitive(it.str("version")), JsonPrimitive(it.str("event")), JsonPrimitive(it.long("count")), JsonPrimitive(it.long("users")))) }
-        return obj("versions" to versions, "days" to days)
+        val crashSql = "SELECT app_id appId, platform, version, release, sessions, users, crash_free_users crashFreeUsers, crash_free_sessions crashFreeSessions, new_issues newIssues, url FROM app_crash_free WHERE 1=1 $where LIMIT 5000"
+        val issueSql = "SELECT app_id appId, issue id, short_id shortId, platform, title, culprit, level, unhandled, status, substatus, first_seen firstSeen, last_seen lastSeen, events, users, version, url FROM app_issues WHERE first_seen>=? $where ORDER BY first_seen DESC LIMIT 2000"
+        val issuesSince = System.currentTimeMillis() - 120L * 86_400_000
+        return obj("versions" to versions, "days" to days, "crashFree" to (if (app == null) db.rows(crashSql) else db.rows(crashSql, app)),
+            "issues" to (if (app == null) db.rows(issueSql, issuesSince) else db.rows(issueSql, issuesSince, app)))
     }
 
     fun releases(app: Long?): List<JsonObject> {

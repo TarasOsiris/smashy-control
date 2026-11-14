@@ -87,6 +87,14 @@ describe("apps", () => {
     expect(signal.textContent).toMatch(/Over 90 days it hit 16% of users on 0\.1\.15 and 10% on the newer 0\.1\.18\./)
     expect(signal.closest("section")?.querySelectorAll("li")[0].contains(signal)).toBe(true)
     expect(calls.filter((c) => c.path === "/api/analytics")).toHaveLength(1)
+    // Sentry: crash-free users under the release, and new crashes and errors where they first appeared.
+    expect(health.querySelector(".crash-line")?.textContent).toBe("Crash-free users95.0% · 30 users0.1.17: 92.7%1 new issue")
+    const crash = document.querySelector('[data-issue="7812421531"]')!
+    expect(crash.textContent).toMatch(/New crashSIGSEGV: Segfault.*Android.*first in 0\.1\.15.*17 users · 65 events so far.*CAPTIONS-BRO-ANDROID-D/)
+    expect((within(crash as HTMLElement).getByTitle("Open this issue in Sentry") as HTMLAnchorElement).href).toBe("https://nineva-studios.sentry.io/issues/7812421531/")
+    expect(document.querySelector('[data-issue="7812421532"]')?.textContent).toMatch(/New errorPlaybackStallException.*Resolved/)
+    expect(document.querySelector('[data-issue="7812421533"]')).toBeNull()
+    expect(document.querySelector('[data-issue="7812421534"]')).toBeNull()
   })
 
   it("filters by platform and view through the URL", async () => {

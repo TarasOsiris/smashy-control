@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Operator-side release deployer, metrics collector, encrypted backup uploader and app log importer (GitHub commits, App Store Connect, Google Play, Sparkle appcasts, RevenueCat, PostHog). No credentials enter the image."""
+"""Operator-side release deployer, metrics collector, encrypted backup uploader and app log importer (GitHub commits, App Store Connect, Google Play, Sparkle appcasts, RevenueCat, PostHog, Sentry). No credentials enter the image."""
 import base64,datetime,fcntl,hashlib,json,os,pathlib,re,shutil,subprocess,tarfile,tempfile,time,urllib.error,urllib.parse,urllib.request
 ROOT=pathlib.Path(__file__).resolve().parent.parent
 DEPLOY=json.loads((ROOT/'deployment.json').read_text())
@@ -512,13 +512,78 @@ def analytics(state,now=None):
    if slug not in done:done.append(slug)
   except (urllib.error.URLError,ValueError,KeyError,IndexError,TypeError,OSError,subprocess.CalledProcessError):failed.append(slug)
  if failed:raise RuntimeError('Analytics import failed for '+', '.join(failed))
+SENTRY_EVERY=3600
+SENTRY_API='https://us.sentry.io/api/0'
+SENTRY_ORG='nineva-studios'
+SENTRY_KEY=RC_KEYS/'sentry-read.secret'
+def sentry_get(key,path):return http_json(SENTRY_API+path,{'Authorization':'Bearer '+key},timeout=60)
+def sentry_platform(name):
+ """The log platform of a Sentry project platform: android, apple-ios, apple-macos, cocoa, ..."""
+ name=(name or '').lower()
+ return 'android' if 'android' in name else 'mac' if 'macos' in name else 'ios' if name.startswith(('apple','cocoa','ios')) else ''
+def release_version(name):
+ """The app version in a Sentry release name: com.smashyapps.captionsbro@0.1.18+27 is 0.1.18."""
+ return (name or '').split('@',1)[-1].split('+',1)[0].strip()
+def sentry_project(key,project,first_releases):
+ """One Sentry project: per release its sessions, users, crash-free rates and new issues, and the errors and crashes first seen in the last 90 days that hit at least two people. Issues found in the project's first three days predate Sentry, not a release, and are left out."""
+ pid=str(project['id']);platform=sentry_platform(project.get('platform'));base='/organizations/'+SENTRY_ORG
+ if not platform:return [],[]
+ new={r.get('version'):int(r.get('newGroups') or 0) for r in sentry_get(key,base+'/releases/?project='+pid+'&per_page=100')}
+ sessions=sentry_get(key,base+'/sessions/?project='+pid+'&field=sum(session)&field=count_unique(user)&field=crash_free_rate(session)&field=crash_free_rate(user)&groupBy=release&statsPeriod=90d&interval=1d&per_page=100')
+ releases=[]
+ for group in sessions.get('groups',[]):
+  name=(group.get('by') or {}).get('release') or '';totals=group.get('totals') or {}
+  if not name or not release_version(name):continue
+  releases.append({'platform':platform,'version':release_version(name),'release':name,'sessions':int(totals.get('sum(session)') or 0),'users':int(totals.get('count_unique(user)') or 0),
+                   'crashFreeUsers':totals.get('crash_free_rate(user)'),'crashFreeSessions':totals.get('crash_free_rate(session)'),'newIssues':new.get(name,0),
+                   'url':'https://'+SENTRY_ORG+'.sentry.io/issues/?'+urllib.parse.urlencode({'project':pid,'query':'firstRelease:"'+name+'"'})})
+ started=epoch_ms(project.get('firstEvent'));issues=[]
+ for issue in sentry_get(key,base+'/issues/?'+urllib.parse.urlencode({'project':pid,'query':'firstSeen:-90d level:[error,fatal]','sort':'user','statsPeriod':'90d','limit':100})):
+  first=epoch_ms(issue.get('firstSeen'))
+  if not first or (started and first<started+3*86400000) or int(issue.get('userCount') or 0)<2 or not re.fullmatch(r'[0-9]{1,20}',str(issue.get('id'))):continue
+  # The release an issue first appeared in never changes, so it is read once.
+  if issue['id'] not in first_releases:first_releases[issue['id']]=release_version(((sentry_get(key,base+'/issues/'+issue['id']+'/').get('firstRelease')) or {}).get('version'))
+  issues.append({'id':issue['id'],'shortId':issue.get('shortId') or '','platform':platform,'title':issue.get('title') or '','culprit':issue.get('culprit') or '','level':issue.get('level') or 'error','unhandled':bool(issue.get('isUnhandled')),
+                 'status':issue.get('status') or '','substatus':issue.get('substatus') or '','firstSeen':first,'lastSeen':epoch_ms(issue.get('lastSeen')) or first,'events':int(issue.get('count') or 0),'users':int(issue.get('userCount') or 0),
+                 'version':first_releases[issue['id']],'url':issue.get('permalink') or ''})
+ return releases,issues
+def merge_releases(rows):
+ """One row per platform and version when several Sentry projects report the same app: people and sessions add up, rates are weighted by them."""
+ merged={}
+ for r in rows:
+  key=(r['platform'],r['version']);a=merged.get(key)
+  if a is None:merged[key]=dict(r);continue
+  def weighted(field,weight):
+   pairs=[(x[field],x[weight]) for x in (a,r) if x[field] is not None and x[weight]];total=sum(w for _,w in pairs)
+   return sum(v*w for v,w in pairs)/total if total else None
+  keep=a if a['sessions']>=r['sessions'] else r
+  merged[key]={**keep,'sessions':a['sessions']+r['sessions'],'users':a['users']+r['users'],'crashFreeUsers':weighted('crashFreeUsers','users'),'crashFreeSessions':weighted('crashFreeSessions','sessions'),'newIssues':a['newIssues']+r['newIssues']}
+ return list(merged.values())
+def sentry(state,now=None):
+ """Import Sentry crash-free releases and new issues for every app linked to Sentry projects in its Edit dialog (read-only key: ~/.secrets/project-admin/sentry-read.secret)."""
+ now=time.time() if now is None else now
+ if now-state.get('sentry_at',0)<SENTRY_EVERY or not SENTRY_KEY.exists():return
+ state['sentry_at']=now
+ key=SENTRY_KEY.read_text().strip()
+ projects={p['slug']:p for p in sentry_get(key,'/organizations/'+SENTRY_ORG+'/projects/')}
+ first_releases=state.setdefault('sentry_first_releases',{});failed=[]
+ for app in json.loads(cli('--app-stores'))['apps']:
+  slugs=[s for s in app.get('sentry') or [] if s in projects]
+  if not slugs:continue
+  try:
+   releases=[];issues=[]
+   for slug in slugs:
+    r,i=sentry_project(key,projects[slug],first_releases);releases+=r;issues+=i
+   cli('--sentry-import',data=json.dumps({'app':app['id'],'releases':merge_releases(releases),'issues':issues}))
+  except (urllib.error.URLError,ValueError,KeyError,IndexError,TypeError,AttributeError,OSError,subprocess.CalledProcessError):failed.append(app.get('slug',''))
+ if failed:raise RuntimeError('Sentry import failed for '+', '.join(failed))
 def main():
  with (STATE/'lock').open('w') as lock:
   try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
   except BlockingIOError:return
   state_path=STATE/'maintenance.json';state=json.loads(state_path.read_text()) if state_path.exists() else {}
   errors=[]
-  for label,task in [('deployment',lambda:deploy(state)),('metrics',metrics),('backup-upload',backups),('commit-import',lambda:changes(state)),('release-import',lambda:releases(state)),('icons',lambda:icons(state)),('purchases',lambda:purchases(state)),('customers',lambda:customers(state)),('analytics',lambda:analytics(state))]:
+  for label,task in [('deployment',lambda:deploy(state)),('metrics',metrics),('backup-upload',backups),('commit-import',lambda:changes(state)),('release-import',lambda:releases(state)),('icons',lambda:icons(state)),('purchases',lambda:purchases(state)),('customers',lambda:customers(state)),('analytics',lambda:analytics(state)),('sentry',lambda:sentry(state))]:
    try:task()
    except Exception as error:errors.append(label+': '+type(error).__name__)
   temp=STATE/'state.tmp';temp.write_text(json.dumps(state));temp.replace(state_path)

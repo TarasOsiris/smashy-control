@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { byDay, entries, staleImports, timeline, type AppsData } from "@/lib/applog"
-import { compareVersions, failureLabel, healthLink, percent, plainVersion, releaseHealth, signalLink, signals, type Analytics, type UsageRow } from "@/lib/health"
+import { compareVersions, failureLabel, healthLink, notableIssues, percent, percentFine, plainVersion, releaseHealth, signalLink, signals, type Analytics, type UsageRow } from "@/lib/health"
 import { analytics, apps, changes, purchases, releases, utcDay } from "./fixtures"
 
 const data = (): AppsData => ({ ...apps(), ...changes(), ...releases(), ...purchases() } as unknown as AppsData)
@@ -64,6 +64,26 @@ describe("app health", () => {
     expect(only([...active(15), ...usual, spike(12)])).toHaveLength(1)
     // Two unusual days in a row: the second says it is still high.
     expect(only([...active(16), spike(9, 1), spike(30)]).map((s) => s.continued)).toEqual([true, false])
+  })
+
+  it("adds Sentry's crash-free users and new issues to a release, next to the version before it", () => {
+    expect([percentFine(0.9274), percentFine(0.99996), percentFine(1)]).toEqual(["92.7%", "100%", "100%"])
+    const crash = releaseHealth(usage(), 1, ["android"], "0.1.18")!.crash!
+    expect(crash).toMatchObject({ users: 30, rate: 0.95, before: { version: "0.1.17", rate: 0.9274, users: 124 }, tone: null, newIssues: 1 })
+    expect(crash.url).toMatch(/^https:\/\/nineva-studios\.sentry\.io\/issues\//)
+    // Too few people for a rate still lists the new issues; Sentry alone is enough for a card.
+    expect(releaseHealth(usage(), 1, ["android"], "0.1.19")).toMatchObject({ posthog: false, share: null, early: false, crash: { users: 4, rate: null, before: null } })
+    expect(releaseHealth({ ...usage(), versions: [] }, 1, ["android"], "0.1.17")).toMatchObject({ posthog: false, crash: { rate: 0.9274, before: { version: "0.1.15" } } })
+    expect(releaseHealth(usage(), 1, ["ios"], "0.1.18")).toBeNull()
+  })
+
+  it("lists errors and crashes that hit at least five people as new issues in the log", () => {
+    expect(notableIssues(usage(), new Set([1]), "all").map((i) => i.id)).toEqual(["7812421531", "7812421532"])
+    expect(notableIssues(usage(), new Set([1]), "ios")).toEqual([])
+    const items = timeline(data(), new Set([1]), "all", "releases", usage()).filter((x) => x.kind === "issue")
+    expect(items.map((x) => x.at)).toEqual([usage().issues![0].firstSeen, usage().issues![1].firstSeen])
+    expect(timeline(data(), new Set([1]), "all", "purchases", usage()).some((x) => x.kind === "issue")).toBe(false)
+    expect(staleImports({ sentry: Date.now() - 4 * 3600000 }).map((s) => s.label)).toEqual(["Sentry issues"])
   })
 
   it("puts unusual days at the top of their day in the log, and warns when analytics stop", () => {

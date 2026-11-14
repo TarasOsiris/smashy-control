@@ -27,6 +27,7 @@ export function AppFormDialog({ app, trigger }: { app?: App; trigger: ReactNode 
       repos: String(d.get("repos")).split(/[\s,]+/).map((r) => r.trim().replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "").replace(/\/$/, "")).filter(Boolean),
       ascId: String(d.get("ascId")).trim(), playPackage: String(d.get("playPackage")).trim(),
       website: String(d.get("website")).trim(), appStore: String(d.get("appStore")).trim(), playStore: String(d.get("playStore")).trim(), appcast: String(d.get("appcast")).trim(),
+      sentryProjects: String(d.get("sentryProjects")).split(/[\s,]+/).map((x) => x.trim().toLowerCase()).filter(Boolean),
     }
     if (!body.platforms.length) { setError("Choose at least one device."); return }
     setBusy(true); setError("")
@@ -47,7 +48,7 @@ export function AppFormDialog({ app, trigger }: { app?: App; trigger: ReactNode 
       <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{app ? `Edit ${app.name}` : "Add app"}</DialogTitle>
-          <DialogDescription>Commits come from the linked repositories, releases from the store IDs and appcast.</DialogDescription>
+          <DialogDescription>Commits come from the linked repositories, releases from the store IDs and appcast, crashes from the Sentry projects.</DialogDescription>
         </DialogHeader>
         <form id="app-form" className="grid gap-4" onSubmit={submit}>
           <Label className="grid gap-2">Name<Input name="name" required maxLength={60} defaultValue={app?.name} autoComplete="off" /></Label>
@@ -63,6 +64,7 @@ export function AppFormDialog({ app, trigger }: { app?: App; trigger: ReactNode 
             <Label className="grid gap-2">Google Play package<Input name="playPackage" maxLength={150} spellCheck={false} defaultValue={app?.playPackage} placeholder="com.example.app" /></Label>
           </div>
           <Label className="grid gap-2">Direct-download appcast <span className="text-xs font-normal text-muted-foreground">Sparkle feed of releases outside the stores</span><Input name="appcast" type="url" placeholder="https://example.com/appcast.xml" defaultValue={app?.appcast} /></Label>
+          <Label className="grid gap-2">Sentry projects <span className="text-xs font-normal text-muted-foreground">Project slugs that report this app’s crashes, like captions-bro-android</span><Input name="sentryProjects" spellCheck={false} autoComplete="off" placeholder="my-app-ios, my-app-android" defaultValue={app?.sentryProjects?.join(", ")} /></Label>
           <Label className="grid gap-2">Website<Input name="website" type="url" placeholder="https://" defaultValue={app?.website} /></Label>
           <Label className="grid gap-2">App Store link<Input name="appStore" type="url" placeholder="https://apps.apple.com/…" defaultValue={app?.appStore} /></Label>
           <Label className="grid gap-2">Google Play link<Input name="playStore" type="url" placeholder="https://play.google.com/…" defaultValue={app?.playStore} /></Label>

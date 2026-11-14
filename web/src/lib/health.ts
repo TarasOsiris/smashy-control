@@ -1,14 +1,18 @@
 /**
- * App health from PostHog: how many people run each version, how often its actions fail, and the days when a failure
- * suddenly hit many more people than usual. Rates count people, not events, so one person retrying the same failing
- * export twenty times reads as one person.
+ * App health from PostHog and Sentry: how many people run each version, how often its actions fail and how many stay
+ * crash-free, the days when a failure suddenly hit many more people than usual, and new crashes and errors. Rates count
+ * people, not events, so one person retrying the same failing export twenty times reads as one person.
  */
 
 /** One app version on one platform over the last 90 days; the empty version holds the platform's totals. Events map to [count, people]. */
 export type VersionStats = { appId: number; platform: string; version: string; firstSeen: number; lastSeen: number; users: number; weekUsers: number; events: Record<string, [number, number]> }
 /** A day's figure: [app, day (UTC), platform, version, event, events, people]. `$active` rows (no version) hold the people active that day. */
 export type UsageRow = [number, string, string, string, string, number, number]
-export type Analytics = { versions: VersionStats[]; days: UsageRow[] }
+/** One release on one platform from Sentry: its sessions, people, crash-free rates and the issues it introduced (`url` lists them). */
+export type CrashFree = { appId: number; platform: string; version: string; release: string; sessions: number; users: number; crashFreeUsers: number | null; crashFreeSessions: number | null; newIssues: number; url: string }
+/** An error or crash Sentry grouped: the release it first appeared in, and everyone it has hit so far. */
+export type Issue = { appId: number; id: string; shortId: string; platform: string; title: string; culprit: string; level: string; unhandled: number; status: string; substatus: string; firstSeen: number; lastSeen: number; events: number; users: number; version: string; url: string }
+export type Analytics = { versions: VersionStats[]; days: UsageRow[]; crashFree?: CrashFree[]; issues?: Issue[] }
 
 export const POSTHOG = "https://us.posthog.com"
 /** Fewer people than this on a version or behind an action and its rates say little. */
@@ -31,6 +35,12 @@ export function compareVersions(a: string, b: string) {
   const x = a.split(/\D+/).filter(Boolean).map(Number), y = b.split(/\D+/).filter(Boolean).map(Number)
   for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) - (y[i] ?? 0)
   return 0
+}
+
+/** "95.4%", "100%": crash-free rates live close to 100%, so they keep a decimal. */
+export function percentFine(rate: number) {
+  const p = rate * 100
+  return p >= 99.95 ? "100%" : `${p.toFixed(1)}%`
 }
 
 /** "8%", "0.4%", "0%". */
@@ -56,7 +66,9 @@ function share(t: Totals, event: string, attempts: boolean): Share {
 const hasAttempts = (event: string, ...totals: (Totals | null)[]) => totals.some((t) => !!t?.events[attemptOf(event)])
 
 export type HealthLine = { event: string; label: string; attempts: boolean; now: Share; events: number; tries: number | null; before: Share | null; tone: "better" | "worse" | null }
-export type ReleaseHealth = { version: string; platforms: string[]; users: number; weekUsers: number; share: number | null; previous: string | null; lines: HealthLine[]; early: boolean }
+/** Sentry's view of a release: the share of its people who never crashed, next to the version before it, and the issues it introduced. */
+export type CrashLine = { users: number; rate: number | null; before: { version: string; rate: number; users: number } | null; tone: HealthLine["tone"]; newIssues: number; url: string }
+export type ReleaseHealth = { version: string; platforms: string[]; posthog: boolean; users: number; weekUsers: number; share: number | null; previous: string | null; lines: HealthLine[]; early: boolean; crash: CrashLine | null }
 
 /**
  * Better or worse only when the change is large (three points and half again, or down by 40%) and unlikely to be chance:
@@ -79,8 +91,8 @@ function tone(now: Share, before: Share | null): HealthLine["tone"] {
 export function releaseHealth(a: Analytics | undefined, appId: number, platforms: string[], version: string): ReleaseHealth | null {
   const v = plainVersion(version)
   const mine = (a?.versions ?? []).filter((x) => x.appId === appId && platforms.includes(x.platform))
-  const current = mine.filter((x) => x.version === v)
-  if (!v || !current.length) return null
+  const current = mine.filter((x) => x.version === v), crash = crashLine(a, appId, platforms, v)
+  if (!v || (!current.length && !crash)) return null
   const now = combine(current), all = combine(mine.filter((x) => x.version === ""))
   const older = [...new Set(mine.filter((x) => x.version && compareVersions(x.version, v) < 0).map((x) => x.version))].sort((x, y) => compareVersions(y, x))
   const previous = older.find((p) => combine(mine.filter((x) => x.version === p)).users >= MIN_PEOPLE) ?? null
@@ -94,7 +106,32 @@ export function releaseHealth(a: Analytics | undefined, appId: number, platforms
     lines.push({ event, label: failureLabel(event), attempts, now: mineNow, events: now.events[event]?.[0] ?? 0, tries: attempts ? now.events[attemptOf(event)]?.[0] ?? 0 : null, before: comparable, tone: tone(mineNow, comparable) })
   }
   lines.sort((x, y) => Number(y.tone === "worse") - Number(x.tone === "worse") || y.now.rate - x.now.rate)
-  return { version: v, platforms, users: now.users, weekUsers: now.weekUsers, share: all.weekUsers ? Math.min(1, now.weekUsers / all.weekUsers) : null, previous, lines: lines.slice(0, 4), early: now.users < MIN_PEOPLE }
+  const posthog = current.length > 0
+  return { version: v, platforms, posthog, users: now.users, weekUsers: now.weekUsers, share: posthog && all.weekUsers ? Math.min(1, now.weekUsers / all.weekUsers) : null, previous, lines: lines.slice(0, 4), early: posthog && now.users < MIN_PEOPLE, crash }
+}
+
+/** A release's Sentry figures over some platforms: people add up, the crash-free rate is weighted by them. */
+function crashTotals(rows: CrashFree[]) {
+  const users = rows.reduce((n, r) => n + r.users, 0), rated = rows.filter((r) => r.crashFreeUsers !== null && r.users)
+  const weight = rated.reduce((n, r) => n + r.users, 0)
+  return { users, rate: weight ? rated.reduce((n, r) => n + (r.crashFreeUsers ?? 0) * r.users, 0) / weight : null, newIssues: rows.reduce((n, r) => n + r.newIssues, 0), url: [...rows].sort((x, y) => y.users - x.users)[0]?.url ?? "" }
+}
+function crashLine(a: Analytics | undefined, appId: number, platforms: string[], v: string): CrashLine | null {
+  const mine = (a?.crashFree ?? []).filter((x) => x.appId === appId && platforms.includes(x.platform)), current = mine.filter((x) => plainVersion(x.version) === v)
+  if (!v || !current.length) return null
+  const now = crashTotals(current)
+  const older = [...new Set(mine.map((x) => plainVersion(x.version)).filter((x) => compareVersions(x, v) < 0))].sort((x, y) => compareVersions(y, x))
+  const previous = older.map((version) => ({ version, ...crashTotals(mine.filter((x) => plainVersion(x.version) === version)) })).find((t) => t.users >= MIN_PEOPLE && t.rate !== null)
+  const rate = now.users >= MIN_PEOPLE ? now.rate : null
+  const crashed = (t: { users: number; rate: number | null }): Share => ({ failed: Math.round(t.users * (1 - (t.rate ?? 1))), of: t.users, rate: 1 - (t.rate ?? 1) })
+  const before = rate !== null && previous ? { version: previous.version, rate: previous.rate!, users: previous.users } : null
+  return { users: now.users, rate, before, tone: rate !== null && previous ? tone(crashed(now), crashed(previous)) : null, newIssues: now.newIssues, url: now.url }
+}
+
+/** New errors and crashes worth a row in the log: errors or crashes that hit at least five people. */
+export const ISSUE_MIN_PEOPLE = 5
+export function notableIssues(a: Analytics | undefined, appIds: Set<number>, platform: string): Issue[] {
+  return (a?.issues ?? []).filter((i) => appIds.has(i.appId) && (platform === "all" || i.platform === platform) && i.users >= ISSUE_MIN_PEOPLE && (i.unhandled || i.level === "fatal" || i.level === "error"))
 }
 
 /** A failure's rate over one version's life on one platform. */

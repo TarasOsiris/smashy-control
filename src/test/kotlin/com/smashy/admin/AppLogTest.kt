@@ -238,6 +238,37 @@ class AppLogTest {
         }
     }
 
+    @Test fun `sentry projects are linked per app and crash-free releases and issues are stored`() {
+        Store(":memory:").use { db ->
+            val log = AppLog(db); val captions = log.app(log.apps().first { it.str("name") == "Captions Bro" }.long("id"))
+            val id = captions.long("id"); val now = System.currentTimeMillis()
+            assertEquals(listOf("captions-bro", "captions-bro-android"), captions["sentryProjects"]!!.jsonArray.map { it.jsonPrimitive.content })
+            assertEquals(listOf("todo-ios", "todo-android"), log.storeIds().first { it.str("slug") == "checklist-routines" }["sentry"]!!.jsonArray.map { it.jsonPrimitive.content })
+            // The Edit dialog changes them; slugs are checked.
+            log.update(id, JsonObject(captions + ("sentryProjects" to JsonArray(listOf(JsonPrimitive("Captions-Bro"), JsonPrimitive("captions-bro-android"))))))
+            assertEquals("captions-bro,captions-bro-android", db.rows("SELECT sentry FROM apps WHERE id=?", id).single().str("sentry"))
+            assertFailsWith<IllegalArgumentException> { log.update(id, JsonObject(captions + ("sentryProjects" to JsonArray(listOf(JsonPrimitive("../x")))))) }
+            fun release(version: String, users: Int, crashFree: Double) = obj("platform" to "android", "version" to version, "release" to "com.smashyapps.captionsbro@$version+1", "sessions" to users * 4, "users" to users,
+                "crashFreeUsers" to crashFree, "crashFreeSessions" to 0.9, "newIssues" to 6, "url" to "https://nineva-studios.sentry.io/issues/?project=1&query=firstRelease%3A%22x%22")
+            fun issue(issue: String, first: Long, extra: Map<String, Any> = emptyMap()) = JsonObject(obj("id" to issue, "shortId" to "CAPTIONS-BRO-ANDROID-D", "platform" to "android", "title" to "SIGSEGV: Segfault", "culprit" to "", "level" to "fatal", "unhandled" to true,
+                "status" to "unresolved", "substatus" to "ongoing", "firstSeen" to first, "lastSeen" to now, "events" to 65, "users" to 17, "version" to "0.1.15", "url" to "https://nineva-studios.sentry.io/issues/7812421530/") + extra.mapValues { element(it.value) })
+            db.setting("import_sentry_at", "1")
+            assertEquals(3, log.importSentry(obj("app" to id, "releases" to listOf(release("0.1.17", 124, 0.9274), release("bad version!", 1, 1.0)),
+                "issues" to listOf(issue("7812421530", now - 86_400_000), issue("12", now - 3_600_000, mapOf("level" to "noise")), issue("x1", now), issue("13", now - 7_200_000, mapOf("url" to "https://evil.example/x", "version" to ""))))))
+            assertTrue(log.importTimes().long("sentry") > now - 60_000)
+            // Later imports update in place and keep a known first version.
+            log.importSentry(obj("app" to id, "releases" to listOf(release("0.1.17", 130, 0.93)), "issues" to listOf(issue("7812421530", now - 86_400_000, mapOf("users" to 20, "version" to "")))))
+            val a = log.analytics(id)
+            val crash = a["crashFree"]!!.jsonArray.single().jsonObject
+            assertEquals(130L, crash.long("users")); assertEquals(0.93, crash["crashFreeUsers"]!!.jsonPrimitive.double); assertEquals(6L, crash.long("newIssues"))
+            val issues = a["issues"]!!.jsonArray.map { it.jsonObject }.associateBy { it.str("id") }
+            assertEquals(setOf("7812421530", "13"), issues.keys)
+            assertEquals(20L, issues.getValue("7812421530").long("users")); assertEquals("0.1.15", issues.getValue("7812421530").str("version")); assertEquals(1L, issues.getValue("7812421530").long("unhandled"))
+            assertEquals("", issues.getValue("13").str("url"))
+            assertFailsWith<NoSuchElementException> { log.importSentry(obj("app" to 999)) }
+        }
+    }
+
     @Test fun `direct downloads from an appcast are production releases with notes`() {
         Store(":memory:").use { db ->
             val log = AppLog(db); val screenshot = log.apps().first { it.str("name") == "Screenshot Bro" }

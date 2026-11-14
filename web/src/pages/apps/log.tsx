@@ -1,8 +1,8 @@
 import { createContext, useContext, useState, type ReactNode } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import {
-  Apple, ArrowDown, ArrowRight, ArrowUp, BadgeCheck, BadgeDollarSign, BookOpen, Bot, Bug, CheckCheck, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleCheck, ClipboardList, Code, CreditCard, Download, ExternalLink, FlaskConical, Gauge, GitCommitHorizontal, MapPin,
-  Hourglass, Languages, Layers, Megaphone, Palette, Plane, Play, Repeat, RotateCcw, Rocket, Search, ShoppingBag, Sparkles, Tag, TestTubeDiagonal, TimerOff, TriangleAlert, Undo2, User, UserMinus, UserPlus, Users, UserX, Wrench,
+  Apple, ArrowDown, ArrowRight, ArrowUp, BadgeCheck, BadgeDollarSign, BookOpen, Bot, Bug, CheckCheck, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleAlert, CircleCheck, ClipboardList, Code, CreditCard, Download, ExternalLink, FlaskConical, Gauge, GitCommitHorizontal, MapPin,
+  Hourglass, Languages, Layers, Megaphone, OctagonAlert, Palette, Plane, Play, Repeat, RotateCcw, Rocket, Search, ShoppingBag, Sparkles, Tag, TestTubeDiagonal, TimerOff, TriangleAlert, Undo2, User, UserMinus, UserPlus, Users, UserX, Wrench,
   type LucideIcon,
 } from "lucide-react"
 import { api } from "@/lib/api"
@@ -11,7 +11,7 @@ import {
   type App, type AppsData, type Change, type CustomerEvent, type Entry, type LogItem, type LogView, type MergedRelease, type Purchase, type Screen, type TestGuide,
 } from "@/lib/applog"
 import { clock, dayLabel, money, number, plural, time } from "@/lib/format"
-import { healthLink, MIN_PEOPLE, percent, plainVersion, releaseHealth, signalLink, type Analytics, type HealthLine, type ReleaseHealth, type Signal } from "@/lib/health"
+import { healthLink, MIN_PEOPLE, percent, percentFine, plainVersion, releaseHealth, signalLink, type Analytics, type CrashLine, type HealthLine, type Issue, type ReleaseHealth, type Signal } from "@/lib/health"
 import { href } from "@/lib/router"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
@@ -269,7 +269,7 @@ function Notes({ text }: { text: string }) {
   )
 }
 
-/** People and failures from PostHog under a released version. A Mac release on both the App Store and an appcast shows them once, on the App Store card. */
+/** People and failures (PostHog) and crash-free users (Sentry) under a released version. A Mac release on both the App Store and an appcast shows them once, on the App Store card. */
 function HealthBlock({ e, app, data, analytics }: { e: MergedRelease; app?: App; data: AppsData; analytics?: Analytics }) {
   if (!analytics || !app) return null
   if (e.store === "direct" && data.releases.some((r) => r.appId === e.appId && r.store === "app_store" && r.platform === "mac" && plainVersion(r.version) === plainVersion(e.version))) return null
@@ -278,7 +278,7 @@ function HealthBlock({ e, app, data, analytics }: { e: MergedRelease; app?: App;
   const where = h.platforms.map((p) => PLATFORMS[p] ?? p).join(" and ")
   return (
     <div className="release-health mt-2.5 grid gap-1.5 border-t border-emerald-500/20 pt-2.5 text-sm">
-      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
+      {h.posthog && <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
         <span className="inline-flex items-center gap-1"><Users className="size-3.5" /><b className="font-semibold text-foreground tabular-nums">{number(h.users)}</b> {h.users === 1 ? "user" : "users"} on {h.version}</span>
         {h.share !== null && (
           <Hint tip={`${number(h.weekUsers)} people used ${h.version} on ${where} in the last 7 days, out of everyone who used the ${where} app (PostHog).`}>
@@ -288,7 +288,8 @@ function HealthBlock({ e, app, data, analytics }: { e: MergedRelease; app?: App;
           </Hint>
         )}
         {!!app.posthogProject && <a href={healthLink(app.posthogProject, h)} target="_blank" rel="noopener noreferrer" title="Compare versions in PostHog" className="inline-flex items-center gap-1 hover:text-foreground">PostHog<ExternalLink className="size-3" /></a>}
-      </div>
+      </div>}
+      {h.crash && <CrashRow crash={h.crash} version={h.version} />}
       {h.lines.length > 0 && <ul className="grid gap-1" aria-label={`Failures on ${h.version}`}>{h.lines.map((l) => <HealthRow key={l.event} line={l} health={h} />)}</ul>}
       {h.early && <p className="text-xs text-muted-foreground">Failure rates show once {MIN_PEOPLE} people use this version.</p>}
     </div>
@@ -304,9 +305,33 @@ function HealthRow({ line: l, health: h }: { line: HealthLine; health: ReleaseHe
       <Hint tip={tip}><span className="font-medium">{l.label}</span></Hint>
       <span className="tabular-nums">{percent(l.now.rate)} <span className="text-xs text-muted-foreground">· {number(l.now.failed)} of {number(l.now.of)} {l.attempts ? "who tried" : "users"}</span></span>
       {l.before && h.previous && <span className="text-xs tabular-nums text-muted-foreground">{h.previous}: {percent(l.before.rate)}</span>}
-      {l.tone === "better" && <span className="inline-flex items-center gap-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-300"><ArrowDown className="size-3.5" />better</span>}
-      {l.tone === "worse" && <span className="inline-flex items-center gap-0.5 text-xs font-medium text-destructive"><ArrowUp className="size-3.5" />worse</span>}
+      <ToneTag tone={l.tone} />
     </li>
+  )
+}
+
+function ToneTag({ tone }: { tone: HealthLine["tone"] }) {
+  if (tone === "better") return <span className="inline-flex items-center gap-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-300"><ArrowDown className="size-3.5" />better</span>
+  if (tone === "worse") return <span className="inline-flex items-center gap-0.5 text-xs font-medium text-destructive"><ArrowUp className="size-3.5" />worse</span>
+  return null
+}
+
+/** Sentry's crash-free users on the version, the version before it, and the issues it introduced. */
+function CrashRow({ crash: c, version }: { crash: CrashLine; version: string }) {
+  if (c.rate === null && !c.newIssues) return null
+  const issues = plural(c.newIssues, "new issue")
+  return (
+    <div className="crash-line flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+      {c.rate !== null && <>
+        <Hint tip={`Of the ${number(c.users)} people Sentry saw on ${version}, the share who never had a crash (sessions ending in a crash or a fatal hang).`}><span className="font-medium">Crash-free users</span></Hint>
+        <span className="tabular-nums">{percentFine(c.rate)} <span className="text-xs text-muted-foreground">· {number(c.users)} users</span></span>
+        {c.before && <span className="text-xs tabular-nums text-muted-foreground">{c.before.version}: {percentFine(c.before.rate)}</span>}
+        <ToneTag tone={c.tone} />
+      </>}
+      {c.newIssues > 0 && (c.url
+        ? <a href={c.url} target="_blank" rel="noopener noreferrer" title={`Issues first seen in ${version}, in Sentry`} className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">{issues}<ExternalLink className="size-3" /></a>
+        : <span className="text-xs text-muted-foreground">{issues}</span>)}
+    </div>
   )
 }
 
@@ -454,6 +479,32 @@ function CustomerRow({ c, data, app, perApp, last }: { c: CustomerEvent; data: A
   )
 }
 
+/** An error or crash Sentry first saw at this time, with everyone it has hit since and whether it is fixed. */
+function IssueRow({ issue: i, app, perApp, last }: { issue: Issue; app?: App; perApp: boolean; last?: boolean }) {
+  const crash = !!i.unhandled || i.level === "fatal", resolved = i.status === "resolved", label = crash ? "New crash" : "New error"
+  return (
+    <Row at={i.firstSeen} node={crash ? OctagonAlert : CircleAlert} tint={resolved ? MUTED : crash ? BAD : WARN} last={last} label={label}>
+      <article data-issue={i.id} className="issue-row pt-1">
+        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+          <strong className="font-medium">{label}</strong>
+          <span className="min-w-0 break-words text-sm" title={i.culprit || undefined}>{i.title}</span>
+        </div>
+        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+          <PhoneTime />
+          {perApp && <AppTag app={app} />}
+          <PlatformChip platform={i.platform} />
+          {i.version && <span className="tabular-nums">first in {i.version}</span>}
+          <Hint tip={`Sentry has seen it ${plural(i.events, "time")} for ${plural(i.users, "person")}, most recently ${time(i.lastSeen)}.`}>
+            <span className="tabular-nums">{plural(i.users, "user")} · {plural(i.events, "event")} so far</span>
+          </Hint>
+          {resolved ? <span className="font-medium text-emerald-700 dark:text-emerald-300">Resolved</span> : i.substatus === "escalating" ? <span className="font-medium text-destructive">Escalating</span> : null}
+          {i.url && <a href={i.url} target="_blank" rel="noopener noreferrer" title="Open this issue in Sentry" className="inline-flex items-center gap-1 font-mono hover:text-foreground">{i.shortId || "Sentry"}<ExternalLink className="size-3" /></a>}
+        </div>
+      </article>
+    </Row>
+  )
+}
+
 function EntryRow({ entry, data, perApp, last, analytics }: { entry: Entry; data: AppsData; perApp: boolean; last: boolean; analytics?: Analytics }) {
   const appOf = (id: number) => data.apps.find((a) => a.id === id)
   switch (entry.kind) {
@@ -463,10 +514,11 @@ function EntryRow({ entry, data, perApp, last, analytics }: { entry: Entry; data
     case "progress": return <ProgressRow steps={entry.steps} app={appOf(entry.appId)} perApp={perApp} last={last} />
     case "customer": return <CustomerRow c={entry.item} data={data} app={appOf(entry.item.appId)} perApp={perApp} last={last} />
     case "signal": return <SignalRow s={entry.item} app={appOf(entry.item.appId)} perApp={perApp} last={last} />
+    case "issue": return <IssueRow issue={entry.item} app={appOf(entry.item.appId)} perApp={perApp} last={last} />
   }
 }
 
-const entryKey = (e: Entry) => e.kind === "change" ? `c${e.item.id}` : e.kind === "minor" ? `m${e.items[0].id}` : e.kind === "milestone" ? `r${e.item.id}` : e.kind === "progress" ? `p${e.steps[0].id}` : e.kind === "signal" ? `s${e.item.appId}-${e.item.event}-${e.item.day}` : `u${e.item.id}`
+const entryKey = (e: Entry) => e.kind === "change" ? `c${e.item.id}` : e.kind === "minor" ? `m${e.items[0].id}` : e.kind === "milestone" ? `r${e.item.id}` : e.kind === "progress" ? `p${e.steps[0].id}` : e.kind === "signal" ? `s${e.item.appId}-${e.item.event}-${e.item.day}` : e.kind === "issue" ? `i${e.item.appId}-${e.item.id}` : `u${e.item.id}`
 
 /* ---------- Day header ---------- */
 
