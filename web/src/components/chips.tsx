@@ -1,6 +1,7 @@
 import type { ReactNode } from "react"
 import { cn } from "@/lib/utils"
 import { PLATFORMS, type Tone } from "@/lib/applog"
+import { PlatformIcon } from "./platform-icon"
 
 const platformTint: Record<string, string> = {
   ios: "bg-sky-500/10 text-sky-700 ring-sky-500/20 dark:text-sky-300",
@@ -8,7 +9,7 @@ const platformTint: Record<string, string> = {
   android: "bg-emerald-500/10 text-emerald-700 ring-emerald-500/20 dark:text-emerald-300",
 }
 export function PlatformChip({ platform }: { platform: string }) {
-  return <span className={cn("inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-medium ring-1 ring-inset", platformTint[platform] ?? "bg-muted text-muted-foreground ring-border")}>{PLATFORMS[platform] ?? platform}</span>
+  return <span className={cn("inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium ring-1 ring-inset", platformTint[platform] ?? "bg-muted text-muted-foreground ring-border")}><PlatformIcon platform={platform} className="size-3" />{PLATFORMS[platform] ?? platform}</span>
 }
 
 const toneTint: Record<Tone, string> = {

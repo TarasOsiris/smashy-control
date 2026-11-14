@@ -25,6 +25,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { AppIcon } from "@/components/app-icon"
 import { PlatformChip, StatusPill, TypeChip } from "@/components/chips"
+import { PlatformIcon } from "@/components/platform-icon"
 import { useToast } from "@/components/toaster"
 
 const MUTED = "bg-muted text-muted-foreground ring-border"
@@ -583,10 +584,10 @@ export function LogToolbar({ platforms, platform, view, onPlatform, onView }: { 
           {/* Phones get a menu; wider screens one button per platform. */}
           <Select value={platform} onValueChange={onPlatform}>
             <SelectTrigger size="sm" aria-label="Platform menu" className="sm:hidden"><SelectValue /></SelectTrigger>
-            <SelectContent>{["all", ...platforms].map((p) => <SelectItem key={p} value={p}>{names[p] ?? p}</SelectItem>)}</SelectContent>
+            <SelectContent>{["all", ...platforms].map((p) => <SelectItem key={p} value={p}><PlatformIcon platform={p} />{names[p] ?? p}</SelectItem>)}</SelectContent>
           </Select>
           <ToggleGroup type="single" variant="outline" size="sm" value={platform} onValueChange={(v) => v && onPlatform(v)} aria-label="Platform" className="platform-toggle hidden sm:flex">
-            {["all", ...platforms].map((p) => <ToggleGroupItem key={p} value={p}>{names[p] ?? p}</ToggleGroupItem>)}
+            {["all", ...platforms].map((p) => <ToggleGroupItem key={p} value={p}><PlatformIcon platform={p} />{names[p] ?? p}</ToggleGroupItem>)}
           </ToggleGroup>
         </>
       )}

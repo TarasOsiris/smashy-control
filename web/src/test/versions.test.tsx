@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event"
 import type { App, AppsData, Change, Release } from "@/lib/applog"
 import { atRisk, monthlyValue, type Customer } from "@/lib/customers"
 import type { Analytics } from "@/lib/health"
-import { appKpis, buildLabel, byBuild, testingQueue, versionsOf } from "@/lib/versions"
+import { appKpis, buildLabel, byBuild, productionCut, testingQueue, versionsOf } from "@/lib/versions"
 import { mockApi, renderApp } from "./harness"
 import { member, routes } from "./fixtures"
 
@@ -39,22 +39,35 @@ describe("versions", () => {
     expect(buildLabel(d.releases[2])).toBe("TestFlight 1.12 (171)")
   })
 
-  it("queues unchecked changes with a testing guide under the first build after them", () => {
+  it("lists every change to test since each platform's production build, checked ones included", () => {
     const d = data({
-      releases: [release(1, { build: "171", created: now - 5 * D }), release(2, { build: "172", created: now - D }), release(3, { platform: "android", store: "play", track: "internal", version: "1.2", build: "9", created: now - 2 * D })],
+      releases: [
+        release(1, { store: "app_store", version: "1.11", status: "READY_FOR_SALE", created: now - 20 * D }),
+        release(2, { version: "1.11", build: "160", created: now - 21 * D }), release(3, { version: "1.11", build: "161", created: now - 19 * D }),
+        release(4, { version: "1.12", build: "171", created: now - 5 * D }), release(5, { version: "1.12", build: "172", created: now - D }),
+        release(6, { platform: "android", store: "play", track: "internal", version: "3 (1.12)", build: "3", created: now - 4 * D }),
+        release(7, { platform: "android", store: "play", track: "production", version: "3 (1.12)", build: "3", created: now - D / 2 }),
+      ],
       changes: [
-        change(1, 6 * D, { details: guide, title: "In 171" }), change(2, 3 * D, { details: guide, title: "In 172" }), change(3, 3 * D, { details: guide, platforms: "android", title: "Android, internal 9" }),
-        change(4, 0, { details: guide, title: "Too new" }), change(5, 3 * D, { details: guide, marked: true }), change(6, 3 * D, { details: "No guide" }),
-        change(7, 3 * D, { details: "x\n\nHow to test: nothing to test — docs" }),
+        change(1, 25 * D, { details: guide, title: "Shipped in 1.11" }), change(2, 10 * D, { details: guide, title: "In 171" }),
+        change(3, 3 * D, { details: guide, platforms: "android", title: "Android after production" }), change(4, 0, { details: guide, title: "Too new" }),
+        change(5, 3 * D, { details: guide, marked: true, title: "Checked" }), change(6, 3 * D, { details: "Bigger buttons", title: "Feature without a guide" }),
+        change(7, 3 * D, { details: "x\n\nHow to test: nothing to test — docs", title: "Docs" }), change(8, 5 * D, { platforms: "android", title: "Android before production" }),
+        change(9, 3 * D, { platforms: "", title: "Shared code" }), change(10, 3 * D, { type: "tests", title: "Tests only" }),
       ],
     })
-    const queue = testingQueue(d, app)
-    expect(queue.map((q) => q.change.title)).toEqual(["Too new", "In 172", "Android, internal 9", "In 171"])
-    expect(queue.find((q) => q.change.title === "In 172")!.build?.build).toBe("172")
-    expect(queue.find((q) => q.change.title === "Android, internal 9")!.build?.build).toBe("9")
-    expect(queue[0].build).toBeNull()
-    const groups = byBuild(queue)
-    expect(groups.map((g) => g.build ? buildLabel(g.build) : "none")).toEqual(["none", "TestFlight 1.0 (172)", "Internal testing 1.2 (9)", "TestFlight 1.0 (171)"])
+    expect(productionCut(d, app, "ios")).toMatchObject({ version: "1.11", at: now - 19 * D })
+    expect(productionCut(d, app, "android")).toMatchObject({ version: "1.12", at: now - 4 * D })
+    const queue = testingQueue(d, app, "all", now)
+    expect(queue.map((q) => q.change.title)).toEqual(["Too new", "Android after production", "Checked", "Feature without a guide", "Shared code", "In 171"])
+    const by = Object.fromEntries(queue.map((q) => [q.change.title, q]))
+    expect(by["In 171"].build?.build).toBe("171")
+    expect(by["Android after production"].build && buildLabel(by["Android after production"].build)).toBe("Production 1.12 (3)")
+    expect(by["Too new"].build).toBeNull()
+    expect(by["Feature without a guide"].guide).toBeNull()
+    expect(by["Shared code"].platforms).toEqual(["ios", "android"])
+    expect(testingQueue(d, app, "android", now).map((q) => q.change.title)).toEqual(["Android after production", "Shared code"])
+    expect(byBuild(queue).map((g) => g.build ? buildLabel(g.build) : "none")).toEqual(["none", "Production 1.12 (3)", "TestFlight 1.12 (172)", "TestFlight 1.12 (171)"])
   })
 
   it("sums the last week against the one before and reads the newest subscription snapshot", () => {
@@ -93,10 +106,17 @@ describe("app page tabs", () => {
     const calls = mockApi(routes(member))
     await renderApp("#apps?app=captions-bro&tab=testing")
     const user = userEvent.setup()
-    expect(await screen.findByRole("tab", { name: /Testing\s*1/ })).toHaveAttribute("aria-selected", "true")
+    expect(await screen.findByRole("tab", { name: /Testing\s*2/ })).toHaveAttribute("aria-selected", "true")
     expect(screen.queryByRole("tab", { name: /Customers/ })).toBeNull()
     const item = await waitFor(() => { const el = document.querySelector('[data-test="14"]'); expect(el).not.toBeNull(); return el as HTMLElement })
     expect(item.closest(".test-group")).toHaveAttribute("data-build", "none")
+    // Since each platform's production build, checked changes included, with platform icons on the chips and filters.
+    expect(document.querySelector(".production-since")).toHaveTextContent(/Since the production release:.*iOS.*1\.11.*Mac.*1\.13.*Android.*0\.1\.18/)
+    expect(document.querySelector(".testing-progress")).toHaveTextContent("1 of 3 changes checked")
+    expect(document.querySelector('[data-test="12"]')).toHaveAttribute("data-marked", "true")
+    expect(item.querySelector("svg")).not.toBeNull()
+    await user.click(screen.getByRole("radio", { name: "Android" }))
+    expect([...document.querySelectorAll(".test-item")].map((i) => i.getAttribute("data-test"))).toEqual(["14"])
     expect(item).toHaveTextContent(/Android playhead fix.*Android.*Where.*Android › Editor.*Drag the playhead.*Expected.*moves from where you dropped it/)
     await user.click(within(item).getByRole("button", { name: /Mark checked/ }))
     await waitFor(() => expect(calls.find((c) => c.path === "/api/changes/14" && c.method === "POST")?.body).toEqual({ marked: true }))

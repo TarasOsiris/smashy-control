@@ -297,7 +297,9 @@ class McpTest {
                 assertNotEquals(JsonPrimitive(true), result["isError"], result.toString())
                 return Json.parseToJsonElement(result["content"]!!.jsonArray[0].jsonObject.str("text")).jsonObject
             }
-            val queue = call("get_testing_queue", obj("app" to "captions-bro"))["changes"]!!.jsonArray.map { it.jsonObject }
+            val testing = call("get_testing_queue", obj("app" to "captions-bro", "platform" to "ios"))
+            assertEquals("1.11", testing["productionSince"]!!.jsonArray[0].jsonObject.str("version")); assertEquals(0, testing.long("checked"))
+            val queue = testing["list"]!!.jsonArray.map { it.jsonObject }
             assertEquals(listOf("Fix the iPhone timeline", "Speed up export on iPhone"), queue.map { it.str("title") })
             assertEquals("TestFlight 1.12 (172)", queue[0]["firstBuild"]!!.jsonObject.str("name")); assertEquals("TestFlight 1.12 (171)", queue[1]["firstBuild"]!!.jsonObject.str("name"))
             assertContains(queue[0].str("howToTest"), "Export a video.")

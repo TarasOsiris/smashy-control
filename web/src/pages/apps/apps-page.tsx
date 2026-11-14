@@ -130,7 +130,7 @@ function AppDetail({ app, data }: { app: App; data: AppsData }) {
   // Everyone sees the log, versions and the testing queue; only the owner sees the app's customers.
   const asked = params.get("tab") ?? "log"
   const tab = asked === "versions" || asked === "testing" || asked === "reviews" || (isOwner && asked === "customers") ? asked : "log"
-  const waiting = testingQueue(data, app).length, low = useLowReviews(app), ratings = ratingsFor(useReviews(app.id).data, app.id)
+  const waiting = testingQueue(data, app).filter((i) => !i.change.marked).length, low = useLowReviews(app), ratings = ratingsFor(useReviews(app.id).data, app.id)
   const customers = useCustomers(app.id, isOwner).data?.customers
   const paying = customers?.filter(isPaying).length
   const actions = (

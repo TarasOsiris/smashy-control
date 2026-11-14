@@ -1,15 +1,16 @@
 import { useState } from "react"
 import { ArrowDown, ArrowUp, Check, ChevronDown, ExternalLink, FlaskConical, Package } from "lucide-react"
-import { PLATFORMS, STORES, statusLabel, statusTone, TRACKS, type App, type AppsData } from "@/lib/applog"
+import { PLATFORMS, splitGuide, STORES, statusLabel, statusTone, TRACKS, type App, type AppsData } from "@/lib/applog"
 import { money, number, plural, time } from "@/lib/format"
 import type { Analytics } from "@/lib/health"
 import { cn } from "@/lib/utils"
-import { appKpis, buildLabel, byBuild, testingQueue, versionsOf, type Kpi, type Rating, type VersionInfo } from "@/lib/versions"
+import { appKpis, buildLabel, byBuild, productionCut, testingQueue, UNRELEASED_DAYS, versionsOf, type Kpi, type Rating, type TestItem, type VersionInfo } from "@/lib/versions"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { PlatformChip, StatusPill } from "@/components/chips"
+import { PlatformIcon } from "@/components/platform-icon"
 import { GuideCard, HealthDetails, TypeBadge, useMark } from "./log"
 
 /* ---------- Headline figures ---------- */
@@ -124,7 +125,7 @@ export function VersionsTab({ app, data, analytics }: { app: App; data: AppsData
     <div className="versions-tab">
       {platforms.length > 1 && (
         <ToggleGroup type="single" variant="outline" size="sm" value={platform} onValueChange={(v) => v && setPlatform(v)} aria-label="Platform" className="mb-3">
-          {platforms.map((p) => <ToggleGroupItem key={p} value={p}>{PLATFORMS[p] ?? p}</ToggleGroupItem>)}
+          {platforms.map((p) => <ToggleGroupItem key={p} value={p}><PlatformIcon platform={p} />{PLATFORMS[p] ?? p}</ToggleGroupItem>)}
         </ToggleGroup>
       )}
       {versions.length ? <ul className="grid gap-3">{versions.map((v, i) => <VersionCard key={v.version} v={v} app={app} open={i === 0} />)}</ul> : (
@@ -137,45 +138,80 @@ export function VersionsTab({ app, data, analytics }: { app: App; data: AppsData
 
 /* ---------- Testing ---------- */
 
-function MarkButton({ id }: { id: number }) {
+function MarkButton({ id, marked }: { id: number; marked: boolean }) {
   const mark = useMark(id)
-  return <Button size="sm" variant="outline" disabled={mark.isPending} onClick={() => mark.mutate(true)}><Check />Mark checked</Button>
+  return marked
+    ? <Button size="sm" variant="ghost" disabled={mark.isPending} onClick={() => mark.mutate(false)} aria-label="Uncheck"><Check className="text-emerald-600 dark:text-emerald-400" />Checked</Button>
+    : <Button size="sm" variant="outline" disabled={mark.isPending} onClick={() => mark.mutate(true)}><Check />Mark checked</Button>
 }
 
-/** Changes with a testing guide that nobody has checked yet, grouped by the first build that should carry them. */
-export function TestingTab({ app, data }: { app: App; data: AppsData }) {
-  const groups = byBuild(testingQueue(data, app))
-  if (!groups.length) return (
-    <Empty className="border"><EmptyHeader><EmptyTitle>Nothing waiting to be checked</EmptyTitle>
-      <EmptyDescription>Changes with a “How to test” guide show here until someone marks them checked.</EmptyDescription></EmptyHeader></Empty>
+function TestRow({ item: { change: c, guide, platforms } }: { item: TestItem }) {
+  const [open, setOpen] = useState(!c.marked)
+  const body = splitGuide(c.details).text.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 4)
+  return (
+    <li data-test={c.id} data-marked={c.marked || undefined} className={cn("test-item rounded-lg border bg-card p-3", c.marked && "opacity-70")}>
+      <div className="flex flex-wrap items-start gap-2">
+        <TypeBadge type={c.type} />
+        <a href={c.url || undefined} target="_blank" rel="noopener noreferrer" className={cn("min-w-0 flex-1 font-medium leading-snug hover:underline", c.marked && "text-muted-foreground")}>{c.title}</a>
+        <MarkButton id={c.id} marked={c.marked} />
+      </div>
+      <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        {platforms.map((p) => <PlatformChip key={p} platform={p} />)}
+        <span>{time(c.at)}</span>{c.author && <span>{c.author}</span>}
+        <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="inline-flex items-center gap-0.5 font-medium text-foreground hover:underline">
+          {guide ? "How to test" : "Details"}<ChevronDown className={cn("size-3.5 transition-transform", open && "rotate-180")} /></button>
+      </div>
+      {open && (guide ? <GuideCard guide={guide} /> : body.length
+        ? <p className="mt-2 text-sm text-muted-foreground">{body.join(" ")}</p>
+        : <p className="mt-2 text-sm text-muted-foreground">No testing guide: try the change where its title points.</p>)}
+    </li>
   )
-  const total = groups.reduce((n, g) => n + g.items.length, 0)
+}
+
+/**
+ * Every change to check since each platform's production release, grouped by the first build made after it, with a
+ * platform filter. Checked changes stay in the list, marked done, so the list is the whole release's test plan.
+ */
+export function TestingTab({ app, data }: { app: App; data: AppsData }) {
+  const [platform, setPlatform] = useState("all")
+  const items = testingQueue(data, app, platform), groups = byBuild(items)
+  const keys = platform === "all" ? app.platformKeys : [platform]
+  const cuts = keys.map((p) => ({ platform: p, cut: productionCut(data, app, p) }))
+  const checked = items.filter((i) => i.change.marked).length
   return (
     <div className="testing-tab grid gap-4">
-      <p className="text-sm text-muted-foreground">{plural(total, "change")} with a testing guide that nobody has checked yet, newest first, by the first build made after each commit.</p>
-      {groups.map((g) => (
+      <div className="flex flex-wrap items-center gap-2">
+        {app.platformKeys.length > 1 && (
+          <ToggleGroup type="single" variant="outline" size="sm" value={platform} onValueChange={(v) => v && setPlatform(v)} aria-label="Platform">
+            <ToggleGroupItem value="all">All platforms</ToggleGroupItem>
+            {app.platformKeys.map((p) => <ToggleGroupItem key={p} value={p}><PlatformIcon platform={p} />{PLATFORMS[p] ?? p}</ToggleGroupItem>)}
+          </ToggleGroup>
+        )}
+        {items.length > 0 && (
+          <span className="testing-progress inline-flex items-center gap-2 text-sm text-muted-foreground">
+            <span aria-hidden className="h-1.5 w-24 overflow-hidden rounded-full bg-muted"><span className="block h-full rounded-full bg-emerald-600 dark:bg-emerald-400" style={{ width: `${Math.round((checked / items.length) * 100)}%` }} /></span>
+            {checked} of {plural(items.length, "change")} checked
+          </span>
+        )}
+      </div>
+      <p className="production-since flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
+        <span>Since the production release:</span>
+        {cuts.map(({ platform: p, cut }) => (
+          <span key={p} className="inline-flex items-center gap-1"><PlatformChip platform={p} />
+            {cut ? <span>{cut.version} <span className="text-xs">(built {time(cut.at)})</span></span> : <span>not released yet, last {UNRELEASED_DAYS} days</span>}</span>
+        ))}
+      </p>
+      {!groups.length ? (
+        <Empty className="border"><EmptyHeader><EmptyTitle>Nothing to test</EmptyTitle>
+          <EmptyDescription>Every change with something to check is already in production{platform === "all" ? "" : ` on ${PLATFORMS[platform] ?? platform}`}.</EmptyDescription></EmptyHeader></Empty>
+      ) : groups.map((g) => (
         <section key={g.build?.id ?? "none"} data-build={g.build ? buildLabel(g.build) : "none"} className="test-group">
-          <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold">
+          <h3 className="mb-2 flex flex-wrap items-center gap-2 text-sm font-semibold">
             {g.build ? <Package className="size-4 text-muted-foreground" /> : <FlaskConical className="size-4 text-muted-foreground" />}
             {g.build ? <>In {buildLabel(g.build)} <PlatformChip platform={g.build.platform} /><span className="font-normal text-muted-foreground">{time(g.build.created)}</span></> : "Not in a build yet"}
-            <span className="font-normal text-muted-foreground">· {g.items.length}</span>
+            <span className="font-normal text-muted-foreground">· {g.items.filter((i) => i.change.marked).length} of {g.items.length} checked</span>
           </h3>
-          <ul className="grid gap-2">
-            {g.items.map(({ change: c, guide, platforms }) => (
-              <li key={c.id} data-test={c.id} className="test-item rounded-lg border bg-card p-3">
-                <div className="flex flex-wrap items-start gap-2">
-                  <TypeBadge type={c.type} />
-                  <a href={c.url || undefined} target="_blank" rel="noopener noreferrer" className="min-w-0 flex-1 font-medium leading-snug hover:underline">{c.title}</a>
-                  <MarkButton id={c.id} />
-                </div>
-                <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                  {platforms.map((p) => <PlatformChip key={p} platform={p} />)}
-                  <span>{time(c.at)}</span>{c.author && <span>{c.author}</span>}
-                </div>
-                <GuideCard guide={guide} />
-              </li>
-            ))}
-          </ul>
+          <ul className="grid gap-2">{g.items.map((item) => <TestRow key={item.change.id} item={item} />)}</ul>
         </section>
       ))}
     </div>

@@ -1,4 +1,4 @@
-import { liveVersion, platformsOf, splitGuide, STORES, TRACKS, type App, type AppsData, type Change, type Purchase, type Release, type ReleaseEvent, type TestGuide } from "./applog"
+import { liveVersion, markable, platformsOf, splitGuide, STORES, TRACKS, type App, type AppsData, type Change, type Purchase, type Release, type ReleaseEvent, type TestGuide } from "./applog"
 import { compareVersions, plainVersion, releaseHealth, type Analytics, type ReleaseHealth } from "./health"
 
 const DAY = 86400000
@@ -55,21 +55,48 @@ export function buildLabel(r: Release) {
   return `${where} ${plainVersion(r.version) || r.version}${r.build ? ` (${r.build})` : ""}`
 }
 
-/** One change waiting for a tester: its guide, its platforms, and the first build made after it, if any. */
-export type TestItem = { change: Change; guide: TestGuide; platforms: string[]; build: Release | null }
+/**
+ * Where a platform's production stands: the release live in its store and when the build that shipped was made. Changes
+ * made after that are not in production yet, so they are what testers check. The shipped build is the newest TestFlight
+ * (or direct-download) build of the live version, or for Google Play the first sighting of the production build number;
+ * without one, when the store entry appeared.
+ */
+export type ProductionCut = { platform: string; release: Release; version: string; at: number }
+export function productionCut(data: AppsData, app: App, platform: string): ProductionCut | null {
+  const live = liveVersion(data, app, platform)
+  if (!live) return null
+  const version = plainVersion(live.version)
+  const same = data.releases.filter((r) => r.appId === app.id && r.platform === platform && plainVersion(r.version) === version)
+  let at = live.created
+  if (live.store === "play") { const builds = same.filter((r) => r.store === "play" && (!live.build || r.build === live.build)); if (builds.length) at = Math.min(...builds.map((r) => r.created)) }
+  else { const builds = same.filter((r) => r.store === "testflight" || r.store === "direct"); if (builds.length) at = Math.max(...builds.map((r) => r.created)) }
+  return { platform, release: live, version, at }
+}
+
+/** How far back to look on a platform that has never been released. */
+export const UNRELEASED_DAYS = 90
+
+/** One change to test: its guide (when the commit has one), the platforms where it is not in production yet, and the first build made after it. */
+export type TestItem = { change: Change; guide: TestGuide | null; platforms: string[]; build: Release | null }
 /** Builds testers install: TestFlight and direct downloads on Apple platforms, every Google Play track on Android. */
 const installable = (r: Release) => r.store === "testflight" || r.store === "direct" || r.store === "play"
 
-/** Changes with a testing guide that nobody has marked yet, newest first, each with the first build that should carry it. */
-export function testingQueue(data: AppsData, app: App): TestItem[] {
+/**
+ * Every change with something to check (a testing guide with steps, or a type people can try) made since the production
+ * release of the platforms it touches, newest first, checked ones included. With a platform, only that platform counts.
+ */
+export function testingQueue(data: AppsData, app: App, platform = "all", now = Date.now()): TestItem[] {
+  const keys = platform === "all" ? app.platformKeys : app.platformKeys.filter((p) => p === platform)
+  const cuts = Object.fromEntries(keys.map((p) => [p, productionCut(data, app, p)]))
   const out: TestItem[] = []
   for (const c of data.changes) {
-    if (c.appId !== app.id || c.marked) continue
+    if (c.appId !== app.id || !markable(c)) continue
+    const tagged = platformsOf(c).filter((p) => app.platformKeys.includes(p)), touches = (tagged.length ? tagged : app.platformKeys).filter((p) => keys.includes(p))
+    const pending = touches.filter((p) => c.at > (cuts[p]?.at ?? now - UNRELEASED_DAYS * DAY))
+    if (!pending.length) continue
+    const build = data.releases.filter((r) => r.appId === app.id && pending.includes(r.platform) && installable(r) && r.created >= c.at).sort((x, y) => x.created - y.created)[0] ?? null
     const { guide } = splitGuide(c.details)
-    if (!guide || guide.none) continue
-    const tagged = platformsOf(c), platforms = tagged.length ? tagged.filter((p) => app.platformKeys.includes(p)) : app.platformKeys
-    const build = data.releases.filter((r) => r.appId === app.id && platforms.includes(r.platform) && installable(r) && r.created >= c.at).sort((x, y) => x.created - y.created)[0] ?? null
-    out.push({ change: c, guide, platforms: platforms.length ? platforms : app.platformKeys, build })
+    out.push({ change: c, guide: guide && !guide.none ? guide : null, platforms: pending, build })
   }
   return out.sort((x, y) => y.change.at - x.change.at)
 }
@@ -82,7 +109,7 @@ export function byBuild(items: TestItem[]) {
     const g = groups.get(key) ?? { build: item.build, items: [] }
     g.items.push(item); groups.set(key, g)
   }
-  return [...groups.values()].sort((x, y) => (x.build ? x.build.created : Infinity) > (y.build ? y.build.created : Infinity) ? -1 : 1)
+  return [...groups.values()].sort((x, y) => (x.build?.created ?? Infinity) > (y.build?.created ?? Infinity) ? -1 : 1)
 }
 
 /** One headline figure of an app: what it is now, and a short comparison or context. */

@@ -97,8 +97,8 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         McpTool("list_issues", "List crash and error issues", "apps", "Sentry errors and crashes first seen in the window, most people first: title, culprit, level, whether unhandled, status (and escalating/regressed), the release it appeared in, people and events so far, and a link.",
             schema(appOptional, daysArg(30, 120), platformArg, "min_people" to i("Only issues that hit at least this many people.", 1, 100000, 1),
                 "status" to s("Only issues with this status.", listOf("unresolved", "resolved", "ignored")), "limit" to i("Most issues to return.", 1, 200, 30))) { a, _ -> listIssues(a) },
-        McpTool("get_testing_queue", "Get testing queue", "apps", "Changes with a 'How to test' guide that nobody has marked checked yet, newest first, each with its guide and the first build (TestFlight, Play track or direct download) made after the commit, which should carry it.",
-            schema(appRequired, platformArg, "limit" to i("Most changes to return.", 1, 200, 50), required = listOf("app"))) { a, _ -> testingQueue(a) },
+        McpTool("get_testing_queue", "Get testing queue", "apps", "Every change to test since each platform's production release (the build that shipped), newest first, with whether someone checked it, its 'How to test' guide (or the commit text) and the first build (TestFlight, Play track or direct download) made after the commit, which should carry it.",
+            schema(appRequired, platformArg, "limit" to i("Most changes to return.", 1, 300, 100), required = listOf("app"))) { a, _ -> testingQueue(a) },
         McpTool("get_version", "Get a version", "apps", "One version of an app on one platform: its store entries (App Store, TestFlight builds, Play tracks, direct download) and their status history, the commits made between the previous version's first build and this one's, and its release health (people, failures and crash-free users against the previous version). Leave out the version for the newest.",
             schema(appRequired, platformArg, "version" to s("Version, e.g. 1.12."), required = listOf("app"))) { a, _ -> version(a) },
         McpTool("get_reviews", "Get store reviews and ratings", "apps", "App Store and Google Play reviews (rating, title, text, country or language, version when Google Play gives it, whether a reply was posted) and the latest App Store rating per platform with the current version's rating. App Store reviews carry no version; Google Play only lists text reviews from the last week.",
@@ -395,20 +395,40 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
     private fun buildName(r: JsonObject) = (if (r.str("store") == "play") "Google Play ${r.str("track")}" else mapOf("testflight" to "TestFlight", "direct" to "Direct download", "app_store" to "App Store")[r.str("store")] ?: r.str("store")) +
         " ${Health.plainVersion(r.str("version"))}" + (r.str("build").takeIf { it.isNotEmpty() }?.let { " ($it)" } ?: "")
 
+    private val untestable = setOf("release", "tests", "docs", "tooling", "aso", "marketing", "refactor")
+    /** Whether a change has something to check: its guide decides ("nothing to test" never), otherwise its type, as the app log's marks do. */
+    private fun markable(c: JsonObject): Boolean {
+        val details = c.str("details"); val head = details.lines().firstOrNull { guideHead.matches(it) && (':' in it || it.trimStart().startsWith("#")) }
+        return if (head != null) guide(details) != null else c.str("type") !in untestable
+    }
+    /** The platform's production release and when its shipped build was made (the app log's Testing tab uses the same rule). */
+    private fun productionCut(releases: List<JsonObject>, platform: String): Pair<JsonObject, Long>? {
+        val mine = releases.filter { it.str("platform") == platform }.sortedByDescending { it.long("created") }
+        val live = (if (platform == "android") mine.firstOrNull { it.str("store") == "play" && it.str("track") == "production" }
+            else mine.firstOrNull { it.str("store") == "app_store" && it.str("status") in setOf("READY_FOR_SALE", "READY_FOR_DISTRIBUTION") } ?: mine.firstOrNull { it.str("store") == "direct" && it.str("status") == "published" }) ?: return null
+        val version = Health.plainVersion(live.str("version")); val same = mine.filter { Health.plainVersion(it.str("version")) == version }
+        val at = if (live.str("store") == "play") same.filter { it.str("store") == "play" && (live.str("build").isEmpty() || it.str("build") == live.str("build")) }.minOfOrNull { it.long("created") }
+            else same.filter { it.str("store") in setOf("testflight", "direct") }.maxOfOrNull { it.long("created") }
+        return live to (at ?: live.long("created"))
+    }
+
     private fun testingQueue(a: JsonObject): JsonElement {
-        val app = requireApp(a); val platform = platform(a); val limit = a.int("limit", 50, 1..200)
-        val keys = app["platformKeys"]!!.jsonArray.map { it.jsonPrimitive.content }
-        val builds = log.releases(app.long("id")).filter { it.str("store") in installable }
-        val queue = log.changes(app.long("id"), 2000).filter { it["marked"] != JsonPrimitive(true) }.mapNotNull { c ->
-            val g = guide(c.str("details")) ?: return@mapNotNull null
-            val platforms = split(c.str("platforms")).filter { it in keys }.ifEmpty { keys }
-            if (platform != null && platform !in platforms) return@mapNotNull null
-            val build = builds.filter { it.str("platform") in platforms && it.long("created") >= c.long("at") }.minByOrNull { it.long("created") }
-            o("id" to c.long("id"), "at" to iso(c.long("at")), "title" to c.str("title"), "type" to c.str("type"), "platforms" to platforms, "author" to c.str("author"), "url" to c.str("url"),
-                "firstBuild" to (build?.let { o("name" to buildName(it), "platform" to it.str("platform"), "at" to iso(it.long("created"))) } ?: "not in a build yet"), "howToTest" to g.take(1500))
+        val app = requireApp(a); val platform = platform(a); val limit = a.int("limit", 100, 1..300); val now = System.currentTimeMillis()
+        val keys = app["platformKeys"]!!.jsonArray.map { it.jsonPrimitive.content }.filter { platform == null || it == platform }
+        val releases = log.releases(app.long("id")); val builds = releases.filter { it.str("store") in installable }
+        val cuts = keys.associateWith { productionCut(releases, it) }
+        val queue = log.changes(app.long("id"), 2000).filter(::markable).mapNotNull { c ->
+            val tagged = split(c.str("platforms")).filter { it in app["platformKeys"]!!.jsonArray.map { p -> p.jsonPrimitive.content } }
+            val pending = (tagged.ifEmpty { app["platformKeys"]!!.jsonArray.map { it.jsonPrimitive.content } }).filter { it in keys && c.long("at") > (cuts[it]?.second ?: (now - 90 * DAY)) }
+            if (pending.isEmpty()) return@mapNotNull null
+            val build = builds.filter { it.str("platform") in pending && it.long("created") >= c.long("at") }.minByOrNull { it.long("created") }
+            o("id" to c.long("id"), "at" to iso(c.long("at")), "title" to c.str("title"), "type" to c.str("type"), "checked" to (c["marked"] == JsonPrimitive(true)), "platforms" to pending, "author" to c.str("author"), "url" to c.str("url"),
+                "firstBuild" to (build?.let { o("name" to buildName(it), "platform" to it.str("platform"), "at" to iso(it.long("created"))) } ?: "not in a build yet"),
+                "howToTest" to (guide(c.str("details"))?.take(1500) ?: c.str("details").lines().filter { it.isNotBlank() }.take(4).joinToString(" ").take(400).ifEmpty { null }))
         }
-        return o("app" to app.str("slug"), "waiting" to queue.size, "changes" to queue.take(limit),
-            "about" to "Builds are matched by time: the first build made after a commit should carry it. mark_change marks a change checked.")
+        return o("app" to app.str("slug"), "productionSince" to cuts.map { (p, cut) -> o("platform" to p, "version" to cut?.first?.let { Health.plainVersion(it.str("version")) }, "builtAt" to cut?.second?.let(::iso), "note" to if (cut == null) "never released: the last 90 days" else null) },
+            "changes" to queue.size, "checked" to queue.count { it["checked"] == JsonPrimitive(true) }, "list" to queue.take(limit),
+            "about" to "Every change with something to check since each platform's production build, checked ones included. Builds are matched by time: the first build after a commit should carry it. mark_change marks a change checked.")
     }
 
     private fun version(a: JsonObject): JsonElement {
