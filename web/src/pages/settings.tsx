@@ -136,7 +136,7 @@ function ConnectionsCard() {
 }
 
 type Connection = { id: number; client: string; scopes: string[]; created: number; used: number; member: string | null; expires: number }
-const SCOPE_NAMES: Record<string, string> = { apps: "App log", customers: "Customers", infra: "Server and bot" }
+const SCOPE_NAMES: Record<string, string> = { apps: "App log", customers: "Customers", infra: "Server and bot", actions: "Actions" }
 
 /** The MCP connector: its URL for Claude and Claude Code, and every connection approved so far, each one revocable. */
 function ClaudeCard() {

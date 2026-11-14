@@ -21,22 +21,25 @@ class McpTest {
     private val claude = "https://claude.ai/api/mcp/auth_callback"
 
     private class Projects : ProjectControl {
+        val actions = mutableListOf<String>()
         override suspend fun projects(force: Boolean) = obj("updatedAt" to System.currentTimeMillis(), "groups" to emptyList<String>(), "resources" to listOf(
             obj("uuid" to "web1", "name" to "website", "type" to "service", "status" to "running:healthy", "url" to "https://site.test", "project" to "Sites", "environment" to "production",
                 "canControl" to true, "containers" to listOf(obj("uuid" to "c1", "name" to "web", "status" to "running")), "meta" to obj("display_name" to "Studio site", "note" to "Marketing", "favorite" to 0)),
             obj("uuid" to "db1", "name" to "postgres", "type" to "database", "status" to "exited", "url" to null, "project" to "Sites", "environment" to "production", "canControl" to true, "containers" to emptyList<String>(), "meta" to obj()),
         ))
-        override suspend fun action(uuid: String, action: String) = error("Tools never act on projects")
+        override suspend fun action(uuid: String, action: String) { actions += "$uuid:$action" }
         override suspend fun logs(uuid: String, container: String) = "10:00 started\n10:01 ERROR upstream failed, sent Authorization: Bearer abc.def-ghi\n10:02 ok\n"
     }
     private class Bot : BotControl {
+        val replies = mutableListOf<String>()
+        override suspend fun reply(id: Long, text: String) { replies += "$id:$text" }
         override suspend fun overview() = obj("users" to 5)
         override suspend fun decide(id: Long, decision: String) = obj(); override suspend fun backup() = byteArrayOf(); override suspend fun operatorAlert(text: String) {}
     }
 
     private fun owner(db: Store) { val t = randomToken(); db.prepareSetup(t); check(db.setup(t, "owner", password)) }
-    private fun ApplicationTestBuilder.start(db: Store): HttpClient {
-        application { adminModule(db, Projects(), Bot(), origin) }
+    private fun ApplicationTestBuilder.start(db: Store, projects: Projects = Projects(), bot: Bot = Bot()): HttpClient {
+        application { adminModule(db, projects, bot, origin) }
         return createClient { followRedirects = false }
     }
     private fun HttpRequestBuilder.page(cookie: String? = null, csrf: String? = null) {
@@ -60,7 +63,7 @@ class McpTest {
     private suspend fun HttpClient.authorize(client: String, pkce: Pkce, redirect: String = claude, state: String = "st-1"): String {
         val r = get("/oauth/authorize") {
             parameter("response_type", "code"); parameter("client_id", client); parameter("redirect_uri", redirect); parameter("code_challenge", pkce.challenge)
-            parameter("code_challenge_method", "S256"); parameter("state", state); parameter("scope", "apps customers infra"); parameter("resource", "$origin/mcp")
+            parameter("code_challenge_method", "S256"); parameter("state", state); parameter("scope", OAuth.scopes.keys.joinToString(" ") + " offline_access"); parameter("resource", "$origin/mcp")
         }
         assertEquals(HttpStatusCode.Found, r.status, r.bodyAsText())
         return r.headers[HttpHeaders.Location]!!.substringAfter("#authorize=")
@@ -128,7 +131,7 @@ class McpTest {
                 obj("day" to today.toString(), "revenue" to 10.5, "transactions" to 2, "subscriptions" to 1, "trials" to 3),
                 obj("day" to today.minusDays(8).toString(), "revenue" to 4, "transactions" to 1))))
             val session = http.signIn("owner", password)
-            val tokens = http.connect(session)
+            val tokens = http.connect(session, scopes = listOf("apps", "customers", "infra"))
             val access = tokens.str("access_token"); assertTrue(access.startsWith("sca_")); assertTrue(tokens.str("refresh_token").startsWith("scr_"))
             assertEquals("apps customers infra", tokens.str("scope")); assertEquals(3600, tokens.long("expires_in"))
 
@@ -137,6 +140,8 @@ class McpTest {
             assertEquals(HttpStatusCode.Accepted, http.rpc(access, "notifications/initialized", id = null).status)
             val tools = http.rpc(access, "tools/list").json()["result"]!!.jsonObject["tools"]!!.jsonArray.map { it.jsonObject.str("name") }
             assertTrue(listOf("list_apps", "get_changes", "list_customers", "list_projects", "get_project_logs").all { it in tools }, tools.toString())
+            // Acting needs its own permission.
+            assertTrue(tools.none { it in setOf("project_action", "reply_to_bot_feedback", "decide_bot_claim") }, tools.toString())
 
             assertTrue(http.toolJson(access, "list_apps")["apps"]!!.jsonArray.any { it.jsonObject.str("slug") == "captions-bro" })
             val changes = http.toolJson(access, "get_changes", obj("app" to "captions", "include_details" to true))["changes"]!!.jsonArray.map { it.jsonObject }
@@ -230,6 +235,69 @@ class McpTest {
             // A password change signs out every session, Claude connections included.
             check(db.changePassword(password, "another owner password here"))
             assertEquals(HttpStatusCode.Unauthorized, http.rpc(mine.str("access_token"), "ping").status)
+        }
+    }
+
+    @Test fun `with the actions permission Claude can restart projects and answer the bot, audited`() = testApplication {
+        Store(":memory:").use { db ->
+            owner(db); val projects = Projects(); val bot = Bot(); val http = start(db, projects, bot)
+            val session = http.signIn("owner", password)
+            val tokens = http.connect(session)
+            assertEquals("apps customers infra actions", tokens.str("scope"))
+            val access = tokens.str("access_token")
+            val list = http.rpc(access, "tools/list").json()["result"]!!.jsonObject["tools"]!!.jsonArray.map { it.jsonObject }
+            val restart = list.single { it.str("name") == "project_action" }
+            assertEquals(true, restart["annotations"]!!.jsonObject["destructiveHint"]?.jsonPrimitive?.boolean)
+            assertEquals("Accepted by Coolify. The outcome reconciles in a minute or two: check get_operations.", http.toolJson(access, "project_action", obj("project" to "studio site", "action" to "restart")).str("result"))
+            assertEquals(listOf("web1:restart"), projects.actions)
+            val (refused, why) = http.tool(access, "project_action", obj("project" to "studio site", "action" to "redeploy"))
+            assertTrue(refused); assertContains(why, "Redeploy is available for applications")
+            http.toolJson(access, "reply_to_bot_feedback", obj("feedback_id" to 7, "text" to "Thanks, fixed in the next update."))
+            assertEquals(listOf("7:Thanks, fixed in the next update."), bot.replies)
+            assertEquals("approve", http.toolJson(access, "decide_bot_claim", obj("claim_id" to 3, "decision" to "approve")).str("decision"))
+            val audit = db.audits().filter { it.str("actor") == "owner via Claude" }.map { "${it.str("target")} ${it.str("action")} ${it.str("outcome")}" }
+            assertTrue(listOf("web1 restart accepted", "feedback:7 reply accepted", "claim:3 approve accepted").all { it in audit }, audit.toString())
+            // Members never get it, even when Claude asks.
+            val invite = db.inviteMember("partner@example.com", "apps"); db.acceptInvite(invite, "partner password for tests")
+            assertEquals("apps", http.connect(http.signIn("partner@example.com", "partner password for tests")).str("scope"))
+        }
+    }
+
+    @Test fun `testing queue, versions and customers at risk read like the panel`() = runBlocking {
+        Store(":memory:").use { db ->
+            val log = AppLog(db); val app = log.apps().first { it.str("slug") == "captions-bro" }.long("id"); val now = System.currentTimeMillis(); val hour = 3_600_000L
+            fun at(ms: Long) = java.time.Instant.ofEpochMilli(ms).toString()
+            val guide = "Fixes the export.\n\nHow to test:\nWhere: iOS › Editor\n1. Export a video.\nExpect: It finishes."
+            log.import(obj("repo" to "TarasOsiris/caption-bro", "commits" to listOf(
+                obj("sha" to "b".repeat(40), "message" to "Speed up export on iPhone\n\n$guide", "date" to at(now - 50 * hour), "author" to "Taras"),
+                obj("sha" to "c".repeat(40), "message" to "Fix the iPhone timeline\n\n$guide", "date" to at(now - 3 * hour), "author" to "Taras"),
+                obj("sha" to "d".repeat(40), "message" to "Update docs\n\nHow to test: nothing to test — docs only", "date" to at(now - 3 * hour), "author" to "Taras"))))
+            log.importReleases(obj("app" to app, "releases" to listOf(
+                obj("key" to "asc:1.11", "platform" to "ios", "store" to "app_store", "status" to "READY_FOR_SALE", "version" to "1.11", "at" to now - 100 * hour),
+                obj("key" to "tf:171", "platform" to "ios", "store" to "testflight", "status" to "VALID", "version" to "1.12", "build" to "171", "at" to now - 48 * hour),
+                obj("key" to "tf:172", "platform" to "ios", "store" to "testflight", "status" to "VALID", "version" to "1.12", "build" to "172", "at" to now - hour))))
+            log.importPortraits(obj("app" to app, "project" to "proj1234567", "customers" to listOf(
+                obj("id" to "leaving", "status" to "active", "spent" to 39.98, "revenuecat" to obj("subscriptions" to listOf(obj("product" to "Yearly", "period" to "year", "status" to "active", "autoRenew" to "will_not_renew", "periodEndsAt" to now + 72 * hour, "access" to true, "usd" to 39.98)))),
+                obj("id" to "staying", "status" to "active", "spent" to 4.99, "revenuecat" to obj("subscriptions" to listOf(obj("product" to "Monthly", "period" to "month", "status" to "active", "autoRenew" to "will_renew", "access" to true, "usd" to 4.99))))),
+                "all" to listOf("leaving", "staying")))
+            val mcp = Mcp(log, db, Projects(), Bot(), null, emptyList())
+            suspend fun call(name: String, args: JsonObject): JsonObject {
+                val result = mcp.handle(obj("jsonrpc" to "2.0", "id" to 1, "method" to "tools/call", "params" to obj("name" to name, "arguments" to args)), Grant(1, null, OAuth.scopes.keys, "test"))["result"]!!.jsonObject
+                assertNotEquals(JsonPrimitive(true), result["isError"], result.toString())
+                return Json.parseToJsonElement(result["content"]!!.jsonArray[0].jsonObject.str("text")).jsonObject
+            }
+            val queue = call("get_testing_queue", obj("app" to "captions-bro"))["changes"]!!.jsonArray.map { it.jsonObject }
+            assertEquals(listOf("Fix the iPhone timeline", "Speed up export on iPhone"), queue.map { it.str("title") })
+            assertEquals("TestFlight 1.12 (172)", queue[0]["firstBuild"]!!.jsonObject.str("name")); assertEquals("TestFlight 1.12 (171)", queue[1]["firstBuild"]!!.jsonObject.str("name"))
+            assertContains(queue[0].str("howToTest"), "Export a video.")
+            val version = call("get_version", obj("app" to "captions-bro", "platform" to "ios"))
+            assertEquals("1.12", version.str("version")); assertEquals("1.11", version.str("previousVersion"))
+            assertEquals(listOf("Speed up export on iPhone"), version["changes"]!!.jsonArray.map { it.jsonObject.str("title") })
+            assertEquals(2, version["stores"]!!.jsonArray.size)
+            val risky = call("list_customers", obj("app" to "captions-bro", "filter" to "at_risk"))
+            assertEquals(listOf("leaving"), risky["customers"]!!.jsonArray.map { it.jsonObject.str("id") })
+            assertEquals("turned off renewal", risky["customers"]!!.jsonArray[0].jsonObject["atRisk"]!!.jsonObject.str("reason"))
+            assertEquals(3.33, risky["summary"]!!.jsonObject["atRiskMonthlyUsd"]!!.jsonPrimitive.double)
         }
     }
 

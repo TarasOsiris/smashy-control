@@ -11,7 +11,9 @@ import { Label } from "@/components/ui/label"
 import { Shell } from "@/pages/auth"
 
 type Pending = { client: string; redirect: string; host: string; loopback: boolean; expires: number; scopes: { id: string; description: string }[] }
-const NAMES: Record<string, string> = { apps: "App log", customers: "Customers", infra: "Server and bot" }
+const NAMES: Record<string, string> = { apps: "App log", customers: "Customers", infra: "Server and bot", actions: "Actions" }
+/** Permissions that let Claude change things are never pre-selected. */
+const OPT_IN = new Set(["actions"])
 
 /** Leaves the panel for the client's redirect: the code (or the refusal) goes back to Claude. Replaceable in tests. */
 export const navigation = { leave: (url: string) => window.location.assign(url) }
@@ -24,7 +26,7 @@ export function AuthorizeClaude({ id, onDone }: { id: string; onDone: () => void
   const { session } = useSession()
   const request = useQuery({ queryKey: ["oauth-request", id], queryFn: () => api<Pending>(`/api/oauth/request?id=${encodeURIComponent(id)}`), retry: false, staleTime: Infinity })
   const [chosen, setChosen] = useState<string[] | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState("")
-  useEffect(() => { if (request.data && chosen === null) setChosen(request.data.scopes.map((s) => s.id)) }, [request.data, chosen])
+  useEffect(() => { if (request.data && chosen === null) setChosen(request.data.scopes.map((s) => s.id).filter((id) => !OPT_IN.has(id))) }, [request.data, chosen])
   const close = () => { forgetToken("claude-authorize"); onDone() }
 
   async function answer(approve: boolean) {
@@ -57,7 +59,9 @@ export function AuthorizeClaude({ id, onDone }: { id: string; onDone: () => void
             </Label>
           ))}
         </fieldset>
-        <p className="text-sm text-muted-foreground">Afterwards you go back to <strong className="text-foreground">{r.host}</strong>. The only thing it can change is the checked mark on changes.</p>
+        <p className="text-sm text-muted-foreground">Afterwards you go back to <strong className="text-foreground">{r.host}</strong>. {chosen.includes("actions")
+          ? "With Actions it can also restart, stop and redeploy projects and answer bot users; Claude asks you before each one."
+          : "The only thing it can change is the checked mark on changes."}</p>
         {r.loopback && (
           <Alert><TriangleAlert /><AlertDescription>Access goes to a program on this computer ({r.host}), such as Claude Code. Allow it only if you just started connecting from there.</AlertDescription></Alert>
         )}

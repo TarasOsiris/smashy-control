@@ -21,7 +21,7 @@ import kotlin.math.sqrt
 class RpcError(val code: Int, override val message: String) : RuntimeException(message)
 
 /** A tool Claude can call: what it reads (`scope`), its JSON Schema, and whether it changes anything. */
-class McpTool(val name: String, val title: String, val scope: String, val description: String, val schema: JsonObject, val readOnly: Boolean = true, val run: suspend (JsonObject, Grant) -> JsonElement)
+class McpTool(val name: String, val title: String, val scope: String, val description: String, val schema: JsonObject, val readOnly: Boolean = true, val destructive: Boolean = false, val run: suspend (JsonObject, Grant) -> JsonElement)
 class McpPrompt(val name: String, val title: String, val scope: String, val description: String, val arguments: List<Triple<String, String, Boolean>>, val text: (JsonObject) -> String)
 
 /** Log lines without the panel's credentials, Telegram bot tokens or bearer tokens. */
@@ -58,7 +58,8 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
             "Changes are default-branch GitHub commits; releases come from App Store Connect, TestFlight, Google Play and Sparkle appcasts; revenue and customers from RevenueCat; " +
             "usage and failures from PostHog; crashes from Sentry. Days are UTC and money is USD. Failure and crash-free rates count people, not events, and mean little " +
             "until 20 people are behind them; a release is only called better or worse than the one before when the change is large and statistically clear. " +
-            "Customer IDs are RevenueCat IDs; keep customer details private."
+            "Customer IDs are RevenueCat IDs; keep customer details private. Tools that act (project_action, reply_to_bot_feedback, decide_bot_claim) " +
+            "exist only when the owner granted the actions permission: say exactly what you will do and wait for the owner's go-ahead before calling one."
     }
 
     private fun apps() = log.apps()
@@ -96,10 +97,14 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         McpTool("list_issues", "List crash and error issues", "apps", "Sentry errors and crashes first seen in the window, most people first: title, culprit, level, whether unhandled, status (and escalating/regressed), the release it appeared in, people and events so far, and a link.",
             schema(appOptional, daysArg(30, 120), platformArg, "min_people" to i("Only issues that hit at least this many people.", 1, 100000, 1),
                 "status" to s("Only issues with this status.", listOf("unresolved", "resolved", "ignored")), "limit" to i("Most issues to return.", 1, 200, 30))) { a, _ -> listIssues(a) },
+        McpTool("get_testing_queue", "Get testing queue", "apps", "Changes with a 'How to test' guide that nobody has marked checked yet, newest first, each with its guide and the first build (TestFlight, Play track or direct download) made after the commit, which should carry it.",
+            schema(appRequired, platformArg, "limit" to i("Most changes to return.", 1, 200, 50), required = listOf("app"))) { a, _ -> testingQueue(a) },
+        McpTool("get_version", "Get a version", "apps", "One version of an app on one platform: its store entries (App Store, TestFlight builds, Play tracks, direct download) and their status history, the commits made between the previous version's first build and this one's, and its release health (people, failures and crash-free users against the previous version). Leave out the version for the newest.",
+            schema(appRequired, platformArg, "version" to s("Version, e.g. 1.12."), required = listOf("app"))) { a, _ -> version(a) },
         McpTool("mark_change", "Mark a change checked", "apps", "Mark a change from get_changes as checked (tested), or clear the mark. This is the only thing these tools change.",
             schema("change_id" to i("The change's id from get_changes.", 1, Int.MAX_VALUE), "marked" to b("true to mark it checked, false to clear the mark.", true), required = listOf("change_id")), readOnly = false) { a, _ -> markChange(a) },
         McpTool("list_customers", "List customers", "customers", "One app's RevenueCat customers (everyone who started a trial, subscribed or bought) with a summary: paying customers, revenue, subscribers, who used the app this week, who came from ads, who hit errors. Each row: status, total spent, current plan and renewal, country, platform, app version, device, first and last seen, PostHog sessions and active days, Sentry issues and attribution (Apple Search Ads campaign, ad group, keyword).",
-            schema(appRequired, "filter" to s("Which customers.", listOf("all", "paying", "subscribers", "trials", "lapsed", "billing_issues", "one_time")), "sort" to s("Order; default spent.", listOf("spent", "recent", "newest", "errors")),
+            schema(appRequired, "filter" to s("Which customers. at_risk: renewal turned off while access runs, a failing payment, or a cancelled trial (soonest end first).", listOf("all", "paying", "at_risk", "subscribers", "trials", "lapsed", "billing_issues", "one_time")), "sort" to s("Order; default spent.", listOf("spent", "recent", "newest", "errors")),
                 "search" to s("Only customers whose RevenueCat ID contains this."), "limit" to i("Most customers to return.", 1, 200, 30), required = listOf("app"))) { a, _ -> listCustomers(a) },
         McpTool("get_customer", "Get customer portrait", "customers", "Everything known about one customer: RevenueCat details (subscriptions, purchases, entitlements, attributes and attribution, aliases), their RevenueCat history (trials, payments, renewals, cancellations), PostHog activity over 180 days (sessions, versions, device, events per day, most frequent events, latest events with screens and properties) and the Sentry issues they hit, with links to RevenueCat and Sentry.",
             schema(appRequired, "customer" to s("RevenueCat customer ID."), "recent_events" to i("How many of their latest PostHog events to include.", 0, 400, 80), required = listOf("app", "customer"))) { a, _ -> customer(a) },
@@ -114,6 +119,15 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
             schema()) { _, _ -> monitoring() },
         McpTool("get_bot_overview", "Get table tennis bot overview", "infra", "The Table Tennis Bot's statistics and seven-day usage, pending profile claims, feedback waiting for a reply, verified player links and readiness.",
             schema()) { _, _ -> bot.overview() },
+        McpTool("project_action", "Start, stop, restart or redeploy a project", "actions", "Ask Coolify to start, stop or restart a resource, or redeploy an application from its current source. Confirm with the owner before calling it. The result reconciles later: check get_operations. The panel itself cannot be controlled here.",
+            schema("project" to s("Resource UUID or name from list_projects."), "action" to s("What to do.", listOf("start", "stop", "restart", "redeploy")), required = listOf("project", "action")),
+            readOnly = false, destructive = true) { a, g -> projectAction(a, g) },
+        McpTool("reply_to_bot_feedback", "Reply to bot feedback", "actions", "Send a reply to a feedback message in the Table Tennis Bot (get_bot_overview lists them). The user gets it in Telegram at once, so show the owner the exact text first.",
+            schema("feedback_id" to i("The feedback's id from get_bot_overview.", 1, Int.MAX_VALUE), "text" to s("The reply, up to 3500 characters."), required = listOf("feedback_id", "text")),
+            readOnly = false, destructive = true) { a, g -> replyFeedback(a, g) },
+        McpTool("decide_bot_claim", "Approve or reject a profile claim", "actions", "Approve or reject a pending player-profile claim in the Table Tennis Bot (get_bot_overview lists them). The user is notified and a decided claim cannot be decided again.",
+            schema("claim_id" to i("The claim's id from get_bot_overview.", 1, Int.MAX_VALUE), "decision" to s("The decision.", listOf("approve", "reject")), required = listOf("claim_id", "decision")),
+            readOnly = false, destructive = true) { a, g -> decideClaim(a, g) },
     )
 
     val prompts: List<McpPrompt> = listOf(
@@ -153,7 +167,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
                 "ping" -> obj()
                 "tools/list" -> obj("tools" to visible(grant).map { t ->
                     obj("name" to t.name, "title" to t.title, "description" to t.description, "inputSchema" to t.schema,
-                        "annotations" to obj("title" to t.title, "readOnlyHint" to t.readOnly, "destructiveHint" to false, "idempotentHint" to true, "openWorldHint" to false))
+                        "annotations" to obj("title" to t.title, "readOnlyHint" to t.readOnly, "destructiveHint" to t.destructive, "idempotentHint" to (t.scope != "actions"), "openWorldHint" to (t.scope == "actions")))
                 })
                 "tools/call" -> call(params, grant)
                 "prompts/list" -> obj("prompts" to prompts.filter { it.scope in grant.scopes }.map { p ->
@@ -331,6 +345,91 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         return o("id" to c.long("id"), "title" to c.str("title"), "marked" to (c["marked"] == JsonPrimitive(true)))
     }
 
+    private val guideHead = Regex("^\\s*(?:#{1,3}\\s*)?(?:how to test|test plan|testing guide|test steps)\\s*:?\\s*(.*)$", RegexOption.IGNORE_CASE)
+    private val nothing = Regex("^(?:nothing(?: to test)?|no manual test(?:ing)?(?: needed)?|not user[- ]facing|n/a|none)\\b", RegexOption.IGNORE_CASE)
+    /** A commit's "How to test" section (as the app log reads it), or null when it has none or says there is nothing to test. */
+    private fun guide(details: String): String? {
+        val lines = details.lines(); val start = lines.indexOfFirst { guideHead.matches(it) && (':' in it || it.trimStart().startsWith("#")) }
+        if (start < 0) return null
+        val inline = guideHead.find(lines[start])!!.groupValues[1].trim()
+        if (nothing.containsMatchIn(inline)) return null
+        return (listOf(inline) + lines.drop(start + 1)).joinToString("\n").trim().takeIf { it.isNotEmpty() }
+    }
+    private val installable = setOf("testflight", "direct", "play")
+    private fun buildName(r: JsonObject) = (if (r.str("store") == "play") "Google Play ${r.str("track")}" else mapOf("testflight" to "TestFlight", "direct" to "Direct download", "app_store" to "App Store")[r.str("store")] ?: r.str("store")) +
+        " ${Health.plainVersion(r.str("version"))}" + (r.str("build").takeIf { it.isNotEmpty() }?.let { " ($it)" } ?: "")
+
+    private fun testingQueue(a: JsonObject): JsonElement {
+        val app = requireApp(a); val platform = platform(a); val limit = a.int("limit", 50, 1..200)
+        val keys = app["platformKeys"]!!.jsonArray.map { it.jsonPrimitive.content }
+        val builds = log.releases(app.long("id")).filter { it.str("store") in installable }
+        val queue = log.changes(app.long("id"), 2000).filter { it["marked"] != JsonPrimitive(true) }.mapNotNull { c ->
+            val g = guide(c.str("details")) ?: return@mapNotNull null
+            val platforms = split(c.str("platforms")).filter { it in keys }.ifEmpty { keys }
+            if (platform != null && platform !in platforms) return@mapNotNull null
+            val build = builds.filter { it.str("platform") in platforms && it.long("created") >= c.long("at") }.minByOrNull { it.long("created") }
+            o("id" to c.long("id"), "at" to iso(c.long("at")), "title" to c.str("title"), "type" to c.str("type"), "platforms" to platforms, "author" to c.str("author"), "url" to c.str("url"),
+                "firstBuild" to (build?.let { o("name" to buildName(it), "platform" to it.str("platform"), "at" to iso(it.long("created"))) } ?: "not in a build yet"), "howToTest" to g.take(1500))
+        }
+        return o("app" to app.str("slug"), "waiting" to queue.size, "changes" to queue.take(limit),
+            "about" to "Builds are matched by time: the first build made after a commit should carry it. mark_change marks a change checked.")
+    }
+
+    private fun version(a: JsonObject): JsonElement {
+        val app = requireApp(a); val id = app.long("id")
+        val releases = log.releases(id).filter { Health.plainVersion(it.str("version")).isNotEmpty() }
+        val platform = platform(a) ?: releases.map { it.str("platform") }.distinct().singleOrNull()
+            ?: throw IllegalArgumentException("Name the platform: ${releases.map { it.str("platform") }.distinct().joinToString()}.")
+        val mine = releases.filter { it.str("platform") == platform }
+        val order = mine.map { Health.plainVersion(it.str("version")) }.distinct().sortedWith(Health.newestFirst)
+        val v = a.text("version")?.let { Health.plainVersion(it) } ?: order.firstOrNull() ?: throw NoSuchElementException("No $platform versions yet.")
+        if (v !in order) throw NoSuchElementException("No version $v on $platform. Versions: ${order.take(10).joinToString()}.")
+        fun first(version: String) = mine.filter { Health.plainVersion(it.str("version")) == version }.minOf { it.long("created") }
+        val previous = order.getOrNull(order.indexOf(v) + 1); val start = first(v); val from = previous?.let(::first) ?: (start - 60 * DAY)
+        val names = log.releaseEvents(id, 2000).filter { it.str("platform") == platform && Health.plainVersion(it.str("version")) == v && it.long("baseline") == 0L }
+        val changes = log.changes(id, 2000).filter { c -> c.long("at") in (from + 1)..start && split(c.str("platforms")).let { it.isEmpty() || platform in it } }
+        val health = Health.release(log.versionStats(id), log.crashFree(id), log.issues(id, System.currentTimeMillis() - 120 * DAY), platform, v)
+        return o("app" to app.str("slug"), "platform" to platform, "version" to v, "previousVersion" to previous, "firstBuild" to iso(start),
+            "stores" to mine.filter { Health.plainVersion(it.str("version")) == v }.map { r -> o("store" to r.str("store"), "track" to r.str("track"), "build" to r.str("build"), "status" to r.str("status"), "since" to iso(r.long("created")), "url" to r.str("url"), "notes" to r.str("notes").take(600)) },
+            "history" to names.map { e -> o("at" to iso(e.long("at")), "approximateDate" to (e.long("dated") != 1L).takeIf { it }, "store" to e.str("store"), "track" to e.str("track"), "build" to e.str("build"), "status" to e.str("status")) },
+            "changes" to changes.map { c -> o("id" to c.long("id"), "at" to iso(c.long("at")), "title" to c.str("title"), "type" to c.str("type"), "marked" to (c["marked"] == JsonPrimitive(true)).takeIf { it }, "url" to c.str("url")) },
+            "health" to health, "about" to "Commits are matched by time: made after the previous version's first build and up to this version's first build.")
+    }
+
+    // ---- Actions (only with the actions permission) ----
+
+    /** An action Claude takes for the owner: audited with an idempotency record like the panel's own buttons. */
+    private suspend fun act(grant: Grant, target: String, action: String, block: suspend (String) -> Unit) {
+        val request = java.util.UUID.randomUUID().toString()
+        check(db.beginAction(actor(grant), target, action, request))
+        try { block(request); db.finishAction(request, "accepted") } catch (e: Exception) { db.finishAction(request, "failed-or-uncertain"); throw e }
+    }
+
+    private suspend fun projectAction(a: JsonObject, grant: Grant): JsonElement {
+        val r = findProject(a.text("project") ?: throw IllegalArgumentException("Name the resource (UUID or name from list_projects)."))
+        val action = when (val asked = a.text("action")?.lowercase()) { "redeploy" -> "deploy"; "start", "stop", "restart" -> asked; else -> throw IllegalArgumentException("Action is start, stop, restart or redeploy.") }
+        require(r["canControl"] != JsonPrimitive(false)) { "The panel itself is managed in Coolify, not from here." }
+        require(action != "deploy" || r.str("type") == "application") { "Redeploy is available for applications; restart a ${r.str("type")} instead." }
+        act(grant, r.str("uuid"), action) { request -> features?.submit(request, r.str("uuid"), action) ?: projects.action(r.str("uuid"), action) }
+        return o("resource" to displayName(r), "action" to action, "result" to "Accepted by Coolify. The outcome reconciles in a minute or two: check get_operations.")
+    }
+
+    private suspend fun replyFeedback(a: JsonObject, grant: Grant): JsonElement {
+        val id = (a["feedback_id"] as? JsonPrimitive)?.longOrNull ?: throw IllegalArgumentException("Give the feedback_id from get_bot_overview.")
+        val text = a.text("text") ?: throw IllegalArgumentException("Give the reply text.")
+        require(text.length <= 3500) { "Keep the reply under 3500 characters." }
+        act(grant, "feedback:$id", "reply") { bot.reply(id, text) }
+        return o("feedback" to id, "result" to "Reply sent.")
+    }
+
+    private suspend fun decideClaim(a: JsonObject, grant: Grant): JsonElement {
+        val id = (a["claim_id"] as? JsonPrimitive)?.longOrNull ?: throw IllegalArgumentException("Give the claim_id from get_bot_overview.")
+        val decision = a.text("decision")?.lowercase()?.takeIf { it in setOf("approve", "reject") } ?: throw IllegalArgumentException("Decision is approve or reject.")
+        var result: JsonElement = JsonNull
+        act(grant, "claim:$id", decision) { result = bot.decide(id, decision) }
+        return o("claim" to id, "decision" to decision, "result" to result)
+    }
+
     // ---- Customers ----
 
     private fun plan(c: JsonObject): JsonObject? {
@@ -346,6 +445,19 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
             "install" to (a?.text("\$conversionType") ?: p?.text("asa_conversion_type")))
         if (source == null && details.isEmpty()) return null
         return JsonObject(mapOf("source" to JsonPrimitive(source ?: "Unknown"), "ads" to JsonPrimitive(source != null && !source.contains("organic", ignoreCase = true) && source != "Unknown")) + details)
+    }
+    /** About to stop paying (the Customers tab's "At risk"): reason, when access ends, and the plan's value per month. */
+    private fun risk(c: JsonObject): Triple<String, Long, Double>? {
+        val p = plan(c) ?: return null
+        val ends = p.long("periodEndsAt").takeIf { it > 0 } ?: p.long("endsAt")
+        val months = mapOf("week" to 12.0 / 52, "month" to 1.0, "2 months" to 2.0, "3 months" to 3.0, "6 months" to 6.0, "year" to 12.0)[p.str("period")] ?: 1.0
+        val monthly = p.num("usd") / months; val cancelled = p.str("autoRenew") == "will_not_renew"
+        return when {
+            c.str("status") in setOf("in_grace_period", "in_billing_retry") -> Triple("payment failing", ends, monthly)
+            cancelled && c.str("status") == "active" -> Triple("turned off renewal", ends, monthly)
+            cancelled && c.str("status") == "trialing" -> Triple("cancelled the trial", ends, monthly)
+            else -> null
+        }
     }
     private fun lastActive(c: JsonObject) = maxOf(c.child("posthog")?.long("lastSeen") ?: 0, c.child("revenuecat")?.long("lastSeen") ?: 0)
     private fun firstSeen(c: JsonObject) = listOfNotNull(c.child("posthog")?.long("firstSeen"), c.child("revenuecat")?.long("firstSeen")).filter { it > 0 }.minOrNull() ?: 0
@@ -370,16 +482,17 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
             when (filter) {
                 "paying" -> paying(c); "subscribers" -> c.str("status") == "active"; "trials" -> c.str("status") == "trialing"; "lapsed" -> c.str("status") == "expired"
                 "billing_issues" -> c.str("status") in setOf("in_grace_period", "in_billing_retry"); "one_time" -> c.str("status") == "purchase"
-                "all" -> true; else -> throw IllegalArgumentException("Filter is all, paying, subscribers, trials, lapsed, billing_issues or one_time.")
+                "at_risk" -> risk(c) != null
+                "all" -> true; else -> throw IllegalArgumentException("Filter is all, paying, at_risk, subscribers, trials, lapsed, billing_issues or one_time.")
             } && (search == null || c.str("id").lowercase().contains(search))
-        }.sortedWith(when (sort) {
+        }.sortedWith(if (filter == "at_risk") compareBy { risk(it)?.second?.takeIf { e -> e > 0 } ?: Long.MAX_VALUE } else when (sort) {
             "recent" -> compareByDescending<JsonObject> { lastActive(it) }; "newest" -> compareByDescending<JsonObject> { firstSeen(it) }; "errors" -> compareByDescending<JsonObject> { errors(it) }.thenByDescending { it.num("spent") }
             else -> compareByDescending<JsonObject> { it.num("spent") }
         })
         return o("app" to app.str("slug"),
             "summary" to o("customers" to all.size, "paying" to all.count(::paying), "revenueUsd" to money(all.sumOf { it.num("spent") }), "subscribers" to all.count { it.str("status") == "active" },
                 "inTrial" to all.count { it.str("status") == "trialing" }, "usedAppThisWeek" to all.count { lastActive(it) >= now - 7 * DAY }, "fromAds" to all.count { attribution(it)?.get("ads") == JsonPrimitive(true) },
-                "hitErrors" to all.count { errors(it) > 0 }, "posthogLinked" to data.child("links")?.long("posthogMatched"), "sentryLinked" to data.child("links")?.long("sentryMatched")),
+                "hitErrors" to all.count { errors(it) > 0 }, "atRisk" to all.count { risk(it) != null }, "atRiskMonthlyUsd" to money(all.sumOf { risk(it)?.third ?: 0.0 }), "posthogLinked" to data.child("links")?.long("posthogMatched"), "sentryLinked" to data.child("links")?.long("sentryMatched")),
             "matching" to chosen.size,
             "customers" to chosen.take(limit).map { c ->
                 val rc = c.child("revenuecat"); val ph = c.child("posthog"); val p = plan(c)
@@ -388,7 +501,8 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
                     "autoRenew" to it.str("autoRenew"), "periodEnds" to iso(it.long("periodEndsAt").takeIf { e -> e > 0 } ?: it.long("endsAt"))) },
                     "country" to rc?.str("country"), "platform" to rc?.str("platform"), "appVersion" to (ph?.str("appVersion")?.ifEmpty { null } ?: rc?.str("appVersion")), "device" to ph?.str("device"),
                     "firstSeen" to iso(firstSeen(c)), "lastActive" to iso(lastActive(c)), "sessions" to ph?.long("sessions"), "activeDays" to (ph?.long("days") ?: activeDays?.toLong()),
-                    "sentryIssues" to errors(c).takeIf { it > 0 }, "attribution" to attribution(c))
+                    "sentryIssues" to errors(c).takeIf { it > 0 }, "attribution" to attribution(c),
+                    "atRisk" to risk(c)?.let { (why, ends, monthly) -> o("reason" to why, "accessEnds" to iso(ends), "monthlyUsd" to money(monthly)) })
             })
     }
 

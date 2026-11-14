@@ -29,6 +29,7 @@ class OAuth(private val db: Store, val origin: String) {
             "apps" to "App log: changes, releases, revenue, customer events, usage, release health and crashes",
             "customers" to "Customer portraits: RevenueCat, PostHog and Sentry details of each customer",
             "infra" to "Coolify projects and logs, operations, monitoring and the table tennis bot",
+            "actions" to "Act for you: start, stop, restart and redeploy projects, reply to bot feedback and decide profile claims",
         )
         const val accessTtl = 3_600_000L
         const val refreshTtl = 30L * 86_400_000

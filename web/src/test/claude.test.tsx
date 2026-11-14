@@ -12,6 +12,7 @@ const pending = {
     { id: "apps", description: "App log: changes, releases, revenue, customer events, usage, release health and crashes" },
     { id: "customers", description: "Customer portraits: RevenueCat, PostHog and Sentry details of each customer" },
     { id: "infra", description: "Coolify projects and logs, operations, monitoring and the table tennis bot" },
+    { id: "actions", description: "Act for you: start, stop, restart and redeploy projects, reply to bot feedback and decide profile claims" },
   ],
 }
 
@@ -31,6 +32,9 @@ describe("connecting Claude", () => {
     expect(screen.getByText("claude.ai")).toBeInTheDocument()
     expect(screen.queryByText(/program on this computer/)).toBeNull()
     const user = userEvent.setup()
+    // Actions are offered but never pre-selected.
+    expect(screen.getByRole("checkbox", { name: "Actions" })).not.toBeChecked()
+    expect(screen.getByRole("checkbox", { name: "App log" })).toBeChecked()
     await user.click(screen.getByRole("checkbox", { name: "Customers" }))
     await user.click(screen.getByRole("button", { name: "Allow" }))
     await waitFor(() => expect(leave).toHaveBeenCalledWith(`${CALLBACK}?code=abc&state=s`))
