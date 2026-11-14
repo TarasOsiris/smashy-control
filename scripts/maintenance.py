@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Operator-side release deployer, metrics collector, encrypted backup uploader and app log importer (GitHub commits, App Store Connect, Google Play, Sparkle appcasts, RevenueCat, PostHog, Sentry, store reviews and ratings). No credentials enter the image."""
-import base64,datetime,fcntl,hashlib,json,os,pathlib,re,shutil,subprocess,tarfile,tempfile,time,urllib.error,urllib.parse,urllib.request
+import base64,concurrent.futures,datetime,fcntl,hashlib,http.client,json,os,pathlib,re,shutil,socket,ssl,subprocess,tarfile,tempfile,time,urllib.error,urllib.parse,urllib.request
 ROOT=pathlib.Path(__file__).resolve().parent.parent
 DEPLOY=json.loads((ROOT/'deployment.json').read_text())
 REPO='TarasOsiris/smashy-control'
@@ -10,9 +10,10 @@ STATE.mkdir(mode=0o700,parents=True,exist_ok=True)
 def run(args,**kwargs):return subprocess.run(args,check=True,capture_output=True,timeout=600,**kwargs).stdout
 def gh(*args):return run(['gh',*args],text=True)
 def api(path):return json.loads(gh('api','repos/'+REPO+'/'+path))
+COOLIFY_API='http://localhost:8000/api/v1'
+def coolify_token():return (pathlib.Path.home()/'.secrets/app-stores/coolify-api-token.txt').read_text().strip()
 def coolify(action):
- token=(pathlib.Path.home()/'.secrets/app-stores/coolify-api-token.txt').read_text().strip()
- request=urllib.request.Request('http://localhost:8000/api/v1/services/'+DEPLOY['service_uuid']+'/'+action,method='POST',headers={'Authorization':'Bearer '+token,'Accept':'application/json'})
+ request=urllib.request.Request(COOLIFY_API+'/services/'+DEPLOY['service_uuid']+'/'+action,method='POST',headers={'Authorization':'Bearer '+coolify_token(),'Accept':'application/json'})
  with urllib.request.urlopen(request,timeout=60) as response:response.read()
 def cli(*args,data=None):return run(['docker','exec',*(['-i'] if data is not None else []),CONTAINER,'/app/bin/project-admin',*args],input=data,text=True)
 def healthy(image,timeout=120):
@@ -37,6 +38,61 @@ def metrics():
  mem={line.split(':')[0]:int(line.split()[1]) for line in pathlib.Path('/proc/meminfo').read_text().splitlines()}
  usage=shutil.disk_usage('/');value={'cpu':round(cpu_percent,2),'memory':round(100*(1-mem['MemAvailable']/mem['MemTotal']),2),'disk':round(100*usage.used/usage.total,2)}
  cli('--metric',data=json.dumps(value))
+UPTIME_TIMEOUT=10
+def coolify_get(path):return http_json(COOLIFY_API+path,{'Authorization':'Bearer '+coolify_token()},timeout=60)
+def public_urls():
+ """The first public https URL of every Coolify resource that has one (an fqdn may list several, comma-separated; a service's are on its applications). Resources Coolify reports stopped are left to the panel's runtime monitoring."""
+ services={s.get('uuid'):s for s in coolify_get('/services')};found=[]
+ for r in coolify_get('/resources'):
+  uuid=str(r.get('uuid') or '')
+  if not re.fullmatch(r'[a-zA-Z0-9]{1,64}',uuid) or str(r.get('status') or '').startswith(('exited','stopped')):continue
+  fqdns=[r.get('fqdn') or '']+[a.get('fqdn') or '' for a in (services.get(uuid) or {}).get('applications') or []]
+  url=next((u.strip() for f in fqdns for u in str(f).split(',') if u.strip().startswith('https://') and len(u.strip())<=300),None)
+  if url:found.append({'uuid':uuid,'name':str(r.get('name') or '')[:100],'url':url})
+ return found
+def certificate_expiry(host,port):
+ """When a server's certificate expires, read without trusting it: used when verification fails, to tell an expired certificate from another problem."""
+ from cryptography import x509
+ context=ssl.create_default_context();context.check_hostname=False;context.verify_mode=ssl.CERT_NONE
+ with socket.create_connection((host,port),timeout=UPTIME_TIMEOUT) as raw,context.wrap_socket(raw,server_hostname=host) as tls:cert=x509.load_der_x509_certificate(tls.getpeercert(binary_form=True))
+ return (getattr(cert,'not_valid_after_utc',None) or cert.not_valid_after.replace(tzinfo=datetime.timezone.utc)).timestamp()
+def days_left(expires,now):return max(-3650,min(3650,int((expires-now)//86400)))
+def check_url(url,now=None):
+ """GET one public URL with a 10-second timeout: whether it answered below HTTP 400 (a redirect counts as up), the status, the response time in ms (headers and up to 1 MB of body), the days until its TLS certificate expires and why it failed."""
+ now=time.time() if now is None else now
+ parts=urllib.parse.urlsplit(url);host=parts.hostname or '';port=parts.port or 443
+ result={'at':int(now*1000),'ok':False,'status':0,'ms':0,'certDays':None,'error':''}
+ started=time.monotonic();connection=http.client.HTTPSConnection(host,port,timeout=UPTIME_TIMEOUT,context=ssl.create_default_context())
+ try:
+  connection.request('GET',(parts.path or '/')+('?'+parts.query if parts.query else ''),headers={'User-Agent':'SmashyControl-Uptime/1.0','Accept':'*/*'})
+  expires=(connection.sock.getpeercert() or {}).get('notAfter')
+  if expires:result['certDays']=days_left(ssl.cert_time_to_seconds(expires),now)
+  response=connection.getresponse();size=0
+  while size<1_000_000:
+   chunk=response.read(65536)
+   if not chunk:break
+   size+=len(chunk)
+   if time.monotonic()-started>UPTIME_TIMEOUT:raise TimeoutError('slow body')
+  result.update(ok=response.status<400,status=response.status)
+  if response.status>=400:result['error']='HTTP '+str(response.status)
+ except ssl.SSLCertVerificationError as error:
+  result['error']='Certificate: '+str(error.verify_message or 'not trusted')
+  try:result['certDays']=days_left(certificate_expiry(host,port),now)
+  except (OSError,ValueError,ImportError):pass
+ except TimeoutError:result['error']='No answer within '+str(UPTIME_TIMEOUT)+' s'
+ except ssl.SSLError as error:result['error']='TLS: '+str(error.reason or type(error).__name__)
+ except socket.gaierror:result['error']='DNS lookup failed'
+ except ConnectionRefusedError:result['error']='Connection refused'
+ except (OSError,http.client.HTTPException) as error:result['error']=(type(error).__name__+': '+str(error)).strip(': ')
+ finally:connection.close()
+ result['ms']=round((time.monotonic()-started)*1000);result['error']=result['error'][:200]
+ return result
+def uptime(now=None):
+ """Check every public Coolify URL on each run (every two minutes), eight at a time, and hand the results to the panel, which keeps them seven days and opens incidents."""
+ now=time.time() if now is None else now
+ resources=public_urls()
+ with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:checks=list(pool.map(lambda r:{**r,**check_url(r['url'],now)},resources))
+ if checks:cli('--uptime-import',data=json.dumps({'checks':checks}))
 def deploy(state):
  head=api('commits/main')['sha'];tag='build-'+head
  if state.get('deployed')==head or state.get('blocked')==head:return
@@ -824,7 +880,7 @@ def main():
   except BlockingIOError:return
   state_path=STATE/'maintenance.json';state=json.loads(state_path.read_text()) if state_path.exists() else {}
   errors=[]
-  for label,task in [('deployment',lambda:deploy(state)),('metrics',metrics),('backup-upload',backups),('commit-import',lambda:changes(state)),('release-import',lambda:releases(state)),('icons',lambda:icons(state)),('purchases',lambda:purchases(state)),('customers',lambda:customers(state)),('analytics',lambda:analytics(state)),('sentry',lambda:sentry(state)),('portraits',lambda:portraits(state)),('reviews',lambda:reviews(state))]:
+  for label,task in [('deployment',lambda:deploy(state)),('metrics',metrics),('uptime',uptime),('backup-upload',backups),('commit-import',lambda:changes(state)),('release-import',lambda:releases(state)),('icons',lambda:icons(state)),('purchases',lambda:purchases(state)),('customers',lambda:customers(state)),('analytics',lambda:analytics(state)),('sentry',lambda:sentry(state)),('portraits',lambda:portraits(state)),('reviews',lambda:reviews(state))]:
    try:task()
    except Exception as error:errors.append(label+': '+type(error).__name__)
   temp=STATE/'state.tmp';temp.write_text(json.dumps(state));temp.replace(state_path)

@@ -70,6 +70,46 @@ class InsightsTest {
         }
     }
 
+    @Test fun `uptime checks open an incident after three failures, resolve it on success and warn once about certificates`() = kotlinx.coroutines.runBlocking {
+        val dir = java.nio.file.Files.createTempDirectory("uptime-test")
+        try { Store(":memory:").use { db ->
+            val bot = Bot(); val features = Features(db, Projects(), bot, Backups(db, Vault(ByteArray(32) { 2 }), dir)); val insights = features.insights
+            var at = System.currentTimeMillis() - 60 * 60_000L
+            fun check(ok: Boolean, status: Int = if (ok) 200 else 502, ms: Int = 120, certDays: Int? = 60, error: String = if (ok) "" else "HTTP 502", uuid: String = "y8xo61qmapsr0i8q0cc755z3") =
+                obj("uuid" to uuid, "name" to "captions-bro-site", "url" to "https://captionsbro.app", "at" to (at++), "ok" to ok, "status" to status, "ms" to ms, "certDays" to certDays, "error" to error)
+            fun open() = db.rows("SELECT uuid, detail FROM incidents WHERE resolved=0").associate { it.str("uuid") to it.str("detail") }
+            db.setting("import_uptime_at", "1")
+            assertEquals(1, insights.importUptime(obj("checks" to listOf(check(true, ms = 100)))))
+            assertTrue(AppLog(db).importTimes().long("uptime") > System.currentTimeMillis() - 60_000)
+            insights.importUptime(obj("checks" to listOf(check(false)))); insights.importUptime(obj("checks" to listOf(check(false, status = 0, error = "No answer within 10 s"))))
+            assertTrue(open().isEmpty())
+            insights.importUptime(obj("checks" to listOf(check(false))))
+            assertEquals(mapOf("url:y8xo61qmapsr0i8q0cc755z3" to "captions-bro-site (https://captionsbro.app) is not answering (HTTP 502) after 3 checks in a row"), open())
+            // Still down: no second incident. The monitoring loop alerts once.
+            insights.importUptime(obj("checks" to listOf(check(false))))
+            features.sample(); features.sample()
+            assertEquals(1, db.rows("SELECT * FROM incidents").size); assertEquals(1, bot.alerts.size); assertContains(bot.alerts.single(), "(https://captionsbro.app) is not answering")
+            insights.importUptime(obj("checks" to listOf(check(true, ms = 300))))
+            assertTrue(open().isEmpty())
+            // A certificate with less than 14 days left opens one incident until it is renewed; the site being up does not resolve it.
+            insights.importUptime(obj("checks" to listOf(check(true, certDays = 9)))); insights.importUptime(obj("checks" to listOf(check(true, certDays = 8))))
+            assertEquals(mapOf("cert:y8xo61qmapsr0i8q0cc755z3" to "captions-bro-site (https://captionsbro.app) TLS certificate expires in 9 days"), open())
+            insights.importUptime(obj("checks" to listOf(check(true, certDays = 89))))
+            assertTrue(open().isEmpty())
+            // Rows that are not a resource's https URL, or from long ago, are skipped; impossible figures are refused.
+            assertEquals(0, insights.importUptime(obj("checks" to listOf(check(true, uuid = "../x"), JsonObject(check(true) + ("url" to JsonPrimitive("http://captionsbro.app"))), JsonObject(check(true) + ("at" to JsonPrimitive(1L)))))))
+            assertFailsWith<IllegalArgumentException> { insights.importUptime(obj("checks" to listOf(check(true, status = 1000)))) }
+            assertFailsWith<IllegalArgumentException> { insights.importUptime(obj("checks" to listOf(check(true, ms = -1)))) }
+            // Checks older than seven days are pruned.
+            db.execute("INSERT INTO uptime_checks(uuid,at,url,ok,status,ms) VALUES('old',1,'https://old.example',1,200,1)"); insights.importUptime(obj("checks" to listOf(check(true))))
+            assertTrue(db.rows("SELECT * FROM uptime_checks WHERE uuid='old'").isEmpty())
+            val uptime = features.monitoring()["uptime"]!!.jsonArray.single().jsonObject
+            assertEquals("https://captionsbro.app", uptime.str("url")); assertEquals(JsonPrimitive(true), uptime["ok"]); assertEquals(200L, uptime.long("status")); assertEquals(60L, uptime.long("certDays"))
+            assertEquals(10L, uptime.long("checks")); assertEquals(6L, uptime.long("succeeded")); assertEquals(60.0, uptime["successPct"]!!.jsonPrimitive.double, 1e-9)
+            assertEquals(120L, uptime.long("medianMs")); assertTrue(uptime.long("lastCheck") > 0)
+        } } finally { dir.toFile().deleteRecursively() }
+    }
+
     /** Signs in a member and returns their cookie, with an owner session for comparison. */
     private suspend fun io.ktor.server.testing.ApplicationTestBuilder.member(db: Store): Pair<String, String> {
         val invite = db.inviteMember("partner@example.com", "apps")

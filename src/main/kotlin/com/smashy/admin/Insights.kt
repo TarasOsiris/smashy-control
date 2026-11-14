@@ -6,8 +6,9 @@ import kotlinx.serialization.json.*
 
 /**
  * What the stores say about each app beside its log: App Store and Google Play reviews, and daily App Store rating
- * snapshots per platform and storefront. Like every app log import, the host timer collects them and hands them to the
- * panel through its CLI; no store credentials enter the panel.
+ * snapshots per platform and storefront; and whether the public URLs of Coolify resources answer, checked from the host
+ * every two minutes. Like every app log import, the host timer collects them and hands them to the panel through its CLI;
+ * no store credentials enter the panel.
  */
 class Insights(private val db: Store) {
     companion object {
@@ -22,12 +23,20 @@ class Insights(private val db: Store) {
         private val language = Regex("[A-Za-z]{2,3}([_-][A-Za-z0-9]{2,8}){0,2}")
         private val versionName = Regex("[A-Za-z0-9._()+ -]{0,60}")
         private const val DAY = 86_400_000L
+        private val resourceId = Regex("[a-zA-Z0-9]{1,64}")
+        /** Failed checks in a row that open a URL incident, and certificate days left that open a certificate incident. */
+        const val DOWN_AFTER = 3
+        const val CERT_DAYS = 14
     }
 
     init {
         // Reviews never carry the reviewer's name. App Store reviews have no app version; Play reviews have no title.
         db.execute("CREATE TABLE IF NOT EXISTS app_reviews(app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, store TEXT NOT NULL, review_id TEXT NOT NULL, at INTEGER NOT NULL, rating INTEGER NOT NULL, title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', territory TEXT NOT NULL DEFAULT '', language TEXT NOT NULL DEFAULT '', version TEXT NOT NULL DEFAULT '', responded INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL, PRIMARY KEY(app_id, store, review_id))")
         db.execute("CREATE INDEX IF NOT EXISTS app_reviews_by_time ON app_reviews(at)")
+        // Uptime checks of public URLs, kept seven days. Incidents are the monitoring table Features alerts from (same definition).
+        db.execute("CREATE TABLE IF NOT EXISTS uptime_checks(uuid TEXT NOT NULL, at INTEGER NOT NULL, url TEXT NOT NULL, ok INTEGER NOT NULL, status INTEGER NOT NULL, ms INTEGER NOT NULL, cert_days INTEGER, error TEXT NOT NULL DEFAULT '', PRIMARY KEY(uuid, at))")
+        db.execute("CREATE INDEX IF NOT EXISTS uptime_checks_by_time ON uptime_checks(at)")
+        db.execute("CREATE TABLE IF NOT EXISTS incidents(id INTEGER PRIMARY KEY,uuid TEXT NOT NULL,at INTEGER NOT NULL,resolved INTEGER NOT NULL DEFAULT 0,detail TEXT NOT NULL,notified INTEGER NOT NULL DEFAULT 0)")
         db.execute("CREATE TABLE IF NOT EXISTS app_ratings(app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, platform TEXT NOT NULL, country TEXT NOT NULL, day TEXT NOT NULL, rating REAL, count INTEGER NOT NULL, version TEXT NOT NULL DEFAULT '', version_rating REAL, version_count INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL, PRIMARY KEY(app_id, platform, country, day))")
     }
 
@@ -100,6 +109,59 @@ class Insights(private val db: Store) {
         }
         return obj("reviews" to reviews, "ratings" to ratings, "summary" to summary)
     }
+
+    /**
+     * One round of uptime checks from the host: per resource its first public https URL, whether it answered below HTTP 400,
+     * the status, response time, days until its TLS certificate expires and why it failed. Three failed checks in a row open
+     * an incident `url:<uuid>`, resolved by the next success; a certificate with fewer than 14 days left opens `cert:<uuid>`
+     * once, resolved when it is renewed. The panel's monitoring loop sends the Telegram alerts for both.
+     */
+    fun importUptime(value: JsonObject): Int {
+        val checks = (value["checks"] as? JsonArray).orEmpty().map { it.jsonObject }
+        require(checks.size <= 500) { "Too many checks in one import." }
+        val now = System.currentTimeMillis()
+        stamp("uptime")
+        return db.atomic {
+            var rows = 0
+            for (c in checks.sortedBy { it.long("at") }) {
+                val uuid = c.str("uuid"); val url = c.str("url"); val at = c.long("at")
+                if (!resourceId.matches(uuid) || safeLink(url)?.startsWith("https://") != true || url.length > 300 || at !in now - DAY..now + 300_000) continue
+                val ok = (c["ok"] as? JsonPrimitive)?.booleanOrNull == true; val status = c.long("status"); val ms = c.long("ms")
+                val certDays = (c["certDays"] as? JsonPrimitive)?.longOrNull
+                require(status in 0..599 && ms in 0..600_000 && (certDays == null || certDays in -3650..3650)) { "Invalid uptime check." }
+                val error = c.str("error").trim().take(200)
+                db.execute("INSERT OR REPLACE INTO uptime_checks(uuid,at,url,ok,status,ms,cert_days,error) VALUES(?,?,?,?,?,?,?,?)", uuid, at, url, if (ok) 1 else 0, status, ms, certDays, error)
+                rows++
+                val label = c.str("name").trim().take(100).ifEmpty { url }.let { if (it == url) url else "$it ($url)" }
+                fun open(key: String) = db.rows("SELECT id FROM incidents WHERE uuid=? AND resolved=0", key).isNotEmpty()
+                val down = "url:$uuid"
+                if (ok) db.execute("UPDATE incidents SET resolved=? WHERE uuid=? AND resolved=0", now, down)
+                else {
+                    val latest = db.rows("SELECT ok FROM uptime_checks WHERE uuid=? ORDER BY at DESC LIMIT $DOWN_AFTER", uuid)
+                    if (latest.size == DOWN_AFTER && latest.all { it.long("ok") == 0L } && !open(down))
+                        db.execute("INSERT INTO incidents(uuid,at,detail) VALUES(?,?,?)", down, now, "$label is not answering (${error.ifEmpty { "HTTP $status" }}) after $DOWN_AFTER checks in a row")
+                }
+                val cert = "cert:$uuid"
+                if (certDays != null && certDays < CERT_DAYS && !open(cert))
+                    db.execute("INSERT INTO incidents(uuid,at,detail) VALUES(?,?,?)", cert, now, "$label TLS certificate ${if (certDays < 0) "expired ${-certDays} days ago" else "expires in $certDays day${if (certDays == 1L) "" else "s"}"}")
+                else if (certDays != null && certDays >= CERT_DAYS) db.execute("UPDATE incidents SET resolved=? WHERE uuid=? AND resolved=0", now, cert)
+            }
+            db.execute("DELETE FROM uptime_checks WHERE at<?", now - 7 * DAY)
+            rows
+        }
+    }
+
+    /**
+     * Uptime of every checked URL over the last 24 hours, per resource: its URL, the last check (when, whether it answered,
+     * its status, error and certificate days left), the share of checks that succeeded and the median response time of those.
+     */
+    fun uptime(): List<JsonObject> = db.rows("SELECT uuid, url, at, ok, status, ms, cert_days certDays, error FROM uptime_checks WHERE at>? ORDER BY uuid, at", System.currentTimeMillis() - DAY)
+        .groupBy { it.str("uuid") }.map { (uuid, checks) ->
+            val last = checks.last(); val fast = checks.filter { it.long("ok") == 1L }.map { it.long("ms") }.sorted()
+            val median = if (fast.isEmpty()) null else if (fast.size % 2 == 1) fast[fast.size / 2] else (fast[fast.size / 2 - 1] + fast[fast.size / 2]) / 2
+            obj("uuid" to uuid, "url" to last.str("url"), "lastCheck" to last.long("at"), "ok" to (last.long("ok") == 1L), "status" to last.long("status"), "error" to last.str("error"),
+                "certDays" to last["certDays"], "checks" to checks.size, "succeeded" to fast.size, "successPct" to fast.size * 100.0 / checks.size, "medianMs" to median)
+        }
 }
 
 fun Route.insightRoutes(insights: Insights) {

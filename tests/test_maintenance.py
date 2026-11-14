@@ -547,3 +547,68 @@ class ReviewImportTest(unittest.TestCase):
         self.http_json=broken
         with self.assertRaisesRegex(RuntimeError,'App Store 123'):self.run_import({},now=1794550000)
         self.assertEqual([r['id'] for r in self.sent[0]['reviews']],['gp1','gp2']);self.assertEqual(len(self.sent[0]['ratings']),2)
+
+
+class UptimeTest(unittest.TestCase):
+    def test_public_urls_take_the_first_https_address_of_running_resources(self):
+        def get(path):
+            if path=='/services':return [{'uuid':'svc1','applications':[{'name':'qbit','fqdn':None},{'name':'panel','fqdn':'http://internal,https://admin.example.com'}]}]
+            return [{'uuid':'app1','name':'Site','status':'running:healthy','fqdn':'http://site.example.com,https://site.example.com,https://www.site.example.com'},
+                    {'uuid':'svc1','name':'Panel','status':'running:healthy','fqdn':None},
+                    {'uuid':'app2','name':'Stopped','status':'exited:unhealthy','fqdn':'https://stopped.example.com'},
+                    {'uuid':'app3','name':'Local','status':'running:healthy','fqdn':'http://only.on.localhost'},
+                    {'uuid':'../x','name':'Odd','status':'running','fqdn':'https://odd.example.com'}]
+        with patch.object(maintenance,'coolify_get',side_effect=get):
+            self.assertEqual(maintenance.public_urls(),[{'uuid':'app1','name':'Site','url':'https://site.example.com'},{'uuid':'svc1','name':'Panel','url':'https://admin.example.com'}])
+
+    def connection(self,status=200,error=None,cert='Dec 13 12:00:00 2026 GMT'):
+        test=self
+        class Response:
+            def __init__(self):self.status=status;self.chunks=[b'x'*10,b'']
+            def read(self,n):return self.chunks.pop(0)
+        class Socket:
+            def getpeercert(self):return {'notAfter':cert}
+        class Connection:
+            def __init__(self,host,port,timeout,context):test.opened=(host,port,timeout);self.sock=Socket()
+            def request(self,method,path,headers):
+                test.requested=(method,path)
+                if error:raise error
+            def getresponse(self):return Response()
+            def close(self):pass
+        return Connection
+
+    def test_a_check_records_status_time_and_certificate_days(self):
+        now=maintenance.ssl.cert_time_to_seconds('Nov 14 12:00:00 2026 GMT')
+        with patch.object(maintenance.http.client,'HTTPSConnection',self.connection()):
+            result=maintenance.check_url('https://site.example.com/health?x=1',now)
+        self.assertEqual(self.opened,('site.example.com',443,10));self.assertEqual(self.requested,('GET','/health?x=1'))
+        self.assertEqual({k:result[k] for k in ('at','ok','status','certDays','error')},{'at':int(now*1000),'ok':True,'status':200,'certDays':29,'error':''})
+        with patch.object(maintenance.http.client,'HTTPSConnection',self.connection(status=503)):
+            result=maintenance.check_url('https://site.example.com',now)
+        self.assertEqual((result['ok'],result['status'],result['error'],self.requested),(False,503,'HTTP 503',('GET','/')))
+        with patch.object(maintenance.http.client,'HTTPSConnection',self.connection(status=301)):
+            self.assertTrue(maintenance.check_url('https://site.example.com',now)['ok'])
+
+    def test_failures_say_why(self):
+        now=maintenance.ssl.cert_time_to_seconds('Nov 14 12:00:00 2026 GMT')
+        for error,expected in ((TimeoutError('timed out'),'No answer within 10 s'),(ConnectionRefusedError(),'Connection refused'),(maintenance.socket.gaierror(-2,'Name or service not known'),'DNS lookup failed')):
+            with patch.object(maintenance.http.client,'HTTPSConnection',self.connection(error=error)):
+                result=maintenance.check_url('https://site.example.com',now)
+            self.assertEqual((result['ok'],result['status'],result['error'],result['certDays']),(False,0,expected,None))
+        expired=maintenance.ssl.SSLCertVerificationError(1,'certificate verify failed');expired.verify_message='certificate has expired'
+        with patch.object(maintenance.http.client,'HTTPSConnection',self.connection(error=expired)),patch.object(maintenance,'certificate_expiry',return_value=now-3*86400):
+            result=maintenance.check_url('https://site.example.com',now)
+        self.assertEqual((result['ok'],result['error'],result['certDays']),(False,'Certificate: certificate has expired',-3))
+        self.assertEqual(maintenance.days_left(now-9000*86400,now),-3650)
+
+    def test_every_run_checks_every_url_and_hands_the_results_over(self):
+        sent=[]
+        resources=[{'uuid':'app1','name':'Site','url':'https://site.example.com'},{'uuid':'app2','name':'Down','url':'https://down.example.com'}]
+        def check(url,now):return {'at':int(now*1000),'ok':'down' not in url,'status':200 if 'down' not in url else 0,'ms':12,'certDays':30,'error':'' if 'down' not in url else 'Connection refused'}
+        with patch.object(maintenance,'public_urls',return_value=resources),patch.object(maintenance,'check_url',side_effect=check),patch.object(maintenance,'cli',side_effect=lambda *a,data=None:sent.append((a,json.loads(data)))):
+            maintenance.uptime(now=1794550000);maintenance.uptime(now=1794550120)
+        self.assertEqual(len(sent),2);self.assertEqual(sent[0][0],('--uptime-import',))
+        self.assertEqual(sent[0][1]['checks'],[{'uuid':'app1','name':'Site','url':'https://site.example.com','at':1794550000000,'ok':True,'status':200,'ms':12,'certDays':30,'error':''},
+                                              {'uuid':'app2','name':'Down','url':'https://down.example.com','at':1794550000000,'ok':False,'status':0,'ms':12,'certDays':30,'error':'Connection refused'}])
+        with patch.object(maintenance,'public_urls',return_value=[]),patch.object(maintenance,'cli') as cli:
+            maintenance.uptime(now=1794550240);cli.assert_not_called()

@@ -56,7 +56,8 @@ interface ProjectModule {val id:String;val title:String;fun describe(resource:Js
 class StandardModule(override val id:String,override val title:String):ProjectModule {
     override fun describe(resource:JsonObject)=obj("id" to id,"title" to title,"domain" to resource.str("url"),"containers" to resource["containers"],"businessAdmin" to if(id=="table-tennis")"tennis" else null)
 }
-class Features(val db:Store,val projects:ProjectControl,val bot:BotControl,val backups:Backups) {
+/** Uptime checks of public URLs come from the host through [Insights], which shares the incidents table this class alerts from. */
+class Features(val db:Store,val projects:ProjectControl,val bot:BotControl,val backups:Backups,val insights:Insights=Insights(db)) {
     val modules=listOf(StandardModule("website","Website"),StandardModule("service","Service"),StandardModule("table-tennis","Table Tennis Bot")).associateBy{it.id}
     init {
         db.execute("CREATE TABLE IF NOT EXISTS project_modules(uuid TEXT PRIMARY KEY,type TEXT NOT NULL)")
@@ -136,5 +137,5 @@ class Features(val db:Store,val projects:ProjectControl,val bot:BotControl,val b
         }
     }
     fun hostMetric(value:JsonObject){val numbers=listOf("cpu","memory","disk").map{(value[it] as? JsonPrimitive)?.doubleOrNull?:throw IllegalArgumentException("Invalid metric")};require(numbers.all{it.isFinite()&&it in 0.0..100.0});db.execute("INSERT OR REPLACE INTO host_metrics VALUES(?,?,?,?)",System.currentTimeMillis(),numbers[0],numbers[1],numbers[2])}
-    fun monitoring()=obj("metrics" to db.rows("SELECT * FROM host_metrics WHERE at>? ORDER BY at",System.currentTimeMillis()-7*86400000L),"incidents" to db.rows("SELECT * FROM incidents ORDER BY at DESC LIMIT 100"),"health" to db.rows("SELECT uuid,COUNT(*) samples,SUM(ok) healthy,MAX(at) updated FROM health_samples WHERE at>? GROUP BY uuid",System.currentTimeMillis()-86400000),"errors" to db.rows("SELECT uuid,COUNT(*) count FROM observed_errors WHERE at>? GROUP BY uuid",System.currentTimeMillis()-86400000),"alerts" to (db.setting("monitor_alerts")!="off"))
+    fun monitoring()=obj("metrics" to db.rows("SELECT * FROM host_metrics WHERE at>? ORDER BY at",System.currentTimeMillis()-7*86400000L),"incidents" to db.rows("SELECT * FROM incidents ORDER BY at DESC LIMIT 100"),"health" to db.rows("SELECT uuid,COUNT(*) samples,SUM(ok) healthy,MAX(at) updated FROM health_samples WHERE at>? GROUP BY uuid",System.currentTimeMillis()-86400000),"errors" to db.rows("SELECT uuid,COUNT(*) count FROM observed_errors WHERE at>? GROUP BY uuid",System.currentTimeMillis()-86400000),"uptime" to insights.uptime(),"alerts" to (db.setting("monitor_alerts")!="off"))
 }

@@ -110,7 +110,7 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
     if (screens != null) launch(Dispatchers.IO) {
         while (isActive) { try { screens.prune() } catch (e: Exception) { log.warn("Screenshot cleanup failed ({})",e.javaClass.simpleName) }; delay(3_600_000) }
     }
-    val insights=Insights(store)
+    val insights=features?.insights?:Insights(store)
     val oauth=OAuth(store,origin)
     val mcp=Mcp(appLog,store,projects,bot,features,secrets,screens)
     routing {
@@ -249,6 +249,7 @@ fun main(args: Array<String>) {
     if(args.firstOrNull()=="--portraits-import"){println(obj("customers" to AppLog(store).importPortraits(Json.parseToJsonElement(readln()).jsonObject)));store.close();return}
     if(args.firstOrNull()=="--customers-import"){println(obj("events" to AppLog(store).importCustomers(Json.parseToJsonElement(readln()).jsonObject)));store.close();return}
     if(args.firstOrNull()=="--reviews-import"){AppLog(store);println(obj("rows" to Insights(store).importReviews(Json.parseToJsonElement(readln()).jsonObject)));store.close();return}
+    if(args.firstOrNull()=="--uptime-import"){println(obj("rows" to Insights(store).importUptime(Json.parseToJsonElement(readln()).jsonObject)));store.close();return}
     if(args.firstOrNull()=="--app-stores"){println(obj("apps" to AppLog(store).storeIds()));store.close();return}
     if(args.firstOrNull()=="--releases-import"){val events=AppLog(store).importReleases(Json.parseToJsonElement(readln()).jsonObject);println(obj("events" to events));store.close();return}
     if(args.firstOrNull()=="--changes-import"){val added=AppLog(store).import(Json.parseToJsonElement(readln()).jsonObject);println(obj("added" to added));store.close();return}
