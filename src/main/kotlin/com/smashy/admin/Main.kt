@@ -293,6 +293,8 @@ fun main(args: Array<String>) {
     val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     scope.launch {while(isActive){try{features.reconcile()}catch(_:Exception){};delay(10000)}}
     scope.launch {while(isActive){try{features.sample()}catch(e:Exception){org.slf4j.LoggerFactory.getLogger("Maintenance").warn("Background maintenance failed ({})",e.javaClass.simpleName)};delay(60000)}}
+    val alerts=Alerts(store,AppLog(store),bot,origin)
+    scope.launch {while(isActive){try{alerts.run()}catch(e:Exception){org.slf4j.LoggerFactory.getLogger("Alerts").warn("App alerts failed ({})",e.javaClass.simpleName)};delay(600000)}}
     scope.launch {while(isActive){try{if(backups.due())backups.create()}catch(e:Exception){org.slf4j.LoggerFactory.getLogger("Backups").warn("Scheduled backup failed ({})",e.javaClass.simpleName)};delay(60000)}}
     val server=embeddedServer(Netty,host="0.0.0.0",port=env["PORT"]?.toInt() ?: 8080) {
         adminModule(store,coolify,bot,origin,origin.startsWith("https://"),listOf(coolifyToken,botToken),features,account,vault,screensDir)

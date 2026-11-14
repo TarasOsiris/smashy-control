@@ -38,7 +38,7 @@ export function OperationsPage() {
 }
 
 type Sample = { at: number; cpu: number; memory: number; disk: number }
-type Monitoring = { metrics: Sample[]; incidents: { detail: string; at: number; resolved: number | null }[]; alerts: boolean; health: { uuid: string; healthy: number; samples: number }[]; errors: { uuid: string; count: number }[] }
+type Monitoring = { metrics: Sample[]; incidents: { detail: string; at: number; resolved: number | null }[]; alerts: boolean; appAlerts: boolean; weeklyDigest: boolean; health: { uuid: string; healthy: number; samples: number }[]; errors: { uuid: string; count: number }[] }
 
 function Sparkline({ samples, metric }: { samples: Sample[]; metric: keyof Omit<Sample, "at"> }) {
   if (!samples.length) return <p className="text-sm text-muted-foreground">Waiting for the host collector.</p>
@@ -55,6 +55,9 @@ export function MonitoringPage() {
   const mon = useFeature<Monitoring>("monitoring", 10000), names = useNames(), toast = useToast(), client = useQueryClient()
   if (!mon.data) return <><PageHeader title="Monitoring" actions={<InfraRefresh />} /><State error={mon.error} /></>
   const d = mon.data, last = d.metrics.at(-1), open = d.incidents.filter((i) => !i.resolved).length
+  const save = async (key: "alerts" | "appAlerts" | "weeklyDigest", on: boolean) => {
+    try { await api("/api/monitoring/settings", { method: "POST", body: { [key]: on ? "on" : "off" } }); void client.invalidateQueries({ queryKey: ["monitoring"] }) } catch (e) { toast((e as Error).message, true) }
+  }
   return (
     <>
       <PageHeader title="Monitoring" actions={<InfraRefresh />} />
@@ -68,11 +71,16 @@ export function MonitoringPage() {
         {(["cpu", "memory", "disk"] as const).map((k) => <Card key={k} className="gap-2 p-4"><span className="text-sm font-medium">{k.toUpperCase()} · last 7 days</span><Sparkline samples={d.metrics} metric={k} /></Card>)}
       </div>
       <Card className="mb-6">
-        <CardHeader className="flex flex-row items-start justify-between gap-4">
-          <div><CardTitle>Incidents</CardTitle><CardDescription>New incidents notify the bot’s administrators on Telegram once.</CardDescription></div>
-          <Label className="flex items-center gap-2 font-normal">Telegram alerts
-            <Switch checked={d.alerts} onCheckedChange={async (on) => { try { await api("/api/monitoring/settings", { method: "POST", body: { alerts: on ? "on" : "off" } }); void client.invalidateQueries({ queryKey: ["monitoring"] }) } catch (e) { toast((e as Error).message, true) } }} />
-          </Label>
+        <CardHeader className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <CardTitle>Incidents and alerts</CardTitle>
+            <CardDescription>The bot’s administrators get each alert on Telegram once: new incidents, and app alerts for new crashes, unusual failure days, store releases, imports that stop and refunds. The weekly digest of every app goes out on Mondays after 08:00 UTC.</CardDescription>
+          </div>
+          <div className="flex shrink-0 flex-wrap gap-x-5 gap-y-2">
+            {([["alerts", "Incident alerts"], ["appAlerts", "App alerts"], ["weeklyDigest", "Weekly digest"]] as const).map(([key, label]) => (
+              <Label key={key} className="flex items-center gap-2 font-normal">{label}<Switch checked={d[key] !== false} onCheckedChange={(on) => void save(key, on)} /></Label>
+            ))}
+          </div>
         </CardHeader>
         <CardContent className="grid gap-2">
           {d.incidents.length ? d.incidents.map((i, n) => <div key={n} className="flex flex-wrap justify-between gap-2 border-b pb-2 text-sm last:border-0"><span>{i.detail}</span><span className="text-muted-foreground">{i.resolved ? `Recovered ${time(i.resolved)}` : `Open since ${time(i.at)}`}</span></div>) : <p className="text-sm text-muted-foreground">No incidents.</p>}

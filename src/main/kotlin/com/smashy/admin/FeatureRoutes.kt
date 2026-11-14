@@ -35,5 +35,6 @@ fun Route.featureRoutes(f:Features,security:AccountSecurity,vault:Vault,secureCo
     post("/api/backups/{name}/verify"){val name=call.parameters["name"].orEmpty();call.json(f.backups.verify(name));f.db.audit(f.db.owner().orEmpty(),name,"restore-rehearsal","verified")}
     get("/api/backups/{name}/download"){val name=call.parameters["name"].orEmpty();val file=f.backups.path(name);require(Files.exists(file));call.response.header(HttpHeaders.ContentDisposition,"attachment; filename=\"$name\"");call.respondFile(file.toFile())}
     get("/api/monitoring"){call.json(f.monitoring())}
-    post("/api/monitoring/settings"){val b=call.input();require(b.str("alerts") in setOf("on","off"));f.db.setting("monitor_alerts",b.str("alerts"));f.db.audit(f.db.owner().orEmpty(),"monitoring","alerts",b.str("alerts"));call.json(obj("ok" to true))}
+    post("/api/monitoring/settings"){val b=call.input();val chosen=f.alertSettings.filterKeys{it in b};require(chosen.isNotEmpty()&&chosen.keys.all{b.str(it) in setOf("on","off")})
+        chosen.forEach{(key,setting)->f.db.setting(setting,b.str(key));f.db.audit(f.db.owner().orEmpty(),"monitoring",key,b.str(key))};call.json(obj("ok" to true))}
 }
