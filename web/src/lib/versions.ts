@@ -1,4 +1,4 @@
-import { liveVersion, markable, platformsOf, splitGuide, STORES, TRACKS, type App, type AppsData, type Change, type Purchase, type Release, type ReleaseEvent, type TestGuide } from "./applog"
+import { isProduction, liveVersion, markable, platformsOf, splitGuide, STORES, TRACKS, type App, type AppsData, type Change, type Purchase, type Release, type ReleaseEvent, type TestGuide } from "./applog"
 import { compareVersions, plainVersion, releaseHealth, type Analytics, type ReleaseHealth } from "./health"
 
 const DAY = 86400000
@@ -20,6 +20,12 @@ export type VersionInfo = {
   changes: Change[]
   previous: string | null
   live: boolean
+  /** Where the version stands against production: the live one, newer ones on their way, older ones, or none released yet. */
+  stage: "live" | "next" | "older" | "unreleased"
+  /** For the live version: the store entry that is live, since when, and the build that shipped. */
+  liveRelease: Release | null
+  liveSince: { at: number; approximate: boolean } | null
+  shippedBuild: string | null
   health: ReleaseHealth | null
 }
 
@@ -38,8 +44,16 @@ export function versionsOf(data: AppsData, app: App, platform: string, analytics
     const previous = order[i + 1] ?? null, start = first(v)
     // The oldest known version gets the two months before it, not the whole history.
     const from = previous ? first(previous) : start - 60 * DAY
+    const isLive = !!live && plainVersion(live.version) === v
+    const stage: VersionInfo["stage"] = !live ? "unreleased" : isLive ? "live" : compareVersions(v, plainVersion(live.version)) > 0 ? "next" : "older"
+    // When the live entry reached its live status (its first such event), and which build shipped: Play names it, elsewhere the newest build of the version.
+    const went = isLive ? data.events.filter((e) => e.releaseId === live!.id && isProduction(e)).sort((x, y) => x.at - y.at)[0] : undefined
+    const builds = groups.get(v)!.filter((r) => r.store === "testflight" || r.store === "direct").sort((x, y) => y.created - x.created)
     return {
-      platform, version: v, first: start, previous,
+      platform, version: v, first: start, previous, stage,
+      liveRelease: isLive ? live! : null,
+      liveSince: isLive ? (went ? { at: went.at, approximate: went.dated !== 1 } : { at: live!.created, approximate: true }) : null,
+      shippedBuild: isLive ? (live!.store === "play" ? live!.build : builds[0]?.build ?? live!.build) || null : null,
       releases: [...groups.get(v)!].sort((x, y) => y.created - x.created),
       events: data.events.filter((e) => e.appId === app.id && e.platform === platform && plainVersion(e.version) === v && !e.baseline).sort((x, y) => y.at - x.at),
       changes: changes.filter((c) => c.at > from && c.at <= start).sort((x, y) => y.at - x.at),

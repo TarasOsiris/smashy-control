@@ -57,25 +57,42 @@ function storeLine(v: VersionInfo) {
   return v.releases.filter((r) => { const key = `${r.store}/${r.track}`; if (seen.has(key)) return false; seen.add(key); return true })
 }
 
+const LIVE_WHERE: Record<string, string> = { app_store: "App Store", play: "Google Play", direct: "direct download" }
+
 function VersionCard({ v, app, open }: { v: VersionInfo; app: App; open: boolean }) {
   const [showChanges, setShowChanges] = useState(open)
-  const marked = v.changes.filter((c) => c.marked).length
+  const marked = v.changes.filter((c) => c.marked).length, live = v.stage === "live"
   return (
-    <li data-version={`${v.platform}-${v.version}`} className="version-card rounded-lg border bg-card p-4">
+    <li data-version={`${v.platform}-${v.version}`} data-stage={v.stage} aria-current={live ? "true" : undefined}
+      className={cn("version-card relative rounded-lg border bg-card p-4", live && "border-emerald-500/50 bg-emerald-500/[0.06] shadow-sm ring-1 ring-emerald-500/30 dark:bg-emerald-400/[0.06]", v.stage === "older" && "opacity-75")}>
+      {live && <span aria-hidden className="absolute inset-y-3 left-0 w-1 rounded-r bg-emerald-500 dark:bg-emerald-400" />}
       <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-base font-semibold tabular-nums">{v.version}</h3>
+        <h3 className={cn("font-semibold tabular-nums", live ? "text-lg" : "text-base")}>{v.version}</h3>
         <PlatformChip platform={v.platform} />
-        {v.live && <StatusPill tone="live">Live</StatusPill>}
-        <span className="text-xs text-muted-foreground">first build {time(v.first)}</span>
+        {live && v.liveRelease && (
+          <span className="live-badge inline-flex items-center gap-1.5 rounded-full bg-emerald-700 px-2.5 py-0.5 text-xs font-semibold text-white dark:bg-emerald-400 dark:text-emerald-950">
+            <span aria-hidden className="size-1.5 rounded-full bg-current" />Live on {LIVE_WHERE[v.liveRelease.store] ?? v.liveRelease.store}
+          </span>
+        )}
+        {v.stage === "next" && <StatusPill tone="ready">Next</StatusPill>}
+        {v.stage === "older" && <span className="text-xs font-medium text-muted-foreground">Older</span>}
+        <span className="text-xs text-muted-foreground">
+          {live && v.liveSince ? <>live since {v.liveSince.approximate ? "≈ " : ""}{time(v.liveSince.at)}{v.shippedBuild && <> · build <b className="font-semibold text-foreground tabular-nums">{v.shippedBuild}</b></>} · </> : null}
+          first build {time(v.first)}
+        </span>
       </div>
       <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm">
-        {storeLine(v).map((r) => (
-          <span key={r.id} className="inline-flex items-center gap-1.5">
-            <span className="text-muted-foreground">{r.store === "play" ? TRACKS[r.track] ?? r.track : STORES[r.store] ?? r.store}{r.build && <span className="tabular-nums"> ({r.build})</span>}</span>
-            <StatusPill tone={statusTone(r.status, r)}>{statusLabel(r.status)}</StatusPill>
-            {r.url && <a href={r.url} target="_blank" rel="noopener noreferrer" className="text-muted-foreground hover:text-foreground" aria-label="Open in the store console"><ExternalLink className="size-3.5" /></a>}
-          </span>
-        ))}
+        {storeLine(v).map((r) => {
+          const isLiveEntry = r.id === v.liveRelease?.id, shipped = live && !!r.build && r.build === v.shippedBuild && r.store !== "play"
+          return (
+            <span key={r.id} data-live-entry={isLiveEntry || undefined} className={cn("inline-flex items-center gap-1.5", isLiveEntry && "font-medium")}>
+              <span className={isLiveEntry ? "text-foreground" : "text-muted-foreground"}>{r.store === "play" ? TRACKS[r.track] ?? r.track : STORES[r.store] ?? r.store}{r.build && <span className="tabular-nums"> ({r.build})</span>}</span>
+              <StatusPill tone={statusTone(r.status, r)}>{statusLabel(r.status)}</StatusPill>
+              {shipped && <span className="text-xs font-medium text-emerald-700 dark:text-emerald-300">shipped build</span>}
+              {r.url && <a href={r.url} target="_blank" rel="noopener noreferrer" className="text-muted-foreground hover:text-foreground" aria-label="Open in the store console"><ExternalLink className="size-3.5" /></a>}
+            </span>
+          )
+        })}
       </div>
       {v.health && <HealthDetails h={v.health} app={app} />}
       <Collapsible open={showChanges} onOpenChange={setShowChanges} className="mt-3 border-t pt-2">
@@ -128,7 +145,7 @@ export function VersionsTab({ app, data, analytics }: { app: App; data: AppsData
           {platforms.map((p) => <ToggleGroupItem key={p} value={p}><PlatformIcon platform={p} />{PLATFORMS[p] ?? p}</ToggleGroupItem>)}
         </ToggleGroup>
       )}
-      {versions.length ? <ul className="grid gap-3">{versions.map((v, i) => <VersionCard key={v.version} v={v} app={app} open={i === 0} />)}</ul> : (
+      {versions.length ? <ul className="grid gap-3">{versions.map((v, i) => <VersionCard key={v.version} v={v} app={app} open={i === 0 || v.stage === "live"} />)}</ul> : (
         <Empty className="border"><EmptyHeader><EmptyTitle>No versions yet</EmptyTitle>
           <EmptyDescription>Versions appear once the store import finds builds: add the App Store ID, Google Play package or appcast in the app’s settings.</EmptyDescription></EmptyHeader></Empty>
       )}

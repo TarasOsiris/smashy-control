@@ -29,6 +29,12 @@ describe("versions", () => {
     })
     const versions = versionsOf(d, app, "ios")
     expect(versions.map((v) => v.version)).toEqual(["1.12", "1.11"])
+    // The live version stands out: where it is live, since when (approximate without a status event) and the build that shipped.
+    expect(versions.map((v) => v.stage)).toEqual(["next", "live"])
+    expect(versions[1]).toMatchObject({ liveRelease: { id: 1 }, liveSince: { at: now - 20 * D, approximate: true }, shippedBuild: "160" })
+    const dated = versionsOf({ ...d, events: [{ id: 9, releaseId: 1, at: now - 19 * D, status: "READY_FOR_SALE", first: 0, dated: 1, baseline: 0, appId: 1, platform: "ios", store: "app_store", track: "", version: "1.11", build: "", url: "", notes: "" }] }, app, "ios")
+    expect(dated[1].liveSince).toEqual({ at: now - 19 * D, approximate: false })
+    expect(versionsOf(data({ releases: [release(1, { version: "2.0" })] }), app, "ios")[0].stage).toBe("unreleased")
     expect(versions[0]).toMatchObject({ first: now - 2 * D, previous: "1.11", live: false })
     expect(versions[0].changes.map((c) => c.title)).toEqual(["Shared code", "In 1.12"])
     expect(versions[1]).toMatchObject({ live: true, previous: null })
@@ -124,8 +130,12 @@ describe("app page tabs", () => {
     await waitFor(() => expect(calls.find((c) => c.path === "/api/changes/14" && c.method === "POST")?.body).toEqual({ marked: true }))
     await user.click(screen.getByRole("tab", { name: "Versions" }))
     const card = await waitFor(() => { const el = document.querySelector('[data-version="ios-1.12"]'); expect(el).not.toBeNull(); return el as HTMLElement })
-    expect(card).toHaveTextContent(/1\.12.*iOS.*App Store.*Waiting for Review/i)
-    expect(document.querySelector('[data-version="ios-1.11"]')).toHaveTextContent(/1\.11.*Live/)
+    expect(card).toHaveTextContent(/1\.12.*iOS.*Next.*App Store.*Waiting for Review/i)
+    expect(card).toHaveAttribute("data-stage", "next")
+    const live = document.querySelector('[data-version="ios-1.11"]') as HTMLElement
+    expect(live).toHaveAttribute("data-stage", "live"); expect(live).toHaveAttribute("aria-current", "true")
+    expect(live).toHaveTextContent(/1\.11.*Live on App Store.*live since/)
+    expect(live.querySelector("[data-live-entry]")).toHaveTextContent(/App Store/)
     // Headline figures sit above the tabs: last week's revenue from the purchases import.
     expect(document.querySelector('[data-kpi="revenue"]')).toHaveTextContent(/Revenue, last 7 days\$50\.94/)
   })
