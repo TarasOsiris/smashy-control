@@ -183,6 +183,35 @@ class AppLogTest {
         }
     }
 
+    @Test fun `subscription metrics are daily snapshots kept until an import carries new ones`() {
+        val dir = Files.createTempDirectory("app-subscriptions"); val path = dir.resolve("admin.db").toString()
+        try {
+            // A database from before these metrics gains their columns, and its days read as not imported (null).
+            Store(path).use { db ->
+                val log = AppLog(db); val captions = log.apps().first { it.str("name") == "Captions Bro" }.long("id")
+                listOf("mrr", "actives", "active_trials", "trial_conversions", "completed_trials", "new_customers").forEach { db.execute("ALTER TABLE app_purchases DROP COLUMN $it") }
+                db.execute("INSERT INTO app_purchases(app_id,day,currency,revenue,transactions,subscriptions,trials,refunds,incomplete,updated) VALUES(?,?,?,?,?,?,?,?,?,?)", captions, "2026-11-12", "USD", 4.0, 1, 0, 0, 0, 0, 1L)
+            }
+            Store(path).use { db ->
+                val log = AppLog(db); val captions = log.apps().first { it.str("name") == "Captions Bro" }.long("id")
+                assertEquals(JsonNull, log.purchases(captions).single()["mrr"])
+                log.importPurchases(obj("app" to captions, "currency" to "USD", "days" to listOf(obj("day" to "2026-11-13", "revenue" to 10, "mrr" to 141.24, "actives" to 47.0, "activeTrials" to 3.0, "trialConversions" to 1.0, "completedTrials" to 2.0, "newCustomers" to 78.0))))
+                val day = log.purchases(captions).first { it.str("day") == "2026-11-13" }
+                assertEquals(141.24, day["mrr"]!!.jsonPrimitive.double); assertEquals(47L, day.long("actives")); assertEquals(3L, day.long("activeTrials"))
+                assertEquals(1L, day.long("trialConversions")); assertEquals(2L, day.long("completedTrials")); assertEquals(78L, day.long("newCustomers"))
+                // A later import without the metrics (the "set to cancel" snapshot alone) keeps them; one with them replaces them.
+                log.importPurchases(obj("app" to captions, "days" to listOf(obj("day" to "2026-11-13", "revenue" to 11, "setToCancel" to 5))))
+                assertEquals(47L, log.purchases(captions).first { it.str("day") == "2026-11-13" }.long("actives"))
+                log.importPurchases(obj("app" to captions, "days" to listOf(obj("day" to "2026-11-13", "revenue" to 11, "actives" to 48, "mrr" to JsonNull))))
+                val again = log.purchases(captions).first { it.str("day") == "2026-11-13" }
+                assertEquals(48L, again.long("actives")); assertEquals(141.24, again["mrr"]!!.jsonPrimitive.double)
+                for (bad in listOf(obj("mrr" to -1), obj("actives" to "47"), obj("newCustomers" to Double.NaN), obj("activeTrials" to 2e9)))
+                    assertFailsWith<IllegalArgumentException> { log.importPurchases(obj("app" to captions, "days" to listOf(JsonObject(obj("day" to "2026-11-14") + bad)))) }
+                assertTrue(log.purchases(captions).none { it.str("day") == "2026-11-14" })
+            }
+        } finally { dir.toFile().deleteRecursively() }
+    }
+
     @Test fun `customer events are keyed, validated and listed newest first`() {
         Store(":memory:").use { db ->
             val log = AppLog(db); val captions = log.apps().first { it.str("name") == "Captions Bro" }.long("id")

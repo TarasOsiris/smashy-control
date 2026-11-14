@@ -152,13 +152,16 @@ class PurchaseTest(unittest.TestCase):
             if path=='/projects':return {'items':[{'id':'proj1'}]}
             if path.endswith('/subscription_status'):return {'measures':[{'display_name':'Total Active Subscriptions'},{'display_name':'Active Subscriptions Set to Cancel'}],'values':[{'measure':0,'value':46.0},{'measure':1,'value':12.0}]}
             chart=path.split('/charts/')[1].split('?')[0]
-            measures={'revenue':['Revenue','Transactions'],'trials_new':['New Trials'],'actives_new':['Trial Conversions','Total Paid Subscriptions'],'refund_rate':['Transactions','Refunded Transactions'],'churn':['Actives','Churned Actives']}[chart]
-            return {'yaxis_currency':'USD','measures':[{'display_name':m} for m in measures],'values':[{'cohort':1794528000,'measure':i,'value':float(i+1),'incomplete':chart=='revenue'} for i in range(len(measures))]}
+            measures={'revenue':['Revenue','Transactions'],'trials_new':['New Trials'],'actives_new':['Trial Conversions','Total Paid Subscriptions'],'refund_rate':['Transactions','Refunded Transactions'],'churn':['Actives','Churned Actives','Churn Rate'],
+                      'mrr':['MRR'],'actives':['Actives'],'trials':['Active Trials'],'trial_conversion_rate':['Trial Starts','Conversions','Expirations','Pending','Completed Trials','Conversion Rate'],'customers_new':['New Customers']}[chart]
+            return {'yaxis_currency':'USD','measures':[{'display_name':m} for m in measures],'values':[{'cohort':1794528000,'measure':i,'value':float(i+1)*(141.24 if chart=='mrr' else 1),'incomplete':chart=='revenue'} for i in range(len(measures))]}
         with tempfile.TemporaryDirectory() as directory:
             (Path(directory)/'revenuecat-captions-bro.secret').write_text('sk_test\n')
             with patch.object(maintenance,'RC_KEYS',Path(directory)),patch.object(maintenance,'cli',side_effect=cli),patch.object(maintenance,'rc_get',side_effect=rc):
                 state={};maintenance.purchases(state,now=1794550000)
-                self.assertEqual(sent,[{'app':1,'currency':'USD','days':[{'day':'2026-11-13','incomplete':True,'revenue':1.0,'transactions':2.0,'trials':1.0,'subscriptions':2.0,'refunds':2.0,'expired':2.0,'setToCancel':12}]}])
+                # The churn chart's own Actives (the start of the period) is not today's active subscriptions; the actives chart is.
+                self.assertEqual(sent,[{'app':1,'currency':'USD','days':[{'day':'2026-11-13','incomplete':True,'revenue':1.0,'transactions':2.0,'trials':1.0,'subscriptions':2.0,'refunds':2.0,'expired':2.0,
+                    'mrr':141.24,'actives':1.0,'activeTrials':1.0,'trialConversions':2.0,'completedTrials':5.0,'newCustomers':1.0,'setToCancel':12}]}])
                 self.assertEqual(state['rc_projects'],{'captions-bro':'proj1'})
                 maintenance.purchases(state,now=1794550100);self.assertEqual(len(sent),1)
 

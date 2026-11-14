@@ -296,10 +296,13 @@ def icons(state,now=None):
  if failed:raise RuntimeError('Icon refresh failed for apps '+', '.join(failed))
 PURCHASES_EVERY=3600
 RC_KEYS=pathlib.Path.home()/'.secrets/project-admin'
-RC_CHARTS={'revenue':{'Revenue':'revenue','Transactions':'transactions'},'trials_new':{'New Trials':'trials'},'actives_new':{'Total Paid Subscriptions':'subscriptions'},'refund_rate':{'Refunded Transactions':'refunds'},'churn':{'Churned Actives':'expired'}}
+# Chart → measure display name → field. MRR, actives and active trials are each day's snapshot, not a sum; trial conversions
+# and completed trials belong to the day the trials started (RevenueCat's trial conversion chart is a cohort chart).
+RC_CHARTS={'revenue':{'Revenue':'revenue','Transactions':'transactions'},'trials_new':{'New Trials':'trials'},'actives_new':{'Total Paid Subscriptions':'subscriptions'},'refund_rate':{'Refunded Transactions':'refunds'},'churn':{'Churned Actives':'expired'},
+           'mrr':{'MRR':'mrr'},'actives':{'Actives':'actives'},'trials':{'Active Trials':'activeTrials'},'trial_conversion_rate':{'Conversions':'trialConversions','Completed Trials':'completedTrials'},'customers_new':{'New Customers':'newCustomers'}}
 def rc_get(key,path):return http_json('https://api.revenuecat.com/v2'+path,{'Authorization':'Bearer '+key})
 def purchase_days(key,project,start,end):
- """Daily revenue, transactions, new paid subscriptions, trials and refunds from RevenueCat charts."""
+ """Daily revenue, transactions, new paid subscriptions, trials, refunds and expirations, MRR, active subscriptions and trials, trial conversions and new customers from RevenueCat charts."""
  days={};currency='USD'
  for chart,measures in RC_CHARTS.items():
   data=rc_get(key,'/projects/'+project+'/charts/'+chart+'?resolution=day&start_date='+start+'&end_date='+end)
