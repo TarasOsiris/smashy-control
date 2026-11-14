@@ -291,11 +291,12 @@ class AnalyticsImportTest(unittest.TestCase):
             self.assertEqual((key,project),('phx_test',483956));queries.append(sql)
             if 'GROUP BY platform, version, event' in sql:
                 return [['android','0.1.15','export_failed',22,2],['android','0.1.15','export_started',56,25],['android','0.1.15','onboarding_started',9,9],
-                        ['android','0.1.15',"x_failed') OR (1=1",1,1],['android','0.1.9','export_failed',1,1]]
-            if 'GROUP BY platform, version HAVING' in sql:return [['android','0.1.15','2026-11-08T07:22:09.696000Z','2026-11-14T10:00:00Z',126,126]]
-            if 'GROUP BY platform HAVING' in sql:return [['android','2026-08-17T00:00:00Z','2026-11-14T10:00:00Z',518,300]]
-            if 'GROUP BY day, platform, version, event' in sql:return [['2026-11-12','android','0.1.15','export_failed',19,1]]
-            if 'GROUP BY day, platform HAVING' in sql:return [['2026-11-12','android',900,135]]
+                        ['android','0.1.15',"x_failed') OR (1=1",1,1],['android','0.1.9','export_failed',1,1],
+                        ['android','0.1.15','paywall_viewed',80,40],['android','0.1.15','purchase_completed',3,3],['android','0.1.15','paywall_closed',70,38]]
+            if 'GROUP BY platform, version HAVING' in sql:return [['android','0.1.15','2026-11-08T07:22:09.696000Z','2026-11-14T10:00:00Z',126,126,80,40,3,3]]
+            if 'GROUP BY platform HAVING' in sql:return [['android','2026-08-17T00:00:00Z','2026-11-14T10:00:00Z',518,300,0,0,0,0]]
+            if 'GROUP BY day, platform, version, event' in sql:return [['2026-11-12','android','0.1.15','export_failed',19,1],['2026-11-12','android','0.1.15','paywall_viewed',9,6]]
+            if 'GROUP BY day, platform HAVING' in sql:return [['2026-11-12','android',900,135,9,6,0,0]]
             raise AssertionError(sql)
         with tempfile.TemporaryDirectory() as directory:
             if key:(Path(directory)/'posthog-personal-api-key.secret').write_text('phx_test\n')
@@ -308,18 +309,37 @@ class AnalyticsImportTest(unittest.TestCase):
         sent,queries=self.run_import(state,now=1794550000)
         self.assertEqual(state['ph_projects'],{'captions-bro':483956,'some-other-app':7})
         self.assertEqual(sent,[{'app':1,'project':483956,
-            'versions':[{'platform':'android','version':'0.1.15','firstSeen':1794122529696,'lastSeen':1794650400000,'users':126,'weekUsers':126,'events':{'export_failed':[22,2],'export_started':[56,25]}},
+            'versions':[{'platform':'android','version':'0.1.15','firstSeen':1794122529696,'lastSeen':1794650400000,'users':126,'weekUsers':126,
+                         'events':{'$paywall':[80,40],'$purchase':[3,3],'export_failed':[22,2],'export_started':[56,25],'paywall_viewed':[80,40],'purchase_completed':[3,3]}},
                         {'platform':'android','version':'','firstSeen':1786924800000,'lastSeen':1794650400000,'users':518,'weekUsers':300,'events':{}}],
             'days':[{'day':'2026-11-12','platform':'android','version':'0.1.15','event':'export_failed','count':19,'users':1},
-                    {'day':'2026-11-12','platform':'android','version':'','event':'$active','count':900,'users':135}]}])
-        # Only failures are counted per day, and a name that is not a plain event name never reaches a query.
+                    {'day':'2026-11-12','platform':'android','version':'0.1.15','event':'paywall_viewed','count':9,'users':6},
+                    {'day':'2026-11-12','platform':'android','version':'','event':'$active','count':900,'users':135},
+                    {'day':'2026-11-12','platform':'android','version':'','event':'$paywall','count':9,'users':6}]}])
+        # Failures and the conversion events the apps send are counted per day, and a name that is not a plain event name never reaches a query.
         daily=next(q for q in queries if 'GROUP BY day, platform, version, event' in q)
-        self.assertIn("event IN ('export_failed')",daily);self.assertIn('INTERVAL 89 DAY',daily)
+        self.assertIn("event IN ('export_failed', 'paywall_viewed', 'purchase_completed')",daily);self.assertIn('INTERVAL 89 DAY',daily)
+        versions=next(q for q in queries if 'GROUP BY platform, version HAVING' in q)
+        self.assertIn("uniqIf(person_id, event IN ('paywall_shown', 'paywall_viewed'))",versions);self.assertIn("uniqIf(person_id, event IN ('paywall_purchased', 'pro_purchased', 'purchase_completed'))",versions)
         self.assertFalse(any('1=1' in q for q in queries))
         # Within the hour nothing runs; later runs refresh only the last three days.
         self.assertEqual(self.run_import(state,now=1794550100),([],[]))
         sent,queries=self.run_import(state,now=1794553700)
         self.assertEqual(len(sent),1);self.assertTrue(any('INTERVAL 2 DAY' in q for q in queries))
+
+    def test_an_app_without_failures_still_counts_paywalls_and_purchases_per_day(self):
+        def ph(key,project,sql):
+            if 'GROUP BY platform, version, event' in sql:return [['ios','1.0.0','paywall_shown',28,15],['ios','1.0.0','pro_purchased',3,3]]
+            if 'GROUP BY platform, version HAVING' in sql:return [['ios','1.0.0','2026-11-01T00:00:00Z','2026-11-14T00:00:00Z',21,9,28,15,3,3]]
+            if 'GROUP BY platform HAVING' in sql:return [['ios','2026-11-01T00:00:00Z','2026-11-14T00:00:00Z',21,9,28,15,3,3]]
+            if 'GROUP BY day, platform, version, event' in sql:
+                self.assertIn("event IN ('paywall_shown', 'pro_purchased')",sql);return [['2026-11-13','ios','1.0.0','pro_purchased',1,1]]
+            if 'GROUP BY day, platform HAVING' in sql:return [['2026-11-13','ios',40,6,2,2,1,1]]
+            raise AssertionError(sql)
+        with patch.object(maintenance,'ph_query',side_effect=ph):
+            result=maintenance.usage('phx_test',656879,3)
+        self.assertEqual(result['versions'][1]['events'],{'$paywall':[28,15],'$purchase':[3,3]})
+        self.assertEqual([(d['event'],d['users']) for d in result['days']],[('pro_purchased',1),('$active',6),('$paywall',2),('$purchase',1)])
 
     def test_nothing_runs_without_a_posthog_key(self):
         state={};self.assertEqual(self.run_import(state,now=1794550000,key=False),([],[]));self.assertEqual(state,{})

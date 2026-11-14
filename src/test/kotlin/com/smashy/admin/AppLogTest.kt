@@ -212,6 +212,23 @@ class AppLogTest {
         } finally { dir.toFile().deleteRecursively() }
     }
 
+    @Test fun `paywall and purchase people are stored with versions and never count as failures`() {
+        Store(":memory:").use { db ->
+            val log = AppLog(db); val captions = log.apps().first { it.str("name") == "Captions Bro" }.long("id"); val now = System.currentTimeMillis()
+            fun version(v: String, users: Int, events: JsonObject) = obj("platform" to "ios", "version" to v, "firstSeen" to now - 9 * 86_400_000L, "lastSeen" to now, "users" to users, "weekUsers" to users, "events" to events)
+            val pair = { n: Int, people: Int -> listOf(n, people) }
+            log.importAnalytics(obj("app" to captions, "project" to 483956, "versions" to listOf(
+                version("1.9", 518, obj("\$paywall" to pair(847, 458), "\$purchase" to pair(18, 18), "paywall_viewed" to pair(847, 458), "purchase_completed" to pair(18, 18), "export_failed" to pair(30, 25), "export_started" to pair(400, 300))),
+                version("1.8", 235, obj("\$paywall" to pair(372, 205), "\$purchase" to pair(6, 6), "export_failed" to pair(5, 5), "export_started" to pair(300, 200)))),
+                "days" to listOf(obj("day" to "2026-11-13", "platform" to "ios", "version" to "", "event" to "\$paywall", "count" to 26, "users" to 20))))
+            val stored = log.versionStats(captions).first { it.str("version") == "1.9" }["events"]!!.jsonObject
+            assertEquals(listOf(847L, 458L), stored["\$paywall"]!!.jsonArray.map { it.jsonPrimitive.long }); assertEquals(listOf(18L, 18L), stored["\$purchase"]!!.jsonArray.map { it.jsonPrimitive.long })
+            assertEquals("\$paywall", log.usageDays(captions, "2026-11-01").single().str("event"))
+            val health = Health.release(log.versionStats(captions), emptyList(), emptyList(), "ios", "1.9")!!
+            assertEquals(listOf("export_failed"), health["failures"]!!.jsonArray.map { it.jsonObject.str("event") })
+        }
+    }
+
     @Test fun `customer events are keyed, validated and listed newest first`() {
         Store(":memory:").use { db ->
             val log = AppLog(db); val captions = log.apps().first { it.str("name") == "Captions Bro" }.long("id")

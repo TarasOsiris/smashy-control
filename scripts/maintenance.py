@@ -529,6 +529,13 @@ POSTHOG_KEY=RC_KEYS/'posthog-personal-api-key.secret'
 # The apps name failures X_failed or X_timed_out (export_failed, entitlement_resolve_timed_out); X_started counts the attempts of X.
 FAILURE=re.compile(r'(_failed|_timed_out)$|^\$exception$')
 EVENT_NAME=re.compile(r'\$?[A-Za-z0-9_.:-]{1,80}')
+# Paywall and purchase events the apps send (PostHog, November 2026): Captions Bro paywall_viewed and purchase_completed
+# (is_trial marks trial starts), Screenshot Bro paywall_shown and purchase_completed, Checklist Routines paywall_shown and
+# paywall_purchased, Tennis Tracker paywall_shown and pro_purchased. "$paywall" counts the people who saw any paywall and
+# "$purchase" the people who started a trial or bought; people are counted once however many of the events they sent.
+PAYWALL_EVENTS=('paywall_viewed','paywall_shown')
+PURCHASE_EVENTS=('purchase_completed','paywall_purchased','pro_purchased')
+CONVERSION_EVENTS=PAYWALL_EVENTS+PURCHASE_EVENTS
 PH_PLATFORM="multiIf(properties.$os IN ('iOS', 'iPadOS'), 'ios', properties.$os = 'macOS', 'mac', properties.$os = 'Android', 'android', properties.$os = 'Windows', 'windows', properties.$os = 'Linux', 'linux', '')"
 PH_VERSION="ifNull(toString(properties.$app_version), '')"
 def ph_query(key,project,sql):return http_json(POSTHOG+'/api/projects/'+str(int(project))+'/query/',{'Authorization':'Bearer '+key,'Content-Type':'application/json'},data=json.dumps({'query':{'kind':'HogQLQuery','query':sql}}).encode(),method='POST',timeout=120)['results']
@@ -541,25 +548,31 @@ def failure_events(names):
  failures={n for n in names if FAILURE.search(n) and EVENT_NAME.fullmatch(n)}
  bases={re.sub(r'(_failed|_timed_out)$','',n) for n in failures}
  return failures,{n for n in names if n.endswith('_started') and n[:-len('_started')] in bases and EVENT_NAME.fullmatch(n)}
+def sql_list(names):return ', '.join("'"+n+"'" for n in sorted(names))
 def usage(key,project,days):
- """One app's PostHog usage over 90 days: people per platform and version (all versions under ''), each version's failure and attempt events, and for the last `days` days the daily failures and active people."""
+ """One app's PostHog usage over 90 days: people per platform and version (all versions under ''), each version's failure, attempt and conversion events with the people who saw a paywall ($paywall) or started a trial or bought ($purchase), and for the last `days` days the daily failures and conversions, and active, paywall and purchase people per platform."""
  q=lambda sql:ph_query(key,project,sql)
  window="FROM events WHERE timestamp >= now() - INTERVAL 90 DAY"
- people="min(timestamp), max(timestamp), uniq(person_id), uniqIf(person_id, timestamp >= now() - INTERVAL 7 DAY)"
+ paywall="event IN ("+sql_list(PAYWALL_EVENTS)+")";purchase="event IN ("+sql_list(PURCHASE_EVENTS)+")"
+ funnel="countIf("+paywall+"), uniqIf(person_id, "+paywall+"), countIf("+purchase+"), uniqIf(person_id, "+purchase+")"
+ people="min(timestamp), max(timestamp), uniq(person_id), uniqIf(person_id, timestamp >= now() - INTERVAL 7 DAY), "+funnel
  versions={}
- for platform,version,first,last,users,week in q("SELECT "+PH_PLATFORM+" AS platform, "+PH_VERSION+" AS version, "+people+" "+window+" GROUP BY platform, version HAVING platform != '' AND version != '' ORDER BY count() DESC LIMIT 1000")+[[p,'',*rest] for p,*rest in q("SELECT "+PH_PLATFORM+" AS platform, "+people+" "+window+" GROUP BY platform HAVING platform != ''")]:
-  versions[(platform,version)]={'platform':platform,'version':version,'firstSeen':epoch_ms(first),'lastSeen':epoch_ms(last),'users':users,'weekUsers':week,'events':{}}
- counts=q("SELECT "+PH_PLATFORM+" AS platform, "+PH_VERSION+" AS version, event, count(), uniq(person_id) "+window+" AND (match(event, '(_failed|_timed_out|_started)$') OR event = '$exception') GROUP BY platform, version, event HAVING platform != '' LIMIT 10000")
+ for platform,version,first,last,users,week,seen,seen_by,bought,bought_by in q("SELECT "+PH_PLATFORM+" AS platform, "+PH_VERSION+" AS version, "+people+" "+window+" GROUP BY platform, version HAVING platform != '' AND version != '' ORDER BY count() DESC LIMIT 1000")+[[p,'',*rest] for p,*rest in q("SELECT "+PH_PLATFORM+" AS platform, "+people+" "+window+" GROUP BY platform HAVING platform != ''")]:
+  versions[(platform,version)]={'platform':platform,'version':version,'firstSeen':epoch_ms(first),'lastSeen':epoch_ms(last),'users':users,'weekUsers':week,
+                                'events':{k:[n,u] for k,n,u in (('$paywall',seen,seen_by),('$purchase',bought,bought_by)) if n}}
+ counts=q("SELECT "+PH_PLATFORM+" AS platform, "+PH_VERSION+" AS version, event, count(), uniq(person_id) "+window+" AND (match(event, '(_failed|_timed_out|_started)$') OR event = '$exception' OR event IN ("+sql_list(CONVERSION_EVENTS)+")) GROUP BY platform, version, event HAVING platform != '' LIMIT 10000")
  failures,attempts=failure_events({row[2] for row in counts})
+ conversions={row[2] for row in counts if row[2] in CONVERSION_EVENTS}
  for platform,version,event,n,users in counts:
-  if event in failures|attempts and (platform,version) in versions:versions[(platform,version)]['events'][event]=[n,users]
+  if event in failures|attempts|conversions and (platform,version) in versions:versions[(platform,version)]['events'][event]=[n,users]
  daily=[]
- if failures:
-  # Per day: the people each failure happened to by platform and version, and the people active per platform ($active).
+ if failures or conversions:
+  # Per day: the people each failure and conversion event happened to by platform and version, and per platform the people
+  # active ($active), who saw a paywall ($paywall) and who started a trial or bought ($purchase).
   since="FROM events WHERE timestamp >= toStartOfDay(now()) - INTERVAL "+str(int(days)-1)+" DAY"
-  names=', '.join("'"+n+"'" for n in sorted(failures))
-  rows=q("SELECT toString(toDate(timestamp)) AS day, "+PH_PLATFORM+" AS platform, "+PH_VERSION+" AS version, event, count(), uniq(person_id) "+since+" AND event IN ("+names+") GROUP BY day, platform, version, event HAVING platform != '' LIMIT 50000")
-  rows+=[[day,platform,'','$active',n,users] for day,platform,n,users in q("SELECT toString(toDate(timestamp)) AS day, "+PH_PLATFORM+" AS platform, count(), uniq(person_id) "+since+" GROUP BY day, platform HAVING platform != '' LIMIT 5000")]
+  rows=q("SELECT toString(toDate(timestamp)) AS day, "+PH_PLATFORM+" AS platform, "+PH_VERSION+" AS version, event, count(), uniq(person_id) "+since+" AND event IN ("+sql_list(failures|conversions)+") GROUP BY day, platform, version, event HAVING platform != '' LIMIT 50000")
+  for day,platform,n,users,seen,seen_by,bought,bought_by in q("SELECT toString(toDate(timestamp)) AS day, "+PH_PLATFORM+" AS platform, count(), uniq(person_id), "+funnel+" "+since+" GROUP BY day, platform HAVING platform != '' LIMIT 5000"):
+   rows+=[[day,platform,'',event,n,u] for event,n,u in (('$active',n,users),('$paywall',seen,seen_by),('$purchase',bought,bought_by)) if event=='$active' or n]
   daily=[{'day':day,'platform':platform,'version':version,'event':event,'count':n,'users':users} for day,platform,version,event,n,users in rows]
  return {'versions':list(versions.values()),'days':daily}
 def analytics(state,now=None):

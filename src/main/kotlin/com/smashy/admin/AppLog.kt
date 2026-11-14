@@ -459,9 +459,11 @@ class AppLog(private val db: Store) {
 
     /**
      * PostHog usage collected by the host for one app: every version seen on each platform in the last 90 days (people
-     * using it, people this week, and per failure or attempt event its count and the people it happened to), with
-     * platform totals under an empty version, and per day each failure event by platform and version (events and people)
-     * with the people active per platform (event `$active`, empty version).
+     * using it, people this week, and per failure, attempt or conversion event its count and the people it happened to), with
+     * platform totals under an empty version, and per day each failure and conversion event by platform and version (events
+     * and people) with the people active per platform (event `$active`, empty version). Conversion events are the apps' own
+     * paywall and purchase events plus `$paywall` (people who saw a paywall) and `$purchase` (people who started a trial or
+     * bought), counted once per person across the apps' differently named events.
      * Versions upsert; days are refreshed in place, so days the host no longer re-reads keep their figures.
      */
     fun importAnalytics(value: JsonObject): Int {
