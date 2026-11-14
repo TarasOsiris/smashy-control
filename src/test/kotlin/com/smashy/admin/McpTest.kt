@@ -155,6 +155,9 @@ class McpTest {
                 obj("store" to "play", "id" to "r2", "at" to System.currentTimeMillis() - 7_200_000, "rating" to 5, "body" to "Great", "language" to "de", "version" to "0.1.18"))))
             val unhappy = http.toolJson(access, "get_reviews", obj("app" to "captions", "max_rating" to 2))
             assertEquals(1, unhappy.long("count")); assertEquals("Export fails", unhappy["reviews"]!!.jsonArray[0].jsonObject.str("text"))
+            assertEquals("United States", unhappy["reviews"]!!.jsonArray[0].jsonObject.str("country"))
+            // App Store territories are three letters: UKR is Ukraine, never the United Kingdom.
+            assertEquals("Ukraine", countryName("UKR")); assertEquals("United Kingdom", countryName("gb")); assertEquals("🇺🇦 Ukraine", countryLabel("ua")); assertEquals("Ukrainian", languageName("uk"))
             val revenue = http.toolJson(access, "get_revenue", obj("app" to "captions-bro", "days" to 7))
             assertEquals(10.5, revenue["total"]!!.jsonObject.num("revenue")); assertEquals(4.0, revenue["previousPeriod"]!!.jsonObject.num("revenue"))
             val total = revenue["total"]!!.jsonObject

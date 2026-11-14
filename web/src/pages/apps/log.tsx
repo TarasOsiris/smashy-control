@@ -13,6 +13,9 @@ import {
 import { clock, dayLabel, money, number, plural, time } from "@/lib/format"
 import { healthLink, MIN_PEOPLE, percent, percentFine, plainVersion, releaseHealth, signalLink, type Analytics, type CrashLine, type HealthLine, type Issue, type ReleaseHealth, type Signal } from "@/lib/health"
 import { customerHref } from "@/lib/customers"
+import { countryName, flag } from "@/lib/countries"
+// Pages that show countries import them from here too.
+export { countryName, flag }
 import { href } from "@/lib/router"
 import { useSession } from "@/lib/session"
 import { cn } from "@/lib/utils"
@@ -67,8 +70,6 @@ export const CUSTOMER: Record<string, [string, LucideIcon, string, boolean]> = {
 }
 export const RC_STORES: Record<string, string> = { app_store: "App Store", mac_app_store: "Mac App Store", play_store: "Google Play", stripe: "Stripe", rc_billing: "Web", paddle: "Paddle", amazon: "Amazon" }
 
-export const flag = (code: string) => /^[A-Z]{2}$/.test(code) ? String.fromCodePoint(...[...code].map((c) => 0x1f1a5 + c.charCodeAt(0))) : ""
-export function countryName(code: string) { try { return new Intl.DisplayNames(undefined, { type: "region" }).of(code) ?? code } catch { return code } }
 
 export function TypeBadge({ type }: { type: string }) {
   const [label, Icon, tint] = TYPES[type] ?? TYPES.feature
@@ -489,7 +490,7 @@ function CustomerRow({ c, data, app, perApp, last }: { c: CustomerEvent; data: A
               <User className="size-3.5" />{customerName(c.customer)}<ExternalLink className="size-3" />
             </a>
           )}
-          {c.country && <span title={countryName(c.country)}>{flag(c.country)} {c.country}</span>}
+          {c.country && <span title={countryName(c.country)}>{flag(c.country)} {countryName(c.country)}</span>}
           {c.store && <span>{RC_STORES[c.store] ?? c.store}</span>}
           <button type="button" aria-expanded={open} aria-label={`${open ? "Hide" : "Show"} customer history`} onClick={() => setOpen(!open)} className="inline-flex items-center gap-0.5 rounded hover:text-foreground">
             History<ChevronDown className={cn("size-3.5 transition-transform", open && "rotate-180")} />

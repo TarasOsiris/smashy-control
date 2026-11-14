@@ -38,3 +38,14 @@ internal fun JsonObject.texts(key: String): List<String> = when (val v = this[ke
 internal fun o(vararg pairs: Pair<String, Any?>): JsonObject = obj(*pairs.filter { (_, v) -> v != null && v != "" && !(v is Collection<*> && v.isEmpty()) && !(v is Map<*, *> && v.isEmpty()) && v !is JsonNull }
     .map { (k, v) -> k to if (v is Map<*, *>) JsonObject(v.entries.associate { (mk, mv) -> mk.toString() to element(mv) }) else v }.toTypedArray())
 
+
+/** ISO three-letter country codes to two-letter ones: App Store Connect reviews say UKR for Ukraine (never UK). */
+private val alpha3 = java.util.Locale.getISOCountries().mapNotNull { c -> runCatching { java.util.Locale.of("", c).isO3Country }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { it to c } }.toMap() + ("XKS" to "XK")
+/** A two-letter country code from UKR, ua or UA; empty when unknown. */
+internal fun countryCode(code: String): String = code.trim().uppercase().let { if (it.length == 3) alpha3[it].orEmpty() else if (it.matches(Regex("[A-Z]{2}"))) it else "" }
+/** "Ukraine" for UKR, ua or UA; the code itself when unknown. */
+internal fun countryName(code: String): String = countryCode(code).let { c -> if (c.isEmpty()) code else java.util.Locale.of("", c).getDisplayCountry(java.util.Locale.ENGLISH).ifEmpty { c } }
+/** "🇺🇦 Ukraine": a country with its flag, for messages. */
+internal fun countryLabel(code: String): String = countryCode(code).let { c -> if (c.isEmpty()) code else String(c.flatMap { Character.toChars(0x1F1A5 + it.code).toList() }.toCharArray()) + " " + countryName(c) }
+/** "Ukrainian" for uk: Google Play reviews give the reviewer's language, not a country. */
+internal fun languageName(code: String): String = code.trim().replace('_', '-').let { if (it.isEmpty()) "" else java.util.Locale.forLanguageTag(it).getDisplayName(java.util.Locale.ENGLISH).ifEmpty { it } }

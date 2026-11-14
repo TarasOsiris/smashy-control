@@ -359,9 +359,9 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         return o("since" to utcDay(since), "count" to list.size, "averageRating" to list.takeIf { it.isNotEmpty() }?.map { it.long("rating") }?.average()?.let(::round1),
             "byStars" to list.groupingBy { it.long("rating").toString() }.eachCount().toSortedMap(),
             "ratings" to data.list("summary").map { r -> o("app" to names[r.long("appId")], "platform" to r.str("platform"), "rating" to (r["rating"] as? JsonPrimitive)?.doubleOrNull?.let { (it * 100).roundToLong() / 100.0 },
-                "ratings" to r.long("count"), "version" to r.str("version"), "versionRating" to (r["versionRating"] as? JsonPrimitive)?.doubleOrNull?.let { (it * 100).roundToLong() / 100.0 }, "versionRatings" to r.long("versionCount"), "storefronts" to r["countries"]) },
+                "ratings" to r.long("count"), "version" to r.str("version"), "versionRating" to (r["versionRating"] as? JsonPrimitive)?.doubleOrNull?.let { (it * 100).roundToLong() / 100.0 }, "versionRatings" to r.long("versionCount"), "storefronts" to (r["countries"] as? JsonArray)?.map { countryName(it.jsonPrimitive.content) }) },
             "reviews" to list.take(limit).map { r -> o("at" to iso(r.long("at")), "app" to names[r.long("appId")], "store" to r.str("store"), "stars" to r.long("rating"), "title" to r.str("title"), "text" to r.str("body").take(1500),
-                "country" to r.str("territory"), "language" to r.str("language"), "version" to r.str("version"), "replied" to (r["responded"] == JsonPrimitive(true)).takeIf { it }) })
+                "country" to r.str("territory").takeIf { it.isNotEmpty() }?.let(::countryName), "language" to r.str("language").takeIf { it.isNotEmpty() }?.let(::languageName), "version" to r.str("version"), "replied" to (r["responded"] == JsonPrimitive(true)).takeIf { it }) })
     }
 
     private fun adPerformance(a: JsonObject): JsonElement {

@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils"
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { Skeleton } from "@/components/ui/skeleton"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
-import { countryName, flag } from "./log"
+import { countryName, flag, languageName } from "@/lib/countries"
 
 const STORE: Record<string, string> = { app_store: "App Store", play: "Google Play" }
 const PLATFORM: Record<string, string> = { ios: "App Store (iPhone and iPad)", mac: "Mac App Store" }
@@ -39,7 +39,7 @@ export function ReviewsTab({ app }: { app: App }) {
         <div className="grid gap-2 sm:grid-cols-2">
           {summary.map((s) => (
             <div key={s.platform} data-rating={s.platform} className="rating-card rounded-lg border bg-card px-4 py-3">
-              <div className="text-xs text-muted-foreground">{PLATFORM[s.platform] ?? s.platform} · {s.countries.length > 1 ? `${s.countries.length} storefronts` : s.countries.map(countryName).join("")}</div>
+              <div className="text-xs text-muted-foreground">{PLATFORM[s.platform] ?? s.platform} · <span title={s.countries.map(countryName).join(", ")}>{s.countries.map((c) => flag(c) || c.toUpperCase()).join(" ")}</span>{s.countries.length === 1 && ` ${countryName(s.countries[0])}`}</div>
               <div className="mt-1 flex items-baseline gap-2"><span className="text-2xl font-semibold tabular-nums">{s.rating !== null ? s.rating.toFixed(2) : "—"}</span>
                 <span className="text-amber-500" aria-hidden>{s.rating !== null && stars(s.rating)}</span><span className="text-sm text-muted-foreground">{number(s.count)} ratings</span></div>
               {s.version && s.versionCount > 0 && <div className="mt-1 text-xs text-muted-foreground">Version {s.version}: {s.versionRating !== null ? `${s.versionRating.toFixed(2)} ★` : "—"} from {number(s.versionCount)} ratings</div>}
@@ -64,8 +64,8 @@ export function ReviewsTab({ app }: { app: App }) {
               {r.body && <p className="mt-1 text-sm whitespace-pre-line">{r.body}</p>}
               <div className="mt-1 flex flex-wrap gap-x-3 text-xs text-muted-foreground">
                 <span>{time(r.at)}</span><span>{STORE[r.store] ?? r.store}</span>
-                {r.territory && <span>{flag(r.territory.slice(0, 2))} {countryName(r.territory.slice(0, 2))}</span>}
-                {!r.territory && r.language && <span>{r.language}</span>}
+                {r.territory && <span className="review-country">{flag(r.territory)} {countryName(r.territory)}</span>}
+                {!r.territory && r.language && <span className="review-language" title="Google Play gives the reviewer's language, not their country">{languageName(r.language)}</span>}
                 {r.version && <span>Version {r.version}</span>}
               </div>
             </li>

@@ -131,10 +131,20 @@ describe("app page tabs", () => {
   })
 })
 
+describe("countries", () => {
+  it("reads two- and three-letter codes in any case, with flags and names", async () => {
+    const { countryCode, countryName, flag, languageName } = await import("@/lib/countries")
+    expect(["UKR", "ua", "UA", "USA", "gb", "GBR", "DEU", "XKS"].map(countryCode)).toEqual(["UA", "UA", "UA", "US", "GB", "GB", "DE", "XK"])
+    expect([countryName("UKR"), countryName("gb"), flag("UKR"), flag("usa")]).toEqual(["Ukraine", "United Kingdom", "🇺🇦", "🇺🇸"])
+    expect([countryCode("ZZZ"), flag(""), countryName("ZZZ")]).toEqual(["", "", "ZZZ"])
+    expect([languageName("uk"), languageName("de_DE")]).toEqual(["Ukrainian", "German (Germany)"])
+  })
+})
+
 describe("reviews, ads, uptime and conversion", () => {
   const review = (id: string, rating: number, extra: Record<string, unknown> = {}) => ({ appId: 1, store: "app_store", id, at: Date.now() - 86400000, rating, title: `Title ${id}`, body: `Body ${id}`, territory: "USA", language: "", version: "", responded: false, ...extra })
-  const reviews = { reviews: [review("a", 5), review("b", 1, { responded: true }), review("c", 2, { store: "play", territory: "", language: "de", version: "0.1.18", title: "" })], ratings: [],
-    summary: [{ appId: 1, platform: "ios", day: "2026-11-14", count: 120, rating: 4.62, version: "1.11", versionCount: 30, versionRating: 4.4, countries: ["US", "UA"] }] }
+  const reviews = { reviews: [review("a", 5), review("b", 1, { responded: true, territory: "UKR" }), review("c", 2, { store: "play", territory: "", language: "de", version: "0.1.18", title: "" })], ratings: [],
+    summary: [{ appId: 1, platform: "ios", day: "2026-11-14", count: 120, rating: 4.62, version: "1.11", versionCount: 30, versionRating: 4.4, countries: ["us", "ua"] }] }
   const ads = { since: "2026-10-15", currency: "USD", revenueCurrency: "USD", customers: { attributed: 9, sinceFirstAdDay: 8, matched: 6 },
     campaigns: [{ campaignId: 1, campaign: "Captions Bro US", firstDay: "2026-10-15", lastDay: "2026-11-13", spend: 120, currency: "USD", impressions: 9000, taps: 400, installs: 80, totalInstalls: 90, customers: 6, trials: 6, paying: 3, revenue: 119.94, costPerTrial: 20, costPerPaying: 40 }],
     adGroups: [], keywords: [{ campaignId: 1, campaign: "Captions Bro US", adGroupId: 2, adGroup: "Exact", keywordId: 3, keyword: "subtitles", matchType: "EXACT", spend: 80, currency: "USD", impressions: 5000, taps: 250, installs: 50, totalInstalls: 55, customers: 4, trials: 4, paying: 2, revenue: 79.96, costPerTrial: 20, costPerPaying: 40 }] }
@@ -144,13 +154,15 @@ describe("reviews, ads, uptime and conversion", () => {
     await renderApp("#apps?app=captions-bro&tab=reviews")
     const user = userEvent.setup()
     expect(await screen.findByRole("tab", { name: /Reviews\s*2/ })).toHaveAttribute("aria-selected", "true")
-    expect(await waitFor(() => { const c = document.querySelector('[data-rating="ios"]'); expect(c).not.toBeNull(); return c })).toHaveTextContent(/App Store.*2 storefronts.*4\.62.*120 ratings.*Version 1\.11: 4\.40 ★ from 30 ratings/)
+    expect(await waitFor(() => { const c = document.querySelector('[data-rating="ios"]'); expect(c).not.toBeNull(); return c })).toHaveTextContent(/App Store.*🇺🇸 🇺🇦.*4\.62.*120 ratings.*Version 1\.11: 4\.40 ★ from 30 ratings/)
     expect(document.querySelector('[data-kpi="rating"]')).toHaveTextContent(/Rating, App Store4\.6 ★120 ratings/)
     await user.click(screen.getByRole("radio", { name: /1–2 ★ 2/ }))
     const shown = [...document.querySelectorAll(".review-item")].map((r) => r.textContent)
     expect(shown).toHaveLength(2)
-    expect(shown[0]).toMatch(/★☆☆☆☆.*Title b.*Replied.*Body b.*App Store.*United States/)
-    expect(shown[1]).toMatch(/★★☆☆☆.*Body c.*Google Play.*de.*Version 0\.1\.18/)
+    // App Store territories are three letters: UKR is Ukraine, not the United Kingdom.
+    expect(shown[0]).toMatch(/★☆☆☆☆.*Title b.*Replied.*Body b.*App Store.*🇺🇦 Ukraine/)
+    // Google Play gives a language, not a country.
+    expect(shown[1]).toMatch(/★★☆☆☆.*Body c.*Google Play.*German.*Version 0\.1\.18/)
   })
 
   it("puts Apple Ads spend next to the customers it brought, by campaign and keyword", async () => {

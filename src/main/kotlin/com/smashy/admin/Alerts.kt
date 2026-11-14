@@ -137,7 +137,8 @@ class Alerts(private val db: Store, private val log: AppLog, private val bot: Bo
 
     /** One- and two-star store reviews from the last week, each once. */
     private fun lowReviews(now: Long): List<Alert> = db.rows("SELECT r.app_id, r.store, r.review_id, r.rating, r.title, r.body, r.territory, r.language, r.version, a.name, a.slug FROM app_reviews r JOIN apps a ON a.id=r.app_id WHERE r.rating<=2 AND r.at>=?", now - 7 * DAY).map { r ->
-        val where = listOf(if (r.str("store") == "play") "Google Play" else "App Store", r.str("territory").ifEmpty { r.str("language") }, r.str("version").takeIf { it.isNotEmpty() }?.let { "version $it" }).filter { !it.isNullOrEmpty() }.joinToString(", ")
+        val place = r.str("territory").takeIf { it.isNotEmpty() }?.let(::countryLabel) ?: r.str("language").takeIf { it.isNotEmpty() }?.let(::languageName)
+        val where = listOf(if (r.str("store") == "play") "Google Play" else "App Store", place, r.str("version").takeIf { it.isNotEmpty() }?.let { "version $it" }).filter { !it.isNullOrEmpty() }.joinToString(", ")
         Alert("review:${r.long("app_id")}:${r.str("store")}:${r.str("review_id")}", "${r.str("name")}: ${"★".repeat(r.long("rating").toInt())}${"☆".repeat(5 - r.long("rating").toInt())} review ($where)" +
             "${r.str("title").takeIf { it.isNotEmpty() }?.let { "\n$it" } ?: ""}\n${r.str("body").take(600)}\n$site/#apps?app=${r.str("slug")}&tab=reviews")
     }

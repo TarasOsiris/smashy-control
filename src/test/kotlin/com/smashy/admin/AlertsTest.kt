@@ -88,10 +88,10 @@ class AlertsTest {
             fun review(id: String, rating: Int, vararg extra: Pair<String, Any?>) = insights.importReviews(obj("app" to f.app, "reviews" to listOf(obj("store" to "app_store", "id" to id, "at" to f.now - 3_600_000, "rating" to rating, *extra))))
             review("old-1", 1, "body" to "Was already here")
             f.run(); assertEquals(emptyList(), f.bot.sent)
-            review("new-1", 1, "title" to "Export broke", "body" to "Crashes when I export a video", "territory" to "USA"); review("new-5", 5, "body" to "Love it")
+            review("new-1", 1, "title" to "Export broke", "body" to "Crashes when I export a video", "territory" to "UKR"); review("new-5", 5, "body" to "Love it")
             f.run(); f.run()
             assertEquals(1, f.bot.sent.size, f.bot.sent.toString())
-            assertContains(f.bot.sent[0], "Captions Bro: ★☆☆☆☆ review (App Store, USA)\nExport broke\nCrashes when I export a video")
+            assertContains(f.bot.sent[0], "Captions Bro: ★☆☆☆☆ review (App Store, 🇺🇦 Ukraine)\nExport broke\nCrashes when I export a video")
             assertContains(f.bot.sent[0], "#apps?app=captions-bro&tab=reviews")
         }
     }
