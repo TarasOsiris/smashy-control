@@ -118,6 +118,8 @@ describe("app page tabs", () => {
     await user.click(screen.getByRole("radio", { name: "Android" }))
     expect([...document.querySelectorAll(".test-item")].map((i) => i.getAttribute("data-test"))).toEqual(["14"])
     expect(item).toHaveTextContent(/Android playhead fix.*Android.*Where.*Android › Editor.*Drag the playhead.*Expected.*moves from where you dropped it/)
+    // The commit's screenshots show as thumbnails, as in the log.
+    expect([...item.querySelectorAll(".screens img")].map((i) => i.getAttribute("src"))).toEqual(["/api/screens/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-t.jpg", "/api/screens/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-t.jpg"])
     await user.click(within(item).getByRole("button", { name: /Mark checked/ }))
     await waitFor(() => expect(calls.find((c) => c.path === "/api/changes/14" && c.method === "POST")?.body).toEqual({ marked: true }))
     await user.click(screen.getByRole("tab", { name: "Versions" }))

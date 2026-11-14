@@ -139,7 +139,7 @@ export function GuideCard({ guide }: { guide: TestGuide }) {
 }
 
 /** A commit's screenshots as thumbnails; each opens full size, and the arrow keys or buttons move between them. */
-function Screens({ shots, title }: { shots: Screen[]; title: string }) {
+export function Screens({ shots, title }: { shots: Screen[]; title: string }) {
   const [open, setOpen] = useState<number | null>(null)
   const shot = open === null ? null : shots[open]
   const step = (by: number) => setOpen((i) => (i === null ? i : (i + by + shots.length) % shots.length))

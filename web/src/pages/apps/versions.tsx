@@ -11,7 +11,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/u
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { PlatformChip, StatusPill } from "@/components/chips"
 import { PlatformIcon } from "@/components/platform-icon"
-import { GuideCard, HealthDetails, TypeBadge, useMark } from "./log"
+import { GuideCard, HealthDetails, Screens, TypeBadge, useMark } from "./log"
 
 /* ---------- Headline figures ---------- */
 
@@ -161,6 +161,8 @@ function TestRow({ item: { change: c, guide, platforms } }: { item: TestItem }) 
         <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="inline-flex items-center gap-0.5 font-medium text-foreground hover:underline">
           {guide ? "How to test" : "Details"}<ChevronDown className={cn("size-3.5 transition-transform", open && "rotate-180")} /></button>
       </div>
+      {/* What it should look like: the screenshots the agent attached to the commit, as in the log. */}
+      {c.screens && c.screens.length > 0 && <Screens shots={c.screens} title={c.title} />}
       {open && (guide ? <GuideCard guide={guide} /> : body.length
         ? <p className="mt-2 text-sm text-muted-foreground">{body.join(" ")}</p>
         : <p className="mt-2 text-sm text-muted-foreground">No testing guide: try the change where its title points.</p>)}

@@ -417,12 +417,13 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         val keys = app["platformKeys"]!!.jsonArray.map { it.jsonPrimitive.content }.filter { platform == null || it == platform }
         val releases = log.releases(app.long("id")); val builds = releases.filter { it.str("store") in installable }
         val cuts = keys.associateWith { productionCut(releases, it) }
-        val queue = log.changes(app.long("id"), 2000).filter(::markable).mapNotNull { c ->
+        val queue = log.changes(app.long("id"), 2000).filter(::markable).let { screens?.addTo(it) ?: it }.mapNotNull { c ->
             val tagged = split(c.str("platforms")).filter { it in app["platformKeys"]!!.jsonArray.map { p -> p.jsonPrimitive.content } }
             val pending = (tagged.ifEmpty { app["platformKeys"]!!.jsonArray.map { it.jsonPrimitive.content } }).filter { it in keys && c.long("at") > (cuts[it]?.second ?: (now - 90 * DAY)) }
             if (pending.isEmpty()) return@mapNotNull null
             val build = builds.filter { it.str("platform") in pending && it.long("created") >= c.long("at") }.minByOrNull { it.long("created") }
             o("id" to c.long("id"), "at" to iso(c.long("at")), "title" to c.str("title"), "type" to c.str("type"), "checked" to (c["marked"] == JsonPrimitive(true)), "platforms" to pending, "author" to c.str("author"), "url" to c.str("url"),
+                "screenshots" to (c["screens"] as? JsonArray)?.map { it.jsonObject.str("caption").ifEmpty { "untitled" } },
                 "firstBuild" to (build?.let { o("name" to buildName(it), "platform" to it.str("platform"), "at" to iso(it.long("created"))) } ?: "not in a build yet"),
                 "howToTest" to (guide(c.str("details"))?.take(1500) ?: c.str("details").lines().filter { it.isNotBlank() }.take(4).joinToString(" ").take(400).ifEmpty { null }))
         }
