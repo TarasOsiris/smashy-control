@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Operator-side release deployer, metrics collector, encrypted backup uploader and app log importer (GitHub commits, App Store Connect, Google Play, Sparkle appcasts, RevenueCat, PostHog, Sentry). No credentials enter the image."""
+"""Operator-side release deployer, metrics collector, encrypted backup uploader and app log importer (GitHub commits, App Store Connect, Google Play, Sparkle appcasts, RevenueCat, PostHog, Sentry, store reviews and ratings). No credentials enter the image."""
 import base64,datetime,fcntl,hashlib,json,os,pathlib,re,shutil,subprocess,tarfile,tempfile,time,urllib.error,urllib.parse,urllib.request
 ROOT=pathlib.Path(__file__).resolve().parent.parent
 DEPLOY=json.loads((ROOT/'deployment.json').read_text())
@@ -148,11 +148,14 @@ def store_release_dates(asc):
    kind='mac' if result.get('kind')=='mac-software' else platform
    dates.setdefault((kind,result['version']),epoch_ms(result['currentVersionReleaseDate']))
  return dates
-def asc_releases(config,asc):
- """App Store versions (with their review state) and recent TestFlight builds of one App Store Connect app."""
+def asc_token(config):
+ """A 20-minute App Store Connect API token signed with the team key (ES256)."""
  import jwt
  now=int(time.time())
- token=jwt.encode({'iss':config['issuer_id'],'iat':now,'exp':now+1200,'aud':'appstoreconnect-v1'},pathlib.Path(config['key_path']).expanduser().read_text(),algorithm='ES256',headers={'kid':config['key_id'],'typ':'JWT'})
+ return jwt.encode({'iss':config['issuer_id'],'iat':now,'exp':now+1200,'aud':'appstoreconnect-v1'},pathlib.Path(config['key_path']).expanduser().read_text(),algorithm='ES256',headers={'kid':config['key_id'],'typ':'JWT'})
+def asc_releases(config,asc):
+ """App Store versions (with their review state) and recent TestFlight builds of one App Store Connect app."""
+ token=asc_token(config)
  get=lambda path:http_json('https://api.appstoreconnect.apple.com'+path,{'Authorization':'Bearer '+token})
  items=[]
  for version in get('/v1/apps/'+asc+'/appStoreVersions?limit=50&fields[appStoreVersions]=platform,versionString,appStoreState,appVersionState,createdDate')['data']:
@@ -294,6 +297,66 @@ def icons(state,now=None):
   except (urllib.error.URLError,ValueError,KeyError,OSError,subprocess.CalledProcessError):failed.append(str(app.get('id')))
  state['icons_at']=now
  if failed:raise RuntimeError('Icon refresh failed for apps '+', '.join(failed))
+REVIEWS_EVERY=6*3600
+# Ratings are per storefront; these are where the apps' ratings and reviews come from.
+RATING_STOREFRONTS=('us','ua','gb','de')
+REVIEW_PAGES=5
+def asc_reviews(config,asc):
+ """An App Store app's customer reviews, newest first (up to 1000): stars, title, text, territory and whether a developer response exists. The reviewer's nickname stays out; App Store reviews carry no app version."""
+ token=asc_token(config);url='https://api.appstoreconnect.apple.com/v1/apps/'+asc+'/customerReviews?sort=-createdDate&limit=200&include=response';items=[]
+ for _ in range(REVIEW_PAGES):
+  data=http_json(url,{'Authorization':'Bearer '+token})
+  for r in data.get('data',[]):
+   a=r.get('attributes') or {};answer=((r.get('relationships') or {}).get('response') or {}).get('data')
+   items.append({'store':'app_store','id':str(r.get('id') or ''),'at':epoch_ms(a.get('createdDate')),'rating':int(a.get('rating') or 0),'title':(a.get('title') or '')[:300],'body':(a.get('body') or '')[:6000],
+                 'territory':(a.get('territory') or '')[:3],'language':'','version':'','responded':bool(answer)})
+  url=(data.get('links') or {}).get('next') or ''
+  if not url.startswith('https://api.appstoreconnect.apple.com/'):break
+ return items
+def play_reviews(token,package):
+ """Google Play reviews with text from the last week, which is all the API lists: stars, text, app version, language and whether a developer reply exists. The author's name stays out."""
+ base='https://androidpublisher.googleapis.com/androidpublisher/v3/applications/'+package+'/reviews?maxResults=100';items=[];page=''
+ for _ in range(REVIEW_PAGES):
+  data=http_json(base+('&token='+urllib.parse.quote(page,safe='') if page else ''),{'Authorization':'Bearer '+token})
+  for r in data.get('reviews',[]):
+   comments=r.get('comments') or [];user=next((c['userComment'] for c in comments if c.get('userComment')),None)
+   if not user or not r.get('reviewId'):continue
+   items.append({'store':'play','id':str(r['reviewId']),'at':int((user.get('lastModified') or {}).get('seconds') or 0)*1000,'rating':int(user.get('starRating') or 0),'title':'','body':(user.get('text') or '').strip()[:6000],
+                 'territory':'','language':(user.get('reviewerLanguage') or '')[:20],'version':(user.get('appVersionName') or '')[:60],'responded':any(c.get('developerComment') for c in comments)})
+  page=(data.get('tokenPagination') or {}).get('nextPageToken') or ''
+  if not page:break
+ return items
+def app_store_ratings(asc,day):
+ """Today's App Store ratings of one app per platform (iPhone and iPad, Mac) and storefront, from the public lookup: average and count overall and for the current version."""
+ items=[]
+ for query,platform in (('','ios'),('&entity=desktopSoftware','mac')):
+  for country in RATING_STOREFRONTS:
+   r=next((r for r in json.loads(download('https://itunes.apple.com/lookup?id='+asc+query+'&country='+country)).get('results',[]) if str(r.get('trackId'))==asc),None)
+   time.sleep(0.2)
+   if r is None or 'userRatingCount' not in r:continue
+   count=int(r.get('userRatingCount') or 0);current=int(r.get('userRatingCountForCurrentVersion') or 0)
+   items.append({'platform':platform,'country':country,'day':day,'rating':float(r.get('averageUserRating') or 0) if count else None,'count':count,'version':str(r.get('version') or '')[:60],
+                 'versionRating':float(r.get('averageUserRatingForCurrentVersion') or 0) if current else None,'versionCount':current})
+ return items
+def reviews(state,now=None):
+ """Import App Store and Google Play reviews and App Store rating snapshots every 6 hours for every app with store IDs. Ratings come from the public lookup; reviews need stores.json."""
+ now=time.time() if now is None else now
+ if now-state.get('reviews_at',0)<REVIEWS_EVERY:return
+ state['reviews_at']=now
+ config=json.loads(STORES.read_text()) if STORES.exists() else {};failed=[];token=None;day=time.strftime('%Y-%m-%d',time.gmtime(now))
+ for app in json.loads(cli('--app-stores'))['apps']:
+  items=[];ratings=[];asc=app.get('ascId') or '';package=app.get('playPackage') or ''
+  if re.fullmatch(r'[0-9]{1,15}',asc):
+   try:ratings=app_store_ratings(asc,day)
+   except (urllib.error.URLError,ValueError,OSError):failed.append('ratings of '+asc)
+   if 'asc' in config:
+    try:items+=asc_reviews(config['asc'],asc)
+    except (urllib.error.URLError,ValueError,KeyError,TypeError,OSError):failed.append('App Store '+asc)
+  if package and 'play' in config and re.fullmatch(r'[A-Za-z0-9_.]{1,150}',package):
+   try:token=token or play_token(config['play']);items+=play_reviews(token,package)
+   except (urllib.error.URLError,ValueError,KeyError,TypeError,OSError):failed.append('Google Play '+package)
+  if items or ratings:cli('--reviews-import',data=json.dumps({'app':app['id'],'reviews':items,'ratings':ratings}))
+ if failed:raise RuntimeError('Review import failed for '+', '.join(failed))
 PURCHASES_EVERY=3600
 RC_KEYS=pathlib.Path.home()/'.secrets/project-admin'
 # Chart → measure display name → field. MRR, actives and active trials are each day's snapshot, not a sum; trial conversions
@@ -748,7 +811,7 @@ def main():
   except BlockingIOError:return
   state_path=STATE/'maintenance.json';state=json.loads(state_path.read_text()) if state_path.exists() else {}
   errors=[]
-  for label,task in [('deployment',lambda:deploy(state)),('metrics',metrics),('backup-upload',backups),('commit-import',lambda:changes(state)),('release-import',lambda:releases(state)),('icons',lambda:icons(state)),('purchases',lambda:purchases(state)),('customers',lambda:customers(state)),('analytics',lambda:analytics(state)),('sentry',lambda:sentry(state)),('portraits',lambda:portraits(state))]:
+  for label,task in [('deployment',lambda:deploy(state)),('metrics',metrics),('backup-upload',backups),('commit-import',lambda:changes(state)),('release-import',lambda:releases(state)),('icons',lambda:icons(state)),('purchases',lambda:purchases(state)),('customers',lambda:customers(state)),('analytics',lambda:analytics(state)),('sentry',lambda:sentry(state)),('portraits',lambda:portraits(state)),('reviews',lambda:reviews(state))]:
    try:task()
    except Exception as error:errors.append(label+': '+type(error).__name__)
   temp=STATE/'state.tmp';temp.write_text(json.dumps(state));temp.replace(state_path)

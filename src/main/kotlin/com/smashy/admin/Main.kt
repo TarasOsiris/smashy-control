@@ -25,7 +25,7 @@ private val sessionKey = AttributeKey<String>("owner-session")
 val memberKey = AttributeKey<Long>("member")
 /** What a member ("apps" role) may call: the app log, and marking changes. Everything else is owner-only. */
 private val memberAllowed = listOf(
-    HttpMethod.Get to Regex("/api/(apps|changes|releases|purchases|analytics)"),
+    HttpMethod.Get to Regex("/api/(apps|changes|releases|purchases|analytics|reviews)"),
     HttpMethod.Get to Regex("/api/screens/[a-f0-9]{32}(-t)?\\.jpg"),
     HttpMethod.Post to Regex("/api/changes/\\d+"),
     HttpMethod.Post to Regex("/api/logout"),
@@ -110,11 +110,13 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
     if (screens != null) launch(Dispatchers.IO) {
         while (isActive) { try { screens.prune() } catch (e: Exception) { log.warn("Screenshot cleanup failed ({})",e.javaClass.simpleName) }; delay(3_600_000) }
     }
+    val insights=Insights(store)
     val oauth=OAuth(store,origin)
     val mcp=Mcp(appLog,store,projects,bot,features,secrets,screens)
     routing {
         if(features!=null && vault!=null)featureRoutes(features,account,vault,secureCookies)
         appLogRoutes(appLog,store,screens)
+        insightRoutes(insights)
         oauthRoutes(oauth,store)
         mcpRoutes(mcp,oauth)
         post("/api/recover") {
@@ -246,6 +248,7 @@ fun main(args: Array<String>) {
     if(args.firstOrNull()=="--analytics-import"){println(obj("rows" to AppLog(store).importAnalytics(Json.parseToJsonElement(readln()).jsonObject)));store.close();return}
     if(args.firstOrNull()=="--portraits-import"){println(obj("customers" to AppLog(store).importPortraits(Json.parseToJsonElement(readln()).jsonObject)));store.close();return}
     if(args.firstOrNull()=="--customers-import"){println(obj("events" to AppLog(store).importCustomers(Json.parseToJsonElement(readln()).jsonObject)));store.close();return}
+    if(args.firstOrNull()=="--reviews-import"){AppLog(store);println(obj("rows" to Insights(store).importReviews(Json.parseToJsonElement(readln()).jsonObject)));store.close();return}
     if(args.firstOrNull()=="--app-stores"){println(obj("apps" to AppLog(store).storeIds()));store.close();return}
     if(args.firstOrNull()=="--releases-import"){val events=AppLog(store).importReleases(Json.parseToJsonElement(readln()).jsonObject);println(obj("events" to events));store.close();return}
     if(args.firstOrNull()=="--changes-import"){val added=AppLog(store).import(Json.parseToJsonElement(readln()).jsonObject);println(obj("added" to added));store.close();return}

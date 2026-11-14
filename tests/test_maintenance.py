@@ -464,3 +464,66 @@ class PortraitImportTest(unittest.TestCase):
         self.assertEqual(self.rc_reads,['/projects/projf6cc2c24/customers/%24RCAnonymousID%3Abbb'])
         self.run_import(state,now=1794550000+6*3600+10,known=cache)
         self.assertEqual(self.rc_reads,['/projects/projf6cc2c24/customers/%24RCAnonymousID%3Aaaa'])
+
+
+class ReviewImportTest(unittest.TestCase):
+    def http_json(self,url,headers,data=None,method=None,timeout=30):
+        self.urls.append(url)
+        if url.startswith('https://api.appstoreconnect.apple.com/v1/apps/123/customerReviews'):
+            self.assertEqual(headers['Authorization'],'Bearer asc-token')
+            if 'cursor=2' in url:return {'data':[{'id':'r2','attributes':{'rating':3,'title':'Fine','body':'Slow export','reviewerNickname':'Someone','createdDate':'2026-11-01T10:00:00-07:00','territory':'USA'},'relationships':{'response':{'data':None}}}],'links':{}}
+            return {'data':[{'id':'r1','attributes':{'rating':5,'title':'Great','body':'Love it','reviewerNickname':'Nick Name','createdDate':'2026-11-10T01:19:24-07:00','territory':'UKR'},'relationships':{'response':{'data':{'type':'customerReviewResponses','id':'x'}}}}],
+                    'links':{'next':'https://api.appstoreconnect.apple.com/v1/apps/123/customerReviews?cursor=2'}}
+        if url.startswith('https://androidpublisher.googleapis.com/androidpublisher/v3/applications/com.example.app/reviews'):
+            self.assertEqual(headers['Authorization'],'Bearer play-token')
+            if '&token=' in url:return {'reviews':[{'reviewId':'gp2','authorName':'Other Person','comments':[{'userComment':{'text':'Crashes','starRating':1,'lastModified':{'seconds':'1794000000'},'reviewerLanguage':'uk','appVersionName':'0.1.18'}}]}]}
+            return {'reviews':[{'reviewId':'gp1','authorName':'Some Person','comments':[{'userComment':{'text':'\tNice app ','starRating':4,'lastModified':{'seconds':'1794100000','nanos':5},'reviewerLanguage':'en','appVersionName':'0.1.17','device':'a52'}},{'developerComment':{'text':'Thanks!'}}]},
+                                {'reviewId':'gp-empty','comments':[]}],'tokenPagination':{'nextPageToken':'next page'}}
+        raise AssertionError(url)
+    def download(self,url,limit=0):
+        self.urls.append(url)
+        if 'entity=desktopSoftware' in url:return json.dumps({'results':[]}).encode()
+        counts={'us':(4.5,10,4.0,2),'ua':(0,0,0,0)}.get(url.split('country=')[1],None)
+        if counts is None:return json.dumps({'results':[]}).encode()
+        return json.dumps({'results':[{'trackId':123,'version':'1.11','averageUserRating':counts[0],'userRatingCount':counts[1],'averageUserRatingForCurrentVersion':counts[2],'userRatingCountForCurrentVersion':counts[3]}]}).encode()
+    def run_import(self,state,now):
+        self.sent=sent=[];self.urls=[]
+        def cli(*args,data=None):
+            if args==('--app-stores',):return json.dumps({'apps':[{'id':1,'ascId':'123','playPackage':'com.example.app'},{'id':2,'ascId':'','playPackage':''}]})
+            self.assertEqual(args,('--reviews-import',));sent.append(json.loads(data));return ''
+        with tempfile.TemporaryDirectory() as directory:
+            stores=Path(directory)/'stores.json';stores.write_text(json.dumps({'asc':{},'play':{}}))
+            with patch.object(maintenance,'STORES',stores),patch.object(maintenance,'cli',side_effect=cli),patch.object(maintenance,'http_json',side_effect=self.http_json),patch.object(maintenance,'download',side_effect=self.download), \
+                 patch.object(maintenance,'asc_token',return_value='asc-token'),patch.object(maintenance,'play_token',return_value='play-token') as play,patch.object(maintenance.time,'sleep'):
+                maintenance.reviews(state,now=now)
+                self.play_tokens=play.call_count
+        return sent
+
+    def test_reviews_and_ratings_are_imported_every_six_hours_without_reviewer_names(self):
+        state={}
+        sent=self.run_import(state,now=1794550000)
+        self.assertEqual(len(sent),1);s=sent[0]
+        self.assertEqual(s['app'],1)
+        self.assertEqual(s['reviews'],[
+            {'store':'app_store','id':'r1','at':maintenance.epoch_ms('2026-11-10T01:19:24-07:00'),'rating':5,'title':'Great','body':'Love it','territory':'UKR','language':'','version':'','responded':True},
+            {'store':'app_store','id':'r2','at':maintenance.epoch_ms('2026-11-01T10:00:00-07:00'),'rating':3,'title':'Fine','body':'Slow export','territory':'USA','language':'','version':'','responded':False},
+            {'store':'play','id':'gp1','at':1794100000000,'rating':4,'title':'','body':'Nice app','territory':'','language':'en','version':'0.1.17','responded':True},
+            {'store':'play','id':'gp2','at':1794000000000,'rating':1,'title':'','body':'Crashes','territory':'','language':'uk','version':'0.1.18','responded':False}])
+        self.assertNotIn('Name',json.dumps(s));self.assertNotIn('Person',json.dumps(s))
+        self.assertIn('https://androidpublisher.googleapis.com/androidpublisher/v3/applications/com.example.app/reviews?maxResults=100&token=next%20page',self.urls)
+        # Storefronts without the app are skipped, and an average with no ratings behind it is no rating.
+        self.assertEqual(s['ratings'],[{'platform':'ios','country':'us','day':'2026-11-13','rating':4.5,'count':10,'version':'1.11','versionRating':4.0,'versionCount':2},
+                                       {'platform':'ios','country':'ua','day':'2026-11-13','rating':None,'count':0,'version':'1.11','versionRating':None,'versionCount':0}])
+        self.assertEqual(self.play_tokens,1)
+        # Within six hours nothing runs.
+        self.assertEqual(self.run_import(state,now=1794550000+6*3600-10),[]);self.assertEqual(self.urls,[])
+        self.assertEqual(len(self.run_import(state,now=1794550000+6*3600)),1)
+
+    def test_a_failing_store_is_reported_after_the_others_import(self):
+        working=self.http_json
+        def broken(url,headers,data=None,method=None,timeout=30):
+            if 'appstoreconnect' in url:raise maintenance.urllib.error.URLError('down')
+            return working(url,headers,data,method,timeout)
+        self.http_json=broken
+        with self.assertRaisesRegex(RuntimeError,'App Store 123'):self.run_import({},now=1794550000)
+        self.assertEqual([r['id'] for r in self.sent[0]['reviews']],['gp1','gp2']);self.assertEqual(len(self.sent[0]['ratings']),2)
