@@ -69,6 +69,22 @@ export function deviceName(device: string | undefined, os: string | undefined) {
   return device
 }
 
+/**
+ * Customers about to stop paying: renewal turned off while access runs, a failing payment, or a trial cancelled before
+ * it converts. `ends` is when access ends (0 when RevenueCat gives no date); `monthly` is what the plan is worth a month.
+ */
+export function atRisk(c: Customer): { reason: string; ends: number; monthly: number } | null {
+  const plan = currentPlan(c), ends = Number(plan?.periodEndsAt || plan?.endsAt) || 0
+  const monthly = plan ? monthlyValue(plan) : 0
+  if (c.status === "in_grace_period" || c.status === "in_billing_retry") return { reason: "Payment failing", ends, monthly }
+  if (plan?.autoRenew === "will_not_renew" && c.status === "active") return { reason: "Turned off renewal", ends, monthly }
+  if (plan?.autoRenew === "will_not_renew" && c.status === "trialing") return { reason: "Cancelled the trial", ends, monthly }
+  return null
+}
+const MONTHS: Record<string, number> = { week: 12 / 52, month: 1, "2 months": 2, "3 months": 3, "6 months": 6, year: 12 }
+/** A subscription's price per month: a yearly $39.98 plan is worth $3.33 a month. */
+export function monthlyValue(plan: RcSubscription) { return (Number(plan.usd) || 0) / (MONTHS[plan.period] ?? 1) }
+
 /** Paying now: subscribed (even if cancelled but still running), in a billing retry or bought for good. */
 export const isPaying = (c: Customer) => c.spent > 0 && c.status !== "expired"
 
@@ -207,6 +223,8 @@ export function overview(list: Customer[], now = Date.now()) {
     attributed: list.filter((c) => acquisition(c).known).length,
     withErrors: list.filter((c) => (c.sentry?.issues?.length ?? 0) > 0).length,
     crashed: list.filter((c) => (c.sentry?.issues ?? []).some((i) => i.unhandled || i.level === "fatal")).length,
+    atRisk: list.filter((c) => atRisk(c)).length,
+    atRiskMonthly: list.reduce((n, c) => n + (atRisk(c)?.monthly ?? 0), 0),
   }
 }
 

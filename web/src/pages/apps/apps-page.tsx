@@ -18,6 +18,8 @@ import { AppFormDialog } from "./app-form"
 import { isPaying } from "@/lib/customers"
 import { CustomersTab } from "./customers"
 import { DailyLog, LogToolbar } from "./log"
+import { KpiStrip, TestingTab, VersionsTab } from "./versions"
+import { testingQueue } from "@/lib/versions"
 import { useState } from "react"
 
 function RefreshButton() {
@@ -122,8 +124,10 @@ function LinkButton({ url, label, icon, text }: { url: string; label: string; ic
 function AppDetail({ app, data }: { app: App; data: AppsData }) {
   const { isOwner } = useSession(), { params } = useRoute()
   const { platform, view, set } = useLogParams(app.platformKeys), ids = new Set([app.id]), analytics = useAnalytics().data
-  // The owner also sees the app's customers; members see only the log.
-  const tab = isOwner && params.get("tab") === "customers" ? "customers" : "log"
+  // Everyone sees the log, versions and the testing queue; only the owner sees the app's customers.
+  const asked = params.get("tab") ?? "log"
+  const tab = asked === "versions" || asked === "testing" || (isOwner && asked === "customers") ? asked : "log"
+  const waiting = testingQueue(data, app).length
   const customers = useCustomers(app.id, isOwner).data?.customers
   const paying = customers?.filter(isPaying).length
   const actions = (
@@ -145,16 +149,19 @@ function AppDetail({ app, data }: { app: App; data: AppsData }) {
   return (
     <>
       <PageHeader title={app.name} icon={<AppIcon app={app} className="size-11" />} actions={actions} />
-      {isOwner ? (
-        <Tabs value={tab} onValueChange={(t) => navigate(href("apps", { app: app.slug, tab: t === "customers" ? "customers" : undefined }))} className="gap-4">
-          <TabsList variant="line" aria-label={`${app.name} sections`}>
-            <TabsTrigger value="log">Log</TabsTrigger>
-            <TabsTrigger value="customers">Customers{paying !== undefined && <span className="text-xs tabular-nums text-muted-foreground">{paying}</span>}</TabsTrigger>
-          </TabsList>
-          <TabsContent value="log">{log}</TabsContent>
-          <TabsContent value="customers"><CustomersTab app={app} /></TabsContent>
-        </Tabs>
-      ) : log}
+      <KpiStrip app={app} data={data} analytics={analytics} />
+      <Tabs value={tab} onValueChange={(t) => navigate(href("apps", { app: app.slug, tab: t === "log" ? undefined : t }))} className="gap-4">
+        <TabsList variant="line" aria-label={`${app.name} sections`}>
+          <TabsTrigger value="log">Log</TabsTrigger>
+          <TabsTrigger value="versions">Versions</TabsTrigger>
+          <TabsTrigger value="testing">Testing{waiting > 0 && <span className="text-xs tabular-nums text-muted-foreground">{waiting}</span>}</TabsTrigger>
+          {isOwner && <TabsTrigger value="customers">Customers{paying !== undefined && <span className="text-xs tabular-nums text-muted-foreground">{paying}</span>}</TabsTrigger>}
+        </TabsList>
+        <TabsContent value="log">{log}</TabsContent>
+        <TabsContent value="versions"><VersionsTab app={app} data={data} analytics={analytics} /></TabsContent>
+        <TabsContent value="testing"><TestingTab app={app} data={data} /></TabsContent>
+        {isOwner && <TabsContent value="customers"><CustomersTab app={app} /></TabsContent>}
+      </Tabs>
     </>
   )
 }

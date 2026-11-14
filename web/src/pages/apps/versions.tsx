@@ -1,0 +1,183 @@
+import { useState } from "react"
+import { ArrowDown, ArrowUp, Check, ChevronDown, ExternalLink, FlaskConical, Package } from "lucide-react"
+import { PLATFORMS, STORES, statusLabel, statusTone, TRACKS, type App, type AppsData } from "@/lib/applog"
+import { money, number, plural, time } from "@/lib/format"
+import type { Analytics } from "@/lib/health"
+import { cn } from "@/lib/utils"
+import { appKpis, buildLabel, byBuild, testingQueue, versionsOf, type Kpi, type Rating, type VersionInfo } from "@/lib/versions"
+import { Button } from "@/components/ui/button"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
+import { PlatformChip, StatusPill } from "@/components/chips"
+import { GuideCard, HealthDetails, TypeBadge, useMark } from "./log"
+
+/* ---------- Headline figures ---------- */
+
+function figure(k: Kpi) {
+  if (k.value === null) return "—"
+  if (k.format === "money") return money(k.value, "USD")
+  if (k.format === "percent") return `${(k.value * 100).toFixed(k.value >= 0.9995 ? 0 : 1)}%`
+  if (k.format === "rating") return `${k.value.toFixed(1)} ★`
+  return number(k.value)
+}
+
+/** The app at a glance: recurring revenue, the last week's revenue and subscribers, rating and crash-free users per platform. */
+export function KpiStrip({ app, data, analytics, ratings }: { app: App; data: AppsData; analytics?: Analytics; ratings?: Rating[] }) {
+  const kpis = appKpis(data, app, analytics, ratings)
+  if (!kpis.length) return null
+  return (
+    <dl className="kpi-strip mb-5 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+      {kpis.map((k) => (
+        <div key={k.key} data-kpi={k.key} className="rounded-lg border bg-card px-3 py-2">
+          <dt className="truncate text-xs text-muted-foreground" title={k.label}>{k.label}</dt>
+          <dd className="mt-0.5 text-lg font-semibold tabular-nums">{figure(k)}</dd>
+          {(k.change != null || k.note) && (
+            <dd className="flex flex-wrap items-center gap-x-1 text-xs text-muted-foreground">
+              {k.change != null && (
+                <span className={cn("inline-flex items-center font-medium tabular-nums", k.change > 0 ? "text-emerald-700 dark:text-emerald-300" : k.change < 0 ? "text-destructive" : "")}>
+                  {k.change > 0 ? <ArrowUp className="size-3" /> : k.change < 0 ? <ArrowDown className="size-3" /> : null}{Math.abs(Math.round(k.change * 100))}%
+                </span>
+              )}
+              {k.note && <span>{k.note}</span>}
+            </dd>
+          )}
+        </div>
+      ))}
+    </dl>
+  )
+}
+
+/* ---------- Versions ---------- */
+
+function storeLine(v: VersionInfo) {
+  // The newest entry per store and track says where the version stands.
+  const seen = new Set<string>()
+  return v.releases.filter((r) => { const key = `${r.store}/${r.track}`; if (seen.has(key)) return false; seen.add(key); return true })
+}
+
+function VersionCard({ v, app, open }: { v: VersionInfo; app: App; open: boolean }) {
+  const [showChanges, setShowChanges] = useState(open)
+  const marked = v.changes.filter((c) => c.marked).length
+  return (
+    <li data-version={`${v.platform}-${v.version}`} className="version-card rounded-lg border bg-card p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="text-base font-semibold tabular-nums">{v.version}</h3>
+        <PlatformChip platform={v.platform} />
+        {v.live && <StatusPill tone="live">Live</StatusPill>}
+        <span className="text-xs text-muted-foreground">first build {time(v.first)}</span>
+      </div>
+      <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm">
+        {storeLine(v).map((r) => (
+          <span key={r.id} className="inline-flex items-center gap-1.5">
+            <span className="text-muted-foreground">{r.store === "play" ? TRACKS[r.track] ?? r.track : STORES[r.store] ?? r.store}{r.build && <span className="tabular-nums"> ({r.build})</span>}</span>
+            <StatusPill tone={statusTone(r.status, r)}>{statusLabel(r.status)}</StatusPill>
+            {r.url && <a href={r.url} target="_blank" rel="noopener noreferrer" className="text-muted-foreground hover:text-foreground" aria-label="Open in the store console"><ExternalLink className="size-3.5" /></a>}
+          </span>
+        ))}
+      </div>
+      {v.health && <HealthDetails h={v.health} app={app} />}
+      <Collapsible open={showChanges} onOpenChange={setShowChanges} className="mt-3 border-t pt-2">
+        <CollapsibleTrigger className="group flex w-full items-center gap-2 text-left text-sm">
+          <span className="font-medium">{v.changes.length ? plural(v.changes.length, "change") : "No changes found"}</span>
+          {v.changes.length > 0 && <span className="text-xs text-muted-foreground">{v.previous ? `since ${v.previous}` : "in the two months before"}{marked ? ` · ${marked} checked` : ""}</span>}
+          {v.changes.length > 0 && <ChevronDown className="ml-auto size-4 text-muted-foreground transition-transform group-data-[state=open]:rotate-180" />}
+        </CollapsibleTrigger>
+        {v.changes.length > 0 && (
+          <CollapsibleContent>
+            <ul className="mt-2 grid gap-1.5 text-sm">
+              {v.changes.map((c) => (
+                <li key={c.id} className="flex items-start gap-2">
+                  <TypeBadge type={c.type} />
+                  <a href={c.url || undefined} target="_blank" rel="noopener noreferrer" className={cn("min-w-0 flex-1 leading-snug hover:underline", c.marked && "text-muted-foreground")}>{c.title}</a>
+                  {c.marked && <Check className="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-label="Checked" />}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-2 text-xs text-muted-foreground">Matched by commit time: commits made before the version’s first build and after the previous version’s.</p>
+          </CollapsibleContent>
+        )}
+      </Collapsible>
+      {v.events.length > 0 && (
+        <Collapsible className="mt-2">
+          <CollapsibleTrigger className="group flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground">Store history ({v.events.length})<ChevronDown className="size-3.5 transition-transform group-data-[state=open]:rotate-180" /></CollapsibleTrigger>
+          <CollapsibleContent>
+            <ol className="mt-1.5 grid gap-1 text-xs">
+              {v.events.map((e) => (
+                <li key={e.id} className="flex flex-wrap gap-x-2"><span className="w-32 shrink-0 tabular-nums text-muted-foreground">{e.dated === 1 ? time(e.at) : `≈ ${time(e.at)}`}</span>
+                  <span>{e.store === "play" ? TRACKS[e.track] ?? e.track : STORES[e.store] ?? e.store}{e.build && ` (${e.build})`}: {statusLabel(e.status)}</span></li>
+              ))}
+            </ol>
+          </CollapsibleContent>
+        </Collapsible>
+      )}
+    </li>
+  )
+}
+
+/** Every version of the app per platform: where it stands in each store, what went into it and how it is doing. */
+export function VersionsTab({ app, data, analytics }: { app: App; data: AppsData; analytics?: Analytics }) {
+  const platforms = app.platformKeys.filter((p) => data.releases.some((r) => r.appId === app.id && r.platform === p))
+  const [platform, setPlatform] = useState(platforms[0] ?? app.platformKeys[0])
+  const versions = versionsOf(data, app, platform, analytics)
+  return (
+    <div className="versions-tab">
+      {platforms.length > 1 && (
+        <ToggleGroup type="single" variant="outline" size="sm" value={platform} onValueChange={(v) => v && setPlatform(v)} aria-label="Platform" className="mb-3">
+          {platforms.map((p) => <ToggleGroupItem key={p} value={p}>{PLATFORMS[p] ?? p}</ToggleGroupItem>)}
+        </ToggleGroup>
+      )}
+      {versions.length ? <ul className="grid gap-3">{versions.map((v, i) => <VersionCard key={v.version} v={v} app={app} open={i === 0} />)}</ul> : (
+        <Empty className="border"><EmptyHeader><EmptyTitle>No versions yet</EmptyTitle>
+          <EmptyDescription>Versions appear once the store import finds builds: add the App Store ID, Google Play package or appcast in the app’s settings.</EmptyDescription></EmptyHeader></Empty>
+      )}
+    </div>
+  )
+}
+
+/* ---------- Testing ---------- */
+
+function MarkButton({ id }: { id: number }) {
+  const mark = useMark(id)
+  return <Button size="sm" variant="outline" disabled={mark.isPending} onClick={() => mark.mutate(true)}><Check />Mark checked</Button>
+}
+
+/** Changes with a testing guide that nobody has checked yet, grouped by the first build that should carry them. */
+export function TestingTab({ app, data }: { app: App; data: AppsData }) {
+  const groups = byBuild(testingQueue(data, app))
+  if (!groups.length) return (
+    <Empty className="border"><EmptyHeader><EmptyTitle>Nothing waiting to be checked</EmptyTitle>
+      <EmptyDescription>Changes with a “How to test” guide show here until someone marks them checked.</EmptyDescription></EmptyHeader></Empty>
+  )
+  const total = groups.reduce((n, g) => n + g.items.length, 0)
+  return (
+    <div className="testing-tab grid gap-4">
+      <p className="text-sm text-muted-foreground">{plural(total, "change")} with a testing guide that nobody has checked yet, newest first, by the first build made after each commit.</p>
+      {groups.map((g) => (
+        <section key={g.build?.id ?? "none"} data-build={g.build ? buildLabel(g.build) : "none"} className="test-group">
+          <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold">
+            {g.build ? <Package className="size-4 text-muted-foreground" /> : <FlaskConical className="size-4 text-muted-foreground" />}
+            {g.build ? <>In {buildLabel(g.build)} <PlatformChip platform={g.build.platform} /><span className="font-normal text-muted-foreground">{time(g.build.created)}</span></> : "Not in a build yet"}
+            <span className="font-normal text-muted-foreground">· {g.items.length}</span>
+          </h3>
+          <ul className="grid gap-2">
+            {g.items.map(({ change: c, guide, platforms }) => (
+              <li key={c.id} data-test={c.id} className="test-item rounded-lg border bg-card p-3">
+                <div className="flex flex-wrap items-start gap-2">
+                  <TypeBadge type={c.type} />
+                  <a href={c.url || undefined} target="_blank" rel="noopener noreferrer" className="min-w-0 flex-1 font-medium leading-snug hover:underline">{c.title}</a>
+                  <MarkButton id={c.id} />
+                </div>
+                <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                  {platforms.map((p) => <PlatformChip key={p} platform={p} />)}
+                  <span>{time(c.at)}</span>{c.author && <span>{c.author}</span>}
+                </div>
+                <GuideCard guide={guide} />
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+    </div>
+  )
+}

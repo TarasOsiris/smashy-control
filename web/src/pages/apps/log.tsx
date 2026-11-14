@@ -69,7 +69,7 @@ export const RC_STORES: Record<string, string> = { app_store: "App Store", mac_a
 export const flag = (code: string) => /^[A-Z]{2}$/.test(code) ? String.fromCodePoint(...[...code].map((c) => 0x1f1a5 + c.charCodeAt(0))) : ""
 export function countryName(code: string) { try { return new Intl.DisplayNames(undefined, { type: "region" }).of(code) ?? code } catch { return code } }
 
-function TypeBadge({ type }: { type: string }) {
+export function TypeBadge({ type }: { type: string }) {
   const [label, Icon, tint] = TYPES[type] ?? TYPES.feature
   return <TypeChip icon={<Icon />} label={label} className={tint} />
 }
@@ -83,7 +83,7 @@ function AppTag({ app }: { app?: App }) {
   return <a href={href("apps", { app: app.slug })} className="app-tag inline-flex items-center gap-1.5 font-medium text-foreground hover:underline"><AppIcon app={app} className="size-4 rounded text-[7px]" />{app.name}</a>
 }
 
-function useMark(id: number) {
+export function useMark(id: number) {
   const client = useQueryClient(), toast = useToast()
   return useMutation({
     mutationFn: (marked: boolean) => api(`/api/changes/${id}`, { method: "POST", body: { marked } }),
@@ -120,7 +120,7 @@ function Row({ at, node, tint, children, last, approx, label }: { at: number | n
 }
 
 /** The commit's "How to test" section, laid out for a tester: where to go, what to prepare, the steps, what should happen. */
-function GuideCard({ guide }: { guide: TestGuide }) {
+export function GuideCard({ guide }: { guide: TestGuide }) {
   const section = (Icon: LucideIcon, title: string, children: ReactNode) => (
     <div className="grid grid-cols-[1rem_minmax(0,1fr)] gap-x-2">
       <Icon className="mt-0.5 size-4 text-muted-foreground" />
@@ -276,7 +276,11 @@ function HealthBlock({ e, app, data, analytics }: { e: MergedRelease; app?: App;
   if (!analytics || !app) return null
   if (e.store === "direct" && data.releases.some((r) => r.appId === e.appId && r.store === "app_store" && r.platform === "mac" && plainVersion(r.version) === plainVersion(e.version))) return null
   const h = releaseHealth(analytics, e.appId, e.platforms, e.version)
-  if (!h) return null
+  return h ? <HealthDetails h={h} app={app} /> : null
+}
+
+/** A version's people and failures (PostHog) and crash-free users (Sentry), as on release cards. */
+export function HealthDetails({ h, app }: { h: ReleaseHealth; app: App }) {
   const where = h.platforms.map((p) => PLATFORMS[p] ?? p).join(" and ")
   return (
     <div className="release-health mt-2.5 grid gap-1.5 border-t border-emerald-500/20 pt-2.5 text-sm">

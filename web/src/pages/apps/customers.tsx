@@ -6,8 +6,7 @@ import { ApiError } from "@/lib/api"
 import { customerName, customerUrl, productName, type App, type CustomerEvent } from "@/lib/applog"
 import {
   acquisition, activitySeries, breakdown, currentPlan, customerHref, customerState, deviceName, eventLabel, firstSeen, isPaying, journey, lastActive, overview, platformName, posthogCustomerLink, sentryCustomerLink, sentryIssueLink, shortDate, utcDay,
-  type Customer, type CustomerIssue, type CustomerLinks, type JourneyItem, type Session,
-} from "@/lib/customers"
+  type Customer, type CustomerIssue, type CustomerLinks, type JourneyItem, type Session, atRisk } from "@/lib/customers"
 import { clock, dayLabel, money, number, plural, relative, time } from "@/lib/format"
 import { isFailure } from "@/lib/health"
 import { useCustomer, useCustomers } from "@/lib/queries"
@@ -152,7 +151,7 @@ function RankedBars({ rows }: { rows: { key: string; label: ReactNode; value: nu
 
 /* ---------- The list ---------- */
 
-type Filter = "paying" | "trials" | "lapsed" | "all"
+type Filter = "paying" | "risk" | "trials" | "lapsed" | "all"
 type Sort = "spent" | "active" | "newest" | "errors"
 const SORTS: Record<Sort, [string, (a: Customer, b: Customer) => number]> = {
   spent: ["Most spent", (a, b) => b.spent - a.spent || lastActive(b) - lastActive(a)],
@@ -163,6 +162,7 @@ const SORTS: Record<Sort, [string, (a: Customer, b: Customer) => number]> = {
 const errorCount = (c: Customer) => (c.sentry?.issues ?? []).reduce((n, i) => n + (Number(i.events) || 0), 0)
 function matches(c: Customer, filter: Filter) {
   if (filter === "paying") return isPaying(c)
+  if (filter === "risk") return atRisk(c) !== null
   if (filter === "trials") return c.status === "trialing"
   if (filter === "lapsed") return c.status === "expired" && c.spent > 0
   return true
@@ -185,7 +185,7 @@ function CustomerRow({ app, c }: { app: App; c: Customer }) {
   const state = customerState(c), plan = currentPlan(c), rc = c.revenuecat, buy = rc?.purchases?.[0]
   const product = productName(plan?.product || buy?.product || "", app.name), store = plan?.store || buy?.store || ""
   const country = rc?.country || ""
-  const seen = lastActive(c)
+  const seen = lastActive(c), risk = atRisk(c)
   return (
     <li>
       <a href={customerHref(app.slug, c.id)} data-customer={c.id} className="customer-item grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-4 py-3 transition-colors hover:bg-muted/40 md:grid-cols-[minmax(0,1fr)_6rem_6rem_5.5rem]">
@@ -201,6 +201,7 @@ function CustomerRow({ app, c }: { app: App; c: Customer }) {
             {store && <span>{RC_STORES[store] ?? store}</span>}
             {rc?.platform && <span>{platformName(rc.platform)}{rc.appVersion && ` · ${rc.appVersion}`}</span>}
             {state.note && <span>{state.note}</span>}
+            {risk && <span className="at-risk font-medium text-amber-700 dark:text-amber-300">{risk.reason}{risk.monthly > 0 && ` · ${money(risk.monthly, "USD")}/month`}</span>}
             <ErrorBadge c={c} />
           </span>
         </span>
@@ -229,9 +230,10 @@ function Overview({ list }: { list: Customer[] }) {
   const figure = (b: { customers: number; revenue: number }) => <>{plural(b.customers, "customer")} · {money(b.revenue, "USD")}</>
   return (
     <>
-      <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+      <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
         <Stat label="Customers who paid" value={number(o.paying)} note={`${money(o.revenue, "USD")} in total`} />
         <Stat label="Subscribed now" value={number(o.subscribers)} note={o.trials ? `and ${number(o.trials)} in a trial` : "no one in a trial"} />
+        <Stat label="At risk" value={number(o.atRisk)} note={o.atRisk ? `${money(o.atRiskMonthly, "USD")} a month at stake` : "no one is about to lapse"} />
         <Stat label="Used the app this week" value={number(o.active)} note={`of ${plural(list.length, "customer")}`} />
         <Stat label="Came from ads" value={number(o.fromAds)} note={o.attributed ? `${Math.round((o.fromAds / Math.max(1, o.attributed)) * 100)}% of ${number(o.attributed)} with a known source` : "no attribution data"} />
         <Stat label="Hit an error" value={number(o.withErrors)} note={o.crashed ? `${number(o.crashed)} had a crash` : "no crashes"} />
@@ -266,7 +268,9 @@ export function CustomersTab({ app }: { app: App }) {
       <EmptyDescription>Customers appear here once they pay or start a trial. The host collects them hourly from RevenueCat, with their activity from PostHog and errors from Sentry.</EmptyDescription></EmptyHeader></Empty>
   )
   const needle = search.trim().toLowerCase()
-  const shown = customers.filter((c) => matches(c, filter) && (!needle || c.id.toLowerCase().includes(needle) || customerName(c.id).toLowerCase().includes(needle))).sort(SORTS[sort][1])
+  // At-risk customers read soonest-ending first, whatever the sort says.
+  const soonest = (a: Customer, b: Customer) => (atRisk(a)?.ends || Infinity) - (atRisk(b)?.ends || Infinity)
+  const shown = customers.filter((c) => matches(c, filter) && (!needle || c.id.toLowerCase().includes(needle) || customerName(c.id).toLowerCase().includes(needle))).sort(filter === "risk" ? soonest : SORTS[sort][1])
   const count = (f: Filter) => customers.filter((c) => matches(c, f)).length
   return (
     <div className="customers-tab">
@@ -275,11 +279,12 @@ export function CustomersTab({ app }: { app: App }) {
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <ToggleGroup type="single" variant="outline" size="sm" value={filter} onValueChange={(v) => v && setFilter(v as Filter)} aria-label="Show">
           <ToggleGroupItem value="paying">Paying {count("paying")}</ToggleGroupItem>
+          <ToggleGroupItem value="risk">At risk {count("risk")}</ToggleGroupItem>
           <ToggleGroupItem value="trials">Trials {count("trials")}</ToggleGroupItem>
           <ToggleGroupItem value="lapsed">Lapsed {count("lapsed")}</ToggleGroupItem>
           <ToggleGroupItem value="all">All {customers.length}</ToggleGroupItem>
         </ToggleGroup>
-        <Select value={sort} onValueChange={(v) => setSort(v as Sort)}>
+        <Select value={sort} onValueChange={(v) => setSort(v as Sort)} disabled={filter === "risk"}>
           <SelectTrigger size="sm" aria-label="Sort"><SelectValue /></SelectTrigger>
           <SelectContent>{(Object.keys(SORTS) as Sort[]).map((s) => <SelectItem key={s} value={s}>{SORTS[s][0]}</SelectItem>)}</SelectContent>
         </Select>
