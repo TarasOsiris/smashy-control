@@ -1,0 +1,107 @@
+import { describe, expect, it } from "vitest"
+import { acquisition, activitySeries, breakdown, customerState, eventLabel, journey, overview, sentryCustomerLink, sentryIssueLink, sessionsOf, type Customer, type RecentEvent } from "@/lib/customers"
+import type { CustomerEvent } from "@/lib/applog"
+
+const D = 86400000, NOW = Date.UTC(2026, 10, 14, 15)
+const sub = (extra: Record<string, unknown> = {}) => ({ product: "Yearly", period: "year", store: "app_store", status: "active", autoRenew: "will_renew", startsAt: NOW - 30 * D, periodStartsAt: NOW - 30 * D, periodEndsAt: NOW + 5 * D, endsAt: NOW + 5 * D, access: true, usd: 20, country: "US", offering: "", ...extra })
+function customer(extra: Partial<Customer> = {}, rc: Record<string, unknown> = {}): Customer {
+  return { id: "$RCAnonymousID:abc", status: "active", spent: 20, updated: NOW, posthog: null, sentry: null, revenuecat: { firstSeen: NOW - 40 * D, lastSeen: NOW - D, appVersion: "1.0", country: "US", platform: "iOS", platformVersion: "", entitlements: [], attributes: {}, aliases: [], subscriptions: [sub()], purchases: [], experiment: null, ...rc }, ...extra }
+}
+
+describe("customer state", () => {
+  it("names what the customer is now and what happens next", () => {
+    expect(customerState(customer())).toMatchObject({ label: "Subscriber", tone: "live", note: expect.stringMatching(/^renews /) })
+    expect(customerState(customer({}, { subscriptions: [sub({ autoRenew: "will_not_renew" })] }))).toMatchObject({ label: "Cancelled", tone: "pending", note: expect.stringMatching(/^access until /) })
+    expect(customerState(customer({ status: "trialing", spent: 0 }))).toMatchObject({ label: "In trial", tone: "ready", note: expect.stringMatching(/^pays /) })
+    expect(customerState(customer({ status: "trialing", spent: 0 }, { subscriptions: [sub({ autoRenew: "will_not_renew" })] })).label).toBe("Trial cancelled")
+    expect(customerState(customer({ status: "in_billing_retry" })).tone).toBe("bad")
+    expect(customerState(customer({ status: "expired" }, { subscriptions: [sub({ access: false })] })).label).toBe("Lapsed")
+    expect(customerState(customer({ status: "expired", spent: 0 }, { subscriptions: [sub({ access: false })] })).label).toBe("Trial ended")
+    expect(customerState(customer({ status: "purchase" }, { subscriptions: [], purchases: [{ product: "Pro Lifetime", store: "app_store", at: NOW, usd: 7, status: "owned", country: "FR", offering: "" }] }))).toMatchObject({ label: "Bought", note: expect.stringMatching(/^on Nov 14/) })
+  })
+})
+
+describe("acquisition", () => {
+  it("takes RevenueCat attribution first, then the app's own Apple Search Ads lookup", () => {
+    const ads = acquisition(customer({}, { attributes: { $mediaSource: "Apple Search Ads", $campaign: "Captions Bro Ukraine", $adGroup: "Discovery", $keyword: "субтитри", $conversionType: "Download" } }))
+    expect(ads).toMatchObject({ source: "Apple Search Ads", ads: true, known: true })
+    expect(ads.details).toEqual([["Campaign", "Captions Bro Ukraine"], ["Ad group", "Discovery"], ["Keyword", "субтитри"], ["Install", "New download"]])
+    expect(acquisition(customer({ posthog: { firstSeen: 0, lastSeen: 0, events: 0, days: 0, sessions: 0, properties: { asa_attributed: "true", asa_campaign_id: "123" } } }))).toMatchObject({ source: "Apple Search Ads", ads: true, details: [["Campaign ID", "123"]] })
+    expect(acquisition(customer({ posthog: { firstSeen: 0, lastSeen: 0, events: 0, days: 0, sessions: 0, properties: { asa_attributed: "false" } } }))).toMatchObject({ source: "Organic", ads: false, known: true })
+    expect(acquisition(customer({}, { attributes: { $mediaSource: "organic" } })).ads).toBe(false)
+    expect(acquisition(customer())).toMatchObject({ source: "Unknown", known: false })
+  })
+})
+
+describe("sessions", () => {
+  const e = (at: number, event: string, session = "", screen = "", detail: Record<string, string> = {}): RecentEvent => [at, event, session, "1.1", screen, detail]
+  it("groups events by session, keeps loose events together within 30 minutes and collapses repeats", () => {
+    const sessions = sessionsOf([
+      e(NOW, "export_failed", "b", "Export"), e(NOW - 1000, "export_failed", "b", "Export"), e(NOW - 2000, "$screen", "b", "Export"), e(NOW - 3000, "$screen", "b", "Editor"),
+      e(NOW - 2 * 3600000, "mcp_tool_called"), e(NOW - 2 * 3600000 + 60000, "mcp_tool_called"), e(NOW - 5 * 3600000, "mcp_tool_called"),
+      e(NOW - D, "project_created", "a", "Projects"),
+    ])
+    expect(sessions.map((s) => s.id || "loose")).toEqual(["b", "loose", "loose", "a"])
+    const [b, loose] = sessions
+    expect(b.screens).toEqual(["Editor", "Export"])
+    expect(b.failures).toBe(2)
+    expect(b.steps.map((x) => [x.event, x.screen, x.count])).toEqual([["$screen", "Editor", 1], ["$screen", "Export", 1], ["export_failed", "", 2]])
+    expect(loose.steps).toMatchObject([{ event: "mcp_tool_called", count: 2 }])
+    expect(loose.end - loose.start).toBe(60000)
+  })
+
+  it("reads events as sentences", () => {
+    expect(eventLabel("teleprompter_recording_completed")).toBe("Teleprompter recording completed")
+    expect(eventLabel("$screen", "Editor")).toBe("Opened Editor")
+    expect(eventLabel("mcp_tool_called")).toBe("MCP tool called")
+    expect(eventLabel("$exception")).toBe("Exception")
+  })
+})
+
+describe("journey", () => {
+  it("merges payments, sessions and errors by day, newest first", () => {
+    const issue = { id: "77", shortId: "APP-1", title: "SIGSEGV", level: "fatal", unhandled: true, platform: "android", events: 3, firstSeen: NOW - 2 * D, lastSeen: NOW - D + 3600000, versions: ["1.1"] }
+    const c = customer({
+      posthog: { firstSeen: NOW - 10 * D, lastSeen: NOW, events: 3, days: 2, sessions: 2, recent: [[NOW - 60000, "export_started", "s", "1.1", "", {}], [NOW - 3 * D, "project_created", "t", "1.0", "", {}]] },
+      sentry: { issues: [issue], days: [[new Date(NOW - D).toISOString().slice(0, 10), "77", 2], [new Date(NOW - D).toISOString().slice(0, 10), "77", 1], [new Date(NOW - 2 * D).toISOString().slice(0, 10), "77", 1], ["2026-01-01", "missing", 4]] },
+    })
+    const events = [{ id: 1, appId: 1, at: NOW - 9 * D, kind: "trial", project: "p", customer: c.id, product: "Yearly", period: "year", store: "app_store", country: "US", usd: 0, amount: 0, currency: "USD" }] as CustomerEvent[]
+    const days = journey(c, events)
+    const flat = days.flatMap((d) => d.items.map((x) => x.kind))
+    expect(flat).toEqual(["session", "error", "error", "session", "payment", "seen"])
+    const errors = days.flatMap((d) => d.items).filter((x) => x.kind === "error")
+    // Two rows for one issue on one day add up; the day's time is the issue's last or first time when it falls on that day.
+    expect(errors.map((x) => x.kind === "error" && [x.count, x.at, x.exact])).toEqual([[3, issue.lastSeen, true], [1, issue.firstSeen, true]])
+    expect(days[0].items[0].at).toBe(NOW - 60000)
+  })
+})
+
+describe("charts and overview", () => {
+  it("fills days without activity and ends today", () => {
+    const series = activitySeries([[new Date(NOW).toISOString().slice(0, 10), 5, 1], [new Date(NOW - 2 * D).toISOString().slice(0, 10), 3, 2]], 4, NOW)
+    expect(series.map((d) => d.events)).toEqual([0, 3, 0, 5])
+    expect(series[3].day).toBe(new Date(NOW).toISOString().slice(0, 10))
+  })
+
+  it("folds small groups into Other and adds up spend", () => {
+    const list = ["US", "US", "DE", "FR", "UA", "PL", "GB", "IT"].map((country, i) => customer({ id: String(i), spent: 10 }, { country }))
+    const rows = breakdown(list, (c) => c.revenuecat?.country ?? "", 4)
+    expect(rows.map((r) => [r.label, r.customers, r.revenue])).toEqual([["US", 2, 20], ["DE", 1, 10], ["FR", 1, 10], ["Other", 4, 40]])
+  })
+
+  it("counts paying, subscribed, active, attributed and crashed customers", () => {
+    const crash = { id: "1", shortId: "", title: "", level: "error", unhandled: true, platform: "ios", events: 1, firstSeen: NOW, lastSeen: NOW, versions: [] }
+    const o = overview([
+      customer({}, { attributes: { $mediaSource: "Apple Search Ads" } }),
+      customer({ status: "trialing", spent: 0, sentry: { issues: [crash] } }),
+      customer({ status: "expired", spent: 5 }, { lastSeen: NOW - 30 * D, subscriptions: [sub({ access: false })] }),
+    ], NOW)
+    expect(o).toMatchObject({ paying: 2, revenue: 25, subscribers: 1, trials: 1, active: 2, fromAds: 1, attributed: 1, withErrors: 1, crashed: 1 })
+  })
+
+  it("links to the customer's Sentry issues by user ID or rc_user_id tag", () => {
+    expect(new URL(sentryCustomerLink("$RCAnonymousID:abc")).searchParams.get("query")).toBe('user.id:"$RCAnonymousID:abc" OR rc_user_id:"$RCAnonymousID:abc"')
+    expect(sentryIssueLink("123", "x")).toMatch(/^https:\/\/nineva-studios\.sentry\.io\/issues\/123\/\?query=/)
+    expect(sentryIssueLink("../x", "x")).toBeNull()
+  })
+})

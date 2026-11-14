@@ -258,7 +258,7 @@ export function releaseLines(data: AppsData, app: App) {
 
 /** Which imports have stopped arriving, by how long each normally takes. */
 export function staleImports(imports: Record<string, number> | undefined, now = Date.now()) {
-  const limits: [string, number, string][] = [["commits", 30, "commits"], ["releases", 45, "store releases"], ["purchases", 180, "purchases"], ["analytics", 180, "PostHog analytics"], ["sentry", 180, "Sentry issues"]]
+  const limits: [string, number, string][] = [["commits", 30, "commits"], ["releases", 45, "store releases"], ["purchases", 180, "purchases"], ["analytics", 180, "PostHog analytics"], ["sentry", 180, "Sentry issues"], ["portraits", 180, "customer portraits"]]
   return limits.filter(([key, minutes]) => imports?.[key] && now - imports[key] > minutes * 60000).map(([key, , label]) => ({ key, label, at: imports![key] }))
 }
 

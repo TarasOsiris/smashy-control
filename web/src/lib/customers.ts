@@ -1,0 +1,228 @@
+import type { CustomerEvent, Tone } from "./applog"
+import { localDay } from "./format"
+import { href } from "./router"
+import { isFailure, sqlLink } from "./health"
+
+/**
+ * Customer portraits: what RevenueCat, PostHog and Sentry know about each RevenueCat customer (anyone who started a trial,
+ * subscribed or bought), linked by RevenueCat ID. The host collects them hourly; PostHog covers 180 days and Sentry 90.
+ */
+export type RcSubscription = { product: string; period: string; store: string; status: string; autoRenew: string; startsAt: number; periodStartsAt: number; periodEndsAt: number; endsAt: number; access: boolean; usd: number; country: string; offering: string }
+export type RcPurchase = { product: string; store: string; at: number; usd: number; status: string; country: string; offering: string }
+export type RcDetail = {
+  firstSeen: number; lastSeen: number; appVersion: string; country: string; platform: string; platformVersion: string; entitlements: string[]
+  attributes: Record<string, string>; aliases: string[]; subscriptions: RcSubscription[]; purchases: RcPurchase[]; experiment: { name: string; variant: string } | null
+}
+/** [day (UTC), events, sessions] */
+export type DayActivity = [string, number, number]
+/** [event, count, last time] */
+export type TopEvent = [string, number, number]
+/** [time, event, session ID, app version, screen, properties of the event] */
+export type RecentEvent = [number, string, string, string, string, Record<string, string>]
+export type PosthogActivity = {
+  persons?: string[]; firstSeen: number; lastSeen: number; events: number; days: number; sessions: number; versions?: string[]; device?: string; os?: string; osVersion?: string
+  appVersion?: string; firstVersion?: string; daily?: DayActivity[]; top?: TopEvent[]; recent?: RecentEvent[]; properties?: Record<string, string>
+}
+export type CustomerIssue = { id: string; shortId: string; title: string; level: string; unhandled: boolean; platform: string; events: number; firstSeen: number; lastSeen: number; versions: string[] }
+export type SentryErrors = { issues: CustomerIssue[]; days?: [string, string, number][] }
+export type Customer = { id: string; status: string; spent: number; updated: number; revenuecat: RcDetail | null; posthog: PosthogActivity | null; sentry: SentryErrors | null }
+export type CustomerLinks = { project?: string; posthog?: number; posthogMatched?: number; sentry?: number; sentryMatched?: number }
+export type CustomersData = { customers: Customer[]; links: CustomerLinks }
+export type CustomerData = { customer: Customer; events: CustomerEvent[]; links: CustomerLinks }
+
+export const SENTRY_ORG = "nineva-studios"
+/** The Customers tab of an app, or one customer's portrait in it. */
+export const customerHref = (slug: string, id?: string) => href("apps", { app: slug, tab: "customers", customer: id })
+const DAY = 86400000
+export const utcDay = (ms: number) => new Date(Number(ms)).toISOString().slice(0, 10)
+/** A date with the year when it isn't this year: "Nov 12", "Oct 12, 2027". */
+export const shortDate = (ms: number) => new Date(Number(ms)).toLocaleDateString(undefined, { month: "short", day: "numeric", ...(new Date(Number(ms)).getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {}) })
+
+/** The subscription that decides what a customer has now: one that gives access, else the newest. */
+export function currentPlan(c: Customer): RcSubscription | null {
+  const subs = c.revenuecat?.subscriptions ?? []
+  return subs.find((s) => s.access) ?? subs[0] ?? null
+}
+
+/** What the customer is now, in a word, with the date that matters next. */
+export function customerState(c: Customer): { label: string; tone: Tone; note: string } {
+  const plan = currentPlan(c), ends = plan?.periodEndsAt || plan?.endsAt || 0, cancelled = plan?.autoRenew === "will_not_renew"
+  switch (c.status) {
+    case "trialing": return cancelled ? { label: "Trial cancelled", tone: "pending", note: ends ? `ends ${shortDate(ends)}` : "" } : { label: "In trial", tone: "ready", note: ends ? `pays ${shortDate(ends)}` : "" }
+    case "active": return cancelled ? { label: "Cancelled", tone: "pending", note: ends ? `access until ${shortDate(ends)}` : "" } : { label: "Subscriber", tone: "live", note: ends ? `renews ${shortDate(ends)}` : "" }
+    case "in_grace_period": case "in_billing_retry": return { label: "Billing issue", tone: "bad", note: "payment failing" }
+    case "expired": return c.spent > 0 ? { label: "Lapsed", tone: "neutral", note: ends ? `ended ${shortDate(ends)}` : "" } : { label: "Trial ended", tone: "neutral", note: ends ? `on ${shortDate(ends)}` : "" }
+    default: {
+      const buy = c.revenuecat?.purchases?.[0]
+      return buy?.status === "refunded" ? { label: "Refunded", tone: "bad", note: "" } : { label: "Bought", tone: "live", note: buy?.at ? `on ${shortDate(buy.at)}` : "" }
+    }
+  }
+}
+
+const PLATFORMS: Record<string, string> = { ios: "iOS", ipados: "iPadOS", android: "Android", macos: "macOS", uikitformac: "Mac", watchos: "watchOS", tvos: "tvOS", visionos: "visionOS" }
+/** RevenueCat's platform name as people say it ("uikitformac" is the iPad app on a Mac). */
+export const platformName = (p: string) => PLATFORMS[p.toLowerCase()] ?? p
+/** A device as people say it: Macs report only their chip ("arm64"), phones their model ("iPhone15,4"). */
+export function deviceName(device: string | undefined, os: string | undefined) {
+  if (!device) return ""
+  if (/mac/i.test(os ?? "") && /^(arm64|x86_64)$/.test(device)) return device === "arm64" ? "Mac with Apple silicon" : "Intel Mac"
+  return device
+}
+
+/** Paying now: subscribed (even if cancelled but still running), in a billing retry or bought for good. */
+export const isPaying = (c: Customer) => c.spent > 0 && c.status !== "expired"
+
+/** When the customer last did anything: in the app (PostHog) or with RevenueCat. */
+export const lastActive = (c: Customer) => Math.max(Number(c.posthog?.lastSeen) || 0, Number(c.revenuecat?.lastSeen) || 0)
+/** When they first showed up anywhere. */
+export function firstSeen(c: Customer) {
+  const times = [c.posthog?.firstSeen, c.revenuecat?.firstSeen].map(Number).filter((t) => t > 0)
+  return times.length ? Math.min(...times) : 0
+}
+
+export type Acquisition = { source: string; known: boolean; ads: boolean; details: [string, string][] }
+const CONVERSION: Record<string, string> = { Download: "New download", Redownload: "Redownload" }
+/**
+ * Where a customer came from: RevenueCat's attribution ($mediaSource, $campaign, ... from Apple Search Ads or an
+ * attribution partner), or the app's own Apple Search Ads lookup in PostHog (asa_attributed, asa_campaign_id, ...).
+ */
+export function acquisition(c: Customer): Acquisition {
+  const a = c.revenuecat?.attributes ?? {}, p = c.posthog?.properties ?? {}, details: [string, string][] = []
+  const add = (label: string, value?: string) => { if (value && value !== "null") details.push([label, value]) }
+  add("Campaign", a.$campaign); add("Ad group", a.$adGroup); add("Keyword", a.$keyword); add("Ad", a.$ad); add("Creative", a.$creative); add("Placement", a.$supplyPlacement)
+  if (!a.$campaign) { add("Campaign ID", p.asa_campaign_id); add("Ad group ID", p.asa_ad_group_id); add("Keyword ID", p.asa_keyword_id) }
+  add("Ad country", a.$appleAdsCountryOrRegion || p.asa_country)
+  const conversion = a.$conversionType || p.asa_conversion_type
+  add("Install", CONVERSION[conversion] ?? conversion); add("Ad tapped", p.asa_click_date ? shortDate(Date.parse(p.asa_click_date)) : "")
+  const media = a.$mediaSource
+  if (media) return { source: media, known: true, ads: !/organic/i.test(media), details }
+  if (p.asa_attributed === "true") return { source: "Apple Search Ads", known: true, ads: true, details }
+  if (p.asa_attributed === "false") return { source: "Organic", known: true, ads: false, details }
+  return { source: "Unknown", known: false, ads: false, details }
+}
+
+/** Events per UTC day for the last `days` days, oldest first, with zero days filled in. */
+export function activitySeries(daily: DayActivity[] | undefined, days: number, now = Date.now()) {
+  const map = new Map((daily ?? []).map((d) => [d[0], d]))
+  return Array.from({ length: days }, (_, i) => {
+    const day = utcDay(now - (days - 1 - i) * DAY), d = map.get(day)
+    return { day, events: Number(d?.[1]) || 0, sessions: Number(d?.[2]) || 0 }
+  })
+}
+
+/** "teleprompter_recording_completed" → "Teleprompter recording completed"; screens read "Opened Editor". */
+export function eventLabel(event: string, screen = "") {
+  if (event === "$screen") return screen ? `Opened ${screen}` : "Changed screen"
+  if (event === "$exception") return "Exception"
+  const text = event.replace(/^\$/, "").replace(/[_.:-]+/g, " ").trim().replace(/\b(mcp|api|ui|ai|url|asa|id)\b/gi, (w) => w.toUpperCase())
+  return text.charAt(0).toUpperCase() + text.slice(1)
+}
+
+export type Step = { event: string; screen: string; count: number; at: number; last: number; detail: Record<string, string>; failure: boolean }
+export type Session = { id: string; start: number; end: number; version: string; events: RecentEvent[]; steps: Step[]; screens: string[]; failures: number }
+/** Repeats of one event in a row become one step ("Tool used ×12"). */
+export function steps(events: RecentEvent[]): Step[] {
+  const out: Step[] = []
+  for (const e of events) {
+    const last = out[out.length - 1]
+    if (last && last.event === e[1] && last.screen === (e[1] === "$screen" ? e[4] : last.screen)) { last.count++; last.last = e[0] }
+    else out.push({ event: e[1], screen: e[1] === "$screen" ? e[4] : "", count: 1, at: e[0], last: e[0], detail: e[5] ?? {}, failure: isFailure(e[1]) })
+  }
+  return out
+}
+/**
+ * Recent PostHog events as sessions, newest first. Events carry their session ID; those without one join the session they
+ * fall in, or a session of their own when more than 30 minutes pass.
+ */
+export function sessionsOf(recent: RecentEvent[] | undefined): Session[] {
+  const sorted = [...(recent ?? [])].sort((a, b) => a[0] - b[0]), byId = new Map<string, Session>(), loose: Session[] = []
+  const open = (e: RecentEvent): Session => ({ id: e[2], start: e[0], end: e[0], version: e[3], events: [], steps: [], screens: [], failures: 0 })
+  for (const e of sorted) {
+    let s = e[2] ? byId.get(e[2]) : [...byId.values(), ...loose].find((x) => e[0] >= x.start && e[0] <= x.end + 30 * 60000)
+    if (!s) { s = open(e); if (e[2]) byId.set(e[2], s); else loose.push(s) }
+    s.events.push(e); s.end = Math.max(s.end, e[0]); if (e[3]) s.version = e[3]
+  }
+  return [...byId.values(), ...loose].map((s) => {
+    const screens: string[] = []
+    // Every event carries the screen it happened on, so the path follows screens with or without a screen event.
+    for (const e of s.events) if (e[4] && screens[screens.length - 1] !== e[4]) screens.push(e[4])
+    return { ...s, steps: steps(s.events), screens, failures: s.events.filter((e) => isFailure(e[1])).length }
+  }).sort((a, b) => b.start - a.start)
+}
+
+export type JourneyItem =
+  | { kind: "payment"; at: number; event: CustomerEvent }
+  | { kind: "session"; at: number; session: Session }
+  | { kind: "error"; at: number; issue: CustomerIssue; count: number; exact: boolean }
+  | { kind: "seen"; at: number; label: string }
+/**
+ * Everything that happened to a customer, newest day first: RevenueCat events (trials, payments, renewals, cancellations),
+ * app sessions from PostHog and the errors Sentry recorded. Errors are known per day; they take the issue's first or last time
+ * when it falls on that day.
+ */
+export function journey(c: Customer, events: CustomerEvent[]) {
+  const items: JourneyItem[] = events.map((e) => ({ kind: "payment" as const, at: Number(e.at), event: e }))
+  for (const s of sessionsOf(c.posthog?.recent)) items.push({ kind: "session", at: s.start, session: s })
+  const issues = new Map((c.sentry?.issues ?? []).map((i) => [i.id, i]))
+  const seen = new Map<string, JourneyItem & { kind: "error" }>()
+  for (const [day, id, count] of c.sentry?.days ?? []) {
+    const issue = issues.get(id); if (!issue) continue
+    const key = `${day}|${id}`, prior = seen.get(key)
+    if (prior) { prior.count += Number(count) || 0; continue }
+    const at = utcDay(issue.lastSeen) === day ? issue.lastSeen : utcDay(issue.firstSeen) === day ? issue.firstSeen : Date.parse(`${day}T12:00:00Z`)
+    const item = { kind: "error" as const, at, issue, count: Number(count) || 0, exact: at === issue.lastSeen || at === issue.firstSeen }
+    seen.set(key, item); items.push(item)
+  }
+  const installed = c.posthog?.firstSeen || c.revenuecat?.firstSeen
+  if (installed) items.push({ kind: "seen", at: Number(installed), label: c.posthog?.firstSeen ? "First opened the app" : "First seen by RevenueCat" })
+  const days = new Map<string, JourneyItem[]>()
+  for (const x of items.sort((a, b) => b.at - a.at)) { const d = localDay(x.at); if (!days.has(d)) days.set(d, []); days.get(d)!.push(x) }
+  return [...days.entries()].map(([day, list]) => ({ day, items: list }))
+}
+
+export type Breakdown = { label: string; customers: number; revenue: number }
+/** Customers and their spend grouped by some label, largest first. */
+export function breakdown(list: Customer[], label: (c: Customer) => string, top = 6): Breakdown[] {
+  const map = new Map<string, Breakdown>()
+  for (const c of list) {
+    const key = label(c) || "Unknown", b = map.get(key) ?? { label: key, customers: 0, revenue: 0 }
+    b.customers++; b.revenue += Number(c.spent) || 0; map.set(key, b)
+  }
+  const sorted = [...map.values()].sort((a, b) => b.customers - a.customers || b.revenue - a.revenue)
+  if (sorted.length <= top) return sorted
+  const rest = sorted.slice(top - 1).reduce((o, b) => ({ ...o, customers: o.customers + b.customers, revenue: o.revenue + b.revenue }), { label: "Other", customers: 0, revenue: 0 })
+  return [...sorted.slice(0, top - 1), rest]
+}
+
+/** Headline figures of a set of customers. */
+export function overview(list: Customer[], now = Date.now()) {
+  const paying = list.filter((c) => c.spent > 0)
+  return {
+    paying: paying.length,
+    revenue: paying.reduce((n, c) => n + c.spent, 0),
+    subscribers: list.filter((c) => c.status === "active" && currentPlan(c)?.autoRenew !== "will_not_renew").length,
+    trials: list.filter((c) => c.status === "trialing").length,
+    active: list.filter((c) => lastActive(c) >= now - 7 * DAY).length,
+    fromAds: list.filter((c) => acquisition(c).ads).length,
+    attributed: list.filter((c) => acquisition(c).known).length,
+    withErrors: list.filter((c) => (c.sentry?.issues?.length ?? 0) > 0).length,
+    crashed: list.filter((c) => (c.sentry?.issues ?? []).some((i) => i.unhandled || i.level === "fatal")).length,
+  }
+}
+
+const quoteId = (id: string) => `"${id.replace(/["\\]/g, "")}"`
+/** The customer's issues in Sentry: their user ID or rc_user_id tag is the RevenueCat ID. */
+export const sentryCustomerLink = (id: string) => `https://${SENTRY_ORG}.sentry.io/issues/?${new URLSearchParams({ query: `user.id:${quoteId(id)} OR rc_user_id:${quoteId(id)}`, statsPeriod: "90d" })}`
+export const sentryIssueLink = (issue: string, id: string) => /^\d{1,20}$/.test(issue) ? `https://${SENTRY_ORG}.sentry.io/issues/${issue}/?${new URLSearchParams({ query: `user.id:${quoteId(id)} OR rc_user_id:${quoteId(id)}` })}` : null
+/** The customer's raw events in PostHog's SQL editor. */
+export function posthogCustomerLink(project: number | undefined, persons: string[] | undefined) {
+  const ids = (persons ?? []).filter((p) => /^[0-9a-f-]{36}$/.test(p))
+  if (!project || !ids.length) return null
+  return sqlLink(project, [
+    "SELECT timestamp, event, properties.$screen_name AS screen, properties.$app_version AS version, properties",
+    "FROM events",
+    `WHERE person_id IN (${ids.map((p) => `'${p}'`).join(", ")})`,
+    "ORDER BY timestamp DESC",
+    "LIMIT 1000",
+  ].join("\n"))
+}

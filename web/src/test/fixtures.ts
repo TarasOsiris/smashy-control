@@ -83,6 +83,52 @@ export const bot = () => ({ stats: { chats: 7, active7d: 3, privateChats: 7, gro
 export const owner = { authenticated: true, setupRequired: false, owner: "taras", role: "owner", csrf: "csrf" }
 export const member = { authenticated: true, setupRequired: false, owner: "partner@example.com", role: "apps", csrf: "csrf" }
 
+/** Captions Bro customers: a subscriber from Apple Search Ads who hit a crash, an organic trial, a lifetime buyer and an ended trial. */
+const H = 3600000, D = 86400000
+export const SUBSCRIBER = "$RCAnonymousID:004264b7a623430aab5ad041d7e2348a"
+const plan = (extra: Record<string, unknown> = {}) => ({ product: "Captions Bro Yearly", period: "year", store: "app_store", status: "active", autoRenew: "will_renew", startsAt: Date.now() - 30 * D, periodStartsAt: Date.now() - 30 * D,
+  periodEndsAt: Date.now() + 335 * D, endsAt: Date.now() + 335 * D, access: true, usd: 39.98, country: "US", offering: "ofrng1", ...extra })
+const rc = (extra: Record<string, unknown> = {}) => ({ firstSeen: Date.now() - 40 * D, lastSeen: Date.now() - 2 * H, appVersion: "1.11", country: "US", platform: "iOS", platformVersion: "Version 26.5", entitlements: ["Pro"],
+  attributes: {}, aliases: [], subscriptions: [], purchases: [], experiment: null, ...extra })
+export function subscriber(full: boolean) {
+  const now = Date.now()
+  const activity = { persons: ["9c8817f3-e912-5613-bc9f-424afd9980a9"], firstSeen: now - 40 * D, lastSeen: now - 2 * H, events: 120, days: 5, sessions: 7, versions: ["1.10", "1.11"], device: "iPhone15,4", os: "iOS", osVersion: "26.5", appVersion: "1.11", firstVersion: "1.10",
+    daily: [[utcDay(0), 30, 2], [utcDay(3), 50, 3], [utcDay(30), 40, 2]] }
+  const detail = {
+    top: [["Application Opened", 20, now], ["$screen", 50, now], ["export_started", 12, now], ["export_failed", 3, now]],
+    recent: [[now - 2 * H - 60000, "$screen", "s1", "1.11", "Editor", {}], [now - 2 * H - 30000, "export_started", "s1", "1.11", "Export", { format: "mp4" }],
+      [now - 2 * H - 20000, "export_failed", "s1", "1.11", "Export", { reason: "disk_full" }], [now - 2 * H, "export_failed", "s1", "1.11", "Export", { reason: "disk_full" }]],
+    properties: { is_pro: "true", caption_locale: "en-US", $geoip_city_name: "Austin", $geoip_country_code: "US", $geoip_country_name: "United States", $os: "iOS", asa_attributed: "true" },
+  }
+  const crash = { id: "7574346377", shortId: "CAPTIONS-BRO-3", title: "WatchdogTermination: The OS watchdog terminated your app", level: "fatal", unhandled: true, platform: "ios", events: 2, firstSeen: now - 3 * D, lastSeen: now - 3 * D + 1000, versions: ["1.11"] }
+  return {
+    id: SUBSCRIBER, status: "active", spent: 39.98, updated: now - 600000,
+    revenuecat: rc({ attributes: { $mediaSource: "Apple Search Ads", $campaign: "Captions Bro US", $keyword: "subtitles", $attConsentStatus: "notDetermined" }, subscriptions: [plan()] }),
+    posthog: full ? { ...activity, ...detail } : { ...activity, properties: { asa_attributed: "true" } },
+    sentry: full ? { issues: [crash], days: [[utcDay(3), crash.id, 2]] } : { issues: [crash] },
+  }
+}
+export const customers = () => ({
+  links: { project: "f6cc2c24", posthog: 483956, posthogMatched: 2, sentry: 2, sentryMatched: 1 },
+  customers: [
+    subscriber(false),
+    { id: "$RCAnonymousID:ffffffffffffffffffffffffffbbbbbb", status: "trialing", spent: 0, updated: Date.now(), sentry: null,
+      revenuecat: rc({ country: "DE", subscriptions: [plan({ status: "trialing", usd: 0, country: "DE", periodEndsAt: Date.now() + 2 * D })] }),
+      posthog: { firstSeen: Date.now() - 5 * D, lastSeen: Date.now() - 1 * D, events: 40, days: 2, sessions: 3, daily: [[utcDay(1), 40, 3]], properties: { asa_attributed: "false" } } },
+    { id: "$RCAnonymousID:cccccccccccccccccccccccccc111111", status: "purchase", spent: 6.66, updated: Date.now(), posthog: null, sentry: null,
+      revenuecat: rc({ country: "UA", lastSeen: Date.now() - 20 * D, purchases: [{ product: "Pro Lifetime", store: "app_store", at: Date.now() - 20 * D, usd: 6.66, status: "owned", country: "UA", offering: "" }] }) },
+    { id: "$RCAnonymousID:dddddddddddddddddddddddddd222222", status: "expired", spent: 0, updated: Date.now(), posthog: null, sentry: null, revenuecat: rc({ country: "US", lastSeen: Date.now() - 60 * D }) },
+  ],
+})
+export const customerDetail = () => ({
+  links: customers().links,
+  customer: subscriber(true),
+  events: [
+    { id: 90, appId: 1, at: Date.now() - 37 * D, kind: "trial", project: "f6cc2c24", customer: SUBSCRIBER, product: "Captions Bro Yearly", period: "year", store: "app_store", country: "US", usd: 0, amount: 0, currency: "USD" },
+    { id: 91, appId: 1, at: Date.now() - 30 * D, kind: "conversion", project: "f6cc2c24", customer: SUBSCRIBER, product: "Captions Bro Yearly", period: "year", store: "app_store", country: "US", usd: 39.98, amount: 39.98, currency: "USD" },
+  ],
+})
+
 /** The standard API: owner session plus all fixtures. */
 export function routes(session: unknown = owner) {
   return (path: string) => {
@@ -92,6 +138,8 @@ export function routes(session: unknown = owner) {
     if (path.startsWith("/api/releases")) return releases()
     if (path.startsWith("/api/purchases")) return purchases()
     if (path.startsWith("/api/analytics")) return analytics()
+    if (path.startsWith("/api/customers?")) return customers()
+    if (path.startsWith("/api/customer?")) return customerDetail()
     if (path.startsWith("/api/projects?") || path === "/api/projects") return projects()
     if (path === "/api/bot") return bot()
     if (path.includes("/logs")) return { logs: "INFO started\nERROR failed once" }

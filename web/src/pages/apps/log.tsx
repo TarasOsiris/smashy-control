@@ -12,7 +12,9 @@ import {
 } from "@/lib/applog"
 import { clock, dayLabel, money, number, plural, time } from "@/lib/format"
 import { healthLink, MIN_PEOPLE, percent, percentFine, plainVersion, releaseHealth, signalLink, type Analytics, type CrashLine, type HealthLine, type Issue, type ReleaseHealth, type Signal } from "@/lib/health"
+import { customerHref } from "@/lib/customers"
 import { href } from "@/lib/router"
+import { useSession } from "@/lib/session"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
@@ -48,7 +50,7 @@ const WARN = "bg-amber-500/10 text-amber-700 ring-amber-500/25 dark:text-amber-3
 const INFO = "bg-sky-500/10 text-sky-700 ring-sky-500/25 dark:text-sky-300"
 const BAD = "bg-destructive/10 text-destructive ring-destructive/25"
 /** Customer event kinds: label, icon, tint, and whether RevenueCat dates it (false: noticed by the import). */
-const CUSTOMER: Record<string, [string, LucideIcon, string, boolean]> = {
+export const CUSTOMER: Record<string, [string, LucideIcon, string, boolean]> = {
   trial: ["Trial started", Hourglass, INFO, true],
   new: ["New subscriber", UserPlus, GOOD, true],
   conversion: ["Trial converted", BadgeCheck, GOOD, true],
@@ -62,17 +64,17 @@ const CUSTOMER: Record<string, [string, LucideIcon, string, boolean]> = {
   trial_end: ["Trial ended", TimerOff, MUTED, true],
   refund: ["Refunded", Undo2, BAD, true],
 }
-const RC_STORES: Record<string, string> = { app_store: "App Store", mac_app_store: "Mac App Store", play_store: "Google Play", stripe: "Stripe", rc_billing: "Web", paddle: "Paddle", amazon: "Amazon" }
+export const RC_STORES: Record<string, string> = { app_store: "App Store", mac_app_store: "Mac App Store", play_store: "Google Play", stripe: "Stripe", rc_billing: "Web", paddle: "Paddle", amazon: "Amazon" }
 
-const flag = (code: string) => /^[A-Z]{2}$/.test(code) ? String.fromCodePoint(...[...code].map((c) => 0x1f1a5 + c.charCodeAt(0))) : ""
-function countryName(code: string) { try { return new Intl.DisplayNames(undefined, { type: "region" }).of(code) ?? code } catch { return code } }
+export const flag = (code: string) => /^[A-Z]{2}$/.test(code) ? String.fromCodePoint(...[...code].map((c) => 0x1f1a5 + c.charCodeAt(0))) : ""
+export function countryName(code: string) { try { return new Intl.DisplayNames(undefined, { type: "region" }).of(code) ?? code } catch { return code } }
 
 function TypeBadge({ type }: { type: string }) {
   const [label, Icon, tint] = TYPES[type] ?? TYPES.feature
   return <TypeChip icon={<Icon />} label={label} className={tint} />
 }
 
-function Hint({ children, tip }: { children: ReactNode; tip: ReactNode }) {
+export function Hint({ children, tip }: { children: ReactNode; tip: ReactNode }) {
   return <Tooltip><TooltipTrigger asChild><span className="cursor-help underline decoration-dotted decoration-muted-foreground/50 underline-offset-2">{children}</span></TooltipTrigger><TooltipContent className="max-w-xs">{tip}</TooltipContent></Tooltip>
 }
 
@@ -416,7 +418,7 @@ function ProgressRow({ steps, app, perApp, last }: { steps: MergedRelease[]; app
   )
 }
 
-function Price({ c }: { c: CustomerEvent }) {
+export function Price({ c }: { c: CustomerEvent }) {
   if (!c.usd && !c.amount) return c.kind === "trial" ? <span className="text-muted-foreground">free</span> : null
   const local = c.currency && c.currency !== "USD" && c.amount ? money(c.amount, c.currency) : null
   const usd = money(c.usd || c.amount, "USD")
@@ -449,7 +451,9 @@ function CustomerHistory({ c, data, app }: { c: CustomerEvent; data: AppsData; a
 }
 
 function CustomerRow({ c, data, app, perApp, last }: { c: CustomerEvent; data: AppsData; app?: App; perApp: boolean; last?: boolean }) {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(false), { isOwner } = useSession()
+  // The owner opens the customer's portrait in the app's Customers tab; members, who can't see portraits, go to RevenueCat.
+  const portrait = isOwner && app ? customerHref(app.slug, c.customer) : null
   const [label, Icon, tint, dated] = CUSTOMER[c.kind] ?? CUSTOMER.purchase
   const product = productName(c.product, app?.name)
   const period = c.period && !product.toLowerCase().includes(c.period.replace(/^\d+ /, "").replace(/s$/, "")) ? c.period : ""
@@ -464,9 +468,13 @@ function CustomerRow({ c, data, app, perApp, last }: { c: CustomerEvent; data: A
         <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
           <PhoneTime />
           {perApp && <AppTag app={app} />}
-          <a href={customerUrl(c)} target="_blank" rel="noopener noreferrer" className="customer-link inline-flex items-center gap-1 font-mono hover:text-foreground" title="Open this customer in RevenueCat">
-            <User className="size-3.5" />{customerName(c.customer)}<ExternalLink className="size-3" />
-          </a>
+          {portrait ? (
+            <a href={portrait} className="customer-link inline-flex items-center gap-1 font-mono hover:text-foreground" title="See everything about this customer"><User className="size-3.5" />{customerName(c.customer)}</a>
+          ) : (
+            <a href={customerUrl(c)} target="_blank" rel="noopener noreferrer" className="customer-link inline-flex items-center gap-1 font-mono hover:text-foreground" title="Open this customer in RevenueCat">
+              <User className="size-3.5" />{customerName(c.customer)}<ExternalLink className="size-3" />
+            </a>
+          )}
           {c.country && <span title={countryName(c.country)}>{flag(c.country)} {c.country}</span>}
           {c.store && <span>{RC_STORES[c.store] ?? c.store}</span>}
           <button type="button" aria-expanded={open} aria-label={`${open ? "Hide" : "Show"} customer history`} onClick={() => setOpen(!open)} className="inline-flex items-center gap-0.5 rounded hover:text-foreground">

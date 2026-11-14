@@ -80,8 +80,9 @@ describe("app health", () => {
   it("lists errors and crashes that hit at least five people as new issues in the log", () => {
     expect(notableIssues(usage(), new Set([1]), "all").map((i) => i.id)).toEqual(["7812421531", "7812421532"])
     expect(notableIssues(usage(), new Set([1]), "ios")).toEqual([])
-    const items = timeline(data(), new Set([1]), "all", "releases", usage()).filter((x) => x.kind === "issue")
-    expect(items.map((x) => x.at)).toEqual([usage().issues![0].firstSeen, usage().issues![1].firstSeen])
+    // One fixture instance: its times come from Date.now(), which can tick between calls.
+    const u = usage(), items = timeline(data(), new Set([1]), "all", "releases", u).filter((x) => x.kind === "issue")
+    expect(items.map((x) => x.at)).toEqual([u.issues![0].firstSeen, u.issues![1].firstSeen])
     expect(timeline(data(), new Set([1]), "all", "purchases", usage()).some((x) => x.kind === "issue")).toBe(false)
     expect(staleImports({ sentry: Date.now() - 4 * 3600000 }).map((s) => s.label)).toEqual(["Sentry issues"])
   })

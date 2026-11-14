@@ -63,7 +63,7 @@ class MembersTest {
             assertEquals("apps", session.str("role")); assertEquals("partner@example.com", session.str("owner"))
 
             for (path in listOf("/api/apps", "/api/changes", "/api/releases", "/api/purchases", "/api/analytics")) assertEquals(HttpStatusCode.OK, client.get(path) { header(HttpHeaders.Cookie, cookie) }.status, path)
-            for (path in listOf("/api/projects", "/api/bot", "/api/security", "/api/backups", "/api/monitoring", "/api/operations", "/api/projects/x/logs"))
+            for (path in listOf("/api/projects", "/api/bot", "/api/security", "/api/backups", "/api/monitoring", "/api/operations", "/api/projects/x/logs", "/api/customers?app=1", "/api/customer?app=1&id=x"))
                 assertEquals(HttpStatusCode.Forbidden, client.get(path) { header(HttpHeaders.Cookie, cookie) }.status, path)
             for (path in listOf("/api/apps", "/api/apps/1", "/api/apps/1/delete", "/api/password", "/api/projects/x/actions/stop", "/api/backups", "/api/security/key", "/api/bot/backup"))
                 assertEquals(HttpStatusCode.Forbidden, client.post(path) { write(cookie, csrf); setBody("{}") }.status, path)

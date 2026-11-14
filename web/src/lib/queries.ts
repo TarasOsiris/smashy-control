@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { api } from "./api"
 import type { App, AppsData, Change, CustomerEvent, Purchase, Release, ReleaseEvent } from "./applog"
+import type { CustomerData, CustomersData } from "./customers"
 import type { Analytics } from "./health"
 import { useSession } from "./session"
 
@@ -38,6 +39,14 @@ export function useAppsData() {
 /** PostHog usage per app version and day. It changes hourly and loads apart from the log, which never waits for it. */
 export function useAnalytics() {
   return useQuery({ queryKey: ["analytics"], refetchInterval: 300000, queryFn: () => api<Analytics>("/api/analytics") })
+}
+
+/** An app's customer portraits (owner only); they change hourly. */
+export function useCustomers(app: number, enabled = true) {
+  return useQuery({ queryKey: ["customers", app], enabled, refetchInterval: 300000, queryFn: () => api<CustomersData>(`/api/customers?app=${app}`) })
+}
+export function useCustomer(app: number, id: string | null) {
+  return useQuery({ queryKey: ["customer", app, id], enabled: !!id, queryFn: () => api<CustomerData>(`/api/customer?app=${app}&id=${encodeURIComponent(id ?? "")}`) })
 }
 
 export function useProjects(refetchInterval: number | false = false, enabled = true) {

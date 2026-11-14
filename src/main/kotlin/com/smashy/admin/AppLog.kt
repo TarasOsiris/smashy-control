@@ -11,7 +11,8 @@ import kotlinx.serialization.json.*
  * TestFlight, Google Play and direct-download (Sparkle appcast) release with its status history, daily RevenueCat
  * figures and each customer's purchases, renewals, cancellations and expiries, and PostHog usage of every app version
  * (how many people run it and how often its actions fail, per version and per day), and Sentry crash-free rates per release
- * and the issues people hit.
+ * and the issues people hit, and a portrait of every RevenueCat customer (RevenueCat details, PostHog activity and Sentry errors,
+ * linked by RevenueCat ID).
  * Changes and releases are tagged by platform (iOS, Mac, Android, ...). Store, GitHub and PostHog data are
  * collected by the host timer and handed to the panel through its CLI; no store or analytics credentials enter the panel.
  */
@@ -23,7 +24,11 @@ class AppLog(private val db: Store) {
         val stores = setOf("app_store", "testflight", "play", "direct")
         /** Customer events from RevenueCat: what happened to one subscriber or buyer. */
         val customerKinds = setOf("trial", "new", "conversion", "renewal", "purchase", "cancel", "resume", "billing", "expire", "trial_end", "refund")
-        private val imports = listOf("commits", "releases", "purchases", "analytics", "sentry")
+        private val imports = listOf("commits", "releases", "purchases", "analytics", "sentry", "portraits")
+        /** RevenueCat customer states of portrayed customers; "purchase" is a one-time buyer without a subscription. */
+        private val portraitStatuses = setOf("active", "trialing", "in_grace_period", "in_billing_retry", "expired", "purchase")
+        private val customerId = Regex("[A-Za-z0-9$:._@+-]{1,200}")
+        private val linkKeys = setOf("posthog", "posthogMatched", "sentry", "sentryMatched")
         private val sentryProject = Regex("[a-z0-9][a-z0-9_-]{0,49}")
         private val sentryLink = Regex("https://[a-z0-9-]+\\.sentry\\.io/[^\\s\"<>]{0,380}")
         private val issueLevels = setOf("fatal", "error", "warning", "info", "debug", "sample")
@@ -139,6 +144,8 @@ class AppLog(private val db: Store) {
         // Sentry: crash-free rates and new issues per release, and the issues themselves.
         db.execute("CREATE TABLE IF NOT EXISTS app_crash_free(app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, platform TEXT NOT NULL, version TEXT NOT NULL, release TEXT NOT NULL DEFAULT '', sessions INTEGER NOT NULL, users INTEGER NOT NULL, crash_free_users REAL, crash_free_sessions REAL, new_issues INTEGER NOT NULL DEFAULT 0, url TEXT NOT NULL DEFAULT '', updated INTEGER NOT NULL, PRIMARY KEY(app_id, platform, version))")
         db.execute("CREATE TABLE IF NOT EXISTS app_issues(app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, issue TEXT NOT NULL, short_id TEXT NOT NULL DEFAULT '', platform TEXT NOT NULL, title TEXT NOT NULL, culprit TEXT NOT NULL DEFAULT '', level TEXT NOT NULL, unhandled INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT '', substatus TEXT NOT NULL DEFAULT '', first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL, events INTEGER NOT NULL, users INTEGER NOT NULL, version TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '', updated INTEGER NOT NULL, PRIMARY KEY(app_id, issue))")
+        // Customer portraits: what RevenueCat, PostHog and Sentry know about each customer, as JSON the host assembled.
+        db.execute("CREATE TABLE IF NOT EXISTS app_customers(app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, customer TEXT NOT NULL, status TEXT NOT NULL, spent REAL NOT NULL, revenuecat TEXT, posthog TEXT, sentry TEXT, updated INTEGER NOT NULL, PRIMARY KEY(app_id, customer))")
         if ("baseline" !in db.rows("PRAGMA table_info(app_release_events)").map { it.str("name") }) {
             db.execute("ALTER TABLE app_release_events ADD COLUMN baseline INTEGER NOT NULL DEFAULT 0")
             // Before this column existed only the first import recorded undated releases: they are that baseline.
@@ -527,6 +534,63 @@ class AppLog(private val db: Store) {
             "issues" to (if (app == null) db.rows(issueSql, issuesSince) else db.rows(issueSql, issuesSince, app)))
     }
 
+    /**
+     * Portraits of an app's RevenueCat customers (anyone who started a trial, subscribed or bought), collected by the host: RevenueCat details (last seen, attribution
+     * and other attributes, subscriptions, purchases), PostHog activity over 180 days and the Sentry errors they hit in 90 days.
+     * `all` lists every current customer, so people who no longer qualify are removed; RevenueCat details missing from an import
+     * keep their stored value. `links` says how many customers PostHog and Sentry could be matched for.
+     */
+    fun importPortraits(value: JsonObject): Int {
+        val appId = value.long("app")
+        if (db.rows("SELECT id FROM apps WHERE id=?", appId).isEmpty()) throw NoSuchElementException("App not found.")
+        val project = value.str("project"); require(project.matches(Regex("(proj)?[a-f0-9]{6,20}"))) { "Invalid RevenueCat project." }
+        val customers = (value["customers"] as? JsonArray).orEmpty().map { it.jsonObject }
+        val all = list(value["all"]).filter { customerId.matches(it) }.toSet()
+        require(customers.size <= 200 && all.size <= 5000) { "Too many customers in one import." }
+        val links = (value["links"] as? JsonObject).orEmpty().filterKeys { it in linkKeys }
+            .mapValues { (_, v) -> JsonPrimitive(((v as? JsonPrimitive)?.longOrNull ?: 0L).coerceIn(0, 999_999_999_999)) }
+        fun blob(c: JsonObject, key: String, max: Int): String? = (c[key] as? JsonObject)?.toString()?.also { require(it.length <= max) { "The $key part of a customer is too large." } }
+        val now = System.currentTimeMillis()
+        stamp("portraits")
+        return db.atomic {
+            db.setting("customer_links_$appId", JsonObject(links + ("project" to JsonPrimitive(project.removePrefix("proj")))).toString())
+            if (all.isNotEmpty()) db.rows("SELECT customer FROM app_customers WHERE app_id=?", appId).map { it.str("customer") }.filter { it !in all }
+                .forEach { db.execute("DELETE FROM app_customers WHERE app_id=? AND customer=?", appId, it) }
+            customers.sumOf { c ->
+                val id = c.str("id"); val status = c.str("status"); val spent = (c["spent"] as? JsonPrimitive)?.doubleOrNull ?: -1.0
+                if (!customerId.matches(id) || status !in portraitStatuses || !spent.isFinite() || spent !in 0.0..1_000_000.0) return@sumOf 0
+                db.execute("INSERT INTO app_customers(app_id,customer,status,spent,revenuecat,posthog,sentry,updated) VALUES(?,?,?,?,?,?,?,?) " +
+                    "ON CONFLICT(app_id,customer) DO UPDATE SET status=excluded.status, spent=excluded.spent, revenuecat=COALESCE(excluded.revenuecat, app_customers.revenuecat), posthog=excluded.posthog, sentry=excluded.sentry, updated=excluded.updated",
+                    appId, id, status, spent, blob(c, "revenuecat", 100_000), blob(c, "posthog", 400_000), blob(c, "sentry", 200_000), now)
+            }
+        }
+    }
+
+    private fun parsed(row: JsonObject, key: String): JsonObject? = row.str(key).takeIf { it.isNotEmpty() }?.let { runCatching { Json.parseToJsonElement(it).jsonObject }.getOrNull() }
+    private fun links(app: Long): JsonObject = db.setting("customer_links_$app")?.let { runCatching { Json.parseToJsonElement(it).jsonObject }.getOrNull() } ?: JsonObject(emptyMap())
+    private fun portrait(row: JsonObject, full: Boolean) = obj(
+        "id" to row.str("customer"), "status" to row.str("status"), "spent" to row["spent"], "updated" to row.long("updated"), "revenuecat" to parsed(row, "revenuecat"),
+        // The list needs no event trail, top events or daily errors, and of the person properties only the Apple Search Ads
+        // attribution (asa_*); a single portrait has everything.
+        "posthog" to parsed(row, "posthog")?.let { p ->
+            if (full) p else JsonObject(p.filterKeys { it !in setOf("recent", "properties", "top") } + ("properties" to JsonObject((p["properties"] as? JsonObject).orEmpty().filterKeys { it.startsWith("asa_") })))
+        },
+        "sentry" to parsed(row, "sentry")?.let { if (full) it else JsonObject(it.filterKeys { k -> k != "days" }) },
+    )
+
+    /** An app's customers, biggest spenders first, with how PostHog and Sentry link to them. */
+    fun customers(app: Long): JsonObject {
+        val rows = db.rows("SELECT customer, status, spent, revenuecat, posthog, sentry, updated FROM app_customers WHERE app_id=? ORDER BY spent DESC, customer LIMIT 5000", app)
+        return obj("customers" to rows.map { portrait(it, false) }, "links" to links(app))
+    }
+
+    /** One customer's full portrait with their whole RevenueCat history (trials, payments, renewals, cancellations, ...). */
+    fun customer(app: Long, id: String): JsonObject {
+        val row = db.rows("SELECT customer, status, spent, revenuecat, posthog, sentry, updated FROM app_customers WHERE app_id=? AND customer=?", app, id).firstOrNull() ?: throw NoSuchElementException("Customer not found.")
+        val events = db.rows("SELECT id, app_id appId, at, kind, project, customer, product, period, store, country, usd, amount, currency FROM app_customer_events WHERE app_id=? AND customer=? ORDER BY at LIMIT 2000", app, id)
+        return obj("customer" to portrait(row, true), "events" to events, "links" to links(app))
+    }
+
     fun releases(app: Long?): List<JsonObject> {
         val sql = "SELECT id, app_id appId, platform, store, track, version, build, status, url, notes, created, updated FROM app_releases ${if (app == null) "" else "WHERE app_id=?"} ORDER BY created DESC LIMIT 1000"
         return if (app == null) db.rows(sql) else db.rows(sql, app)
@@ -558,6 +622,9 @@ fun Route.appLogRoutes(log: AppLog, db: Store, screens: ChangeScreens? = null) {
     }
     get("/api/purchases") { val app = call.app(); call.json(obj("purchases" to log.purchases(app), "customers" to log.customerEvents(app))) }
     get("/api/analytics") { call.json(log.analytics(call.app())) }
+    // Owner only: members are not allowed these routes.
+    get("/api/customers") { call.json(log.customers(call.app() ?: throw IllegalArgumentException("Choose an app."))) }
+    get("/api/customer") { call.json(log.customer(call.app() ?: throw IllegalArgumentException("Choose an app."), call.request.queryParameters["id"].orEmpty())) }
     get("/api/releases") { val app = call.app(); call.json(obj("releases" to log.releases(app), "events" to log.releaseEvents(app, call.request.queryParameters["limit"]?.toIntOrNull() ?: 600))) }
     post("/api/changes/{id}") {
         val input = call.input()

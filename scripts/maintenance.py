@@ -577,13 +577,175 @@ def sentry(state,now=None):
    cli('--sentry-import',data=json.dumps({'app':app['id'],'releases':merge_releases(releases),'issues':issues}))
   except (urllib.error.URLError,ValueError,KeyError,IndexError,TypeError,AttributeError,OSError,subprocess.CalledProcessError):failed.append(app.get('slug',''))
  if failed:raise RuntimeError('Sentry import failed for '+', '.join(failed))
+PORTRAITS_EVERY=3600
+RC_DETAIL_EVERY=6*3600
+RC_DETAIL_BATCH=40
+PORTRAITS=STATE/'portraits.json'
+CUSTOMER_ID=re.compile(r'[A-Za-z0-9$:._@+-]{1,200}')
+PERSON_ID=re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
+OPAQUE_ID=re.compile(r'(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{20,}')
+# Contact details, device and advertising IDs, IP addresses, push tokens and precise location identify a person: they stay out of the panel.
+PRIVATE=re.compile(r'(?i)^\$?(initial_)?(e-?mail\w*|\w*_email|(first_|last_|full_|display_?|user_?)?name|phone\w*|\w*phone_?number|ip|ip_?address|idfa|idfv|gps_?ad_?id|android_?id|amazon_?ad_?id|device_?id|\w*tokens?|geoip_(latitude|longitude|postal_code|accuracy_radius|city_confidence|subdivision_2_code|subdivision_2_name)|raw_user_agent|creator_event_uuid)$')
+# Bookkeeping events say nothing about what someone did; app opens and closes are already sessions.
+PH_NOISE=('$set','$identify','$create_alias','$groupidentify','$feature_flag_called','$feature_view','$feature_interaction','$pageleave','Application Opened','Application Backgrounded')
+def sql_text(value):return "'"+str(value).replace('\\','\\\\').replace("'","\\'")+"'"
+def plain(value,limit=120):
+ """A short display value of a JSON property value."""
+ text=value if isinstance(value,str) else json.dumps(value,separators=(',',':'))
+ return text[:limit]
+def rc_detail(key,project,customer,products,entitlements):
+ """What RevenueCat knows about one customer: when and where they were last seen, active entitlements, attribution and other attributes, their other IDs, subscriptions and one-time purchases."""
+ base='/projects/'+project+'/customers/'+urllib.parse.quote(customer,safe='')
+ c=rc_get(key,base);time.sleep(0.12)
+ attributes={str(a['name'])[:80]:plain(a.get('value'),200) for a in rc_list(key,base+'/attributes?limit=100',300) if a.get('name') and a.get('value') not in (None,'') and not PRIVATE.match(str(a['name']))}
+ aliases=[a['id'] for a in rc_list(key,base+'/aliases?limit=100',50) if a.get('id') and a['id']!=customer][:20]
+ subs=[]
+ for s in rc_list(key,base+'/subscriptions?limit=100',100):
+  if s.get('environment')!='production':continue
+  p=products.get(s.get('product_id'),{})
+  subs.append({'product':p.get('name',''),'period':p.get('period',''),'store':(s.get('store') or '')[:40],'status':(s.get('status') or '')[:30],'autoRenew':(s.get('auto_renewal_status') or '')[:30],
+               'startsAt':int(s.get('starts_at') or 0),'periodStartsAt':int(s.get('current_period_starts_at') or 0),'periodEndsAt':int(s.get('current_period_ends_at') or 0),'endsAt':int(s.get('ends_at') or 0),
+               'access':bool(s.get('gives_access')),'usd':gross(s.get('total_revenue_in_usd'))[0],'country':(s.get('country') or '')[:2],'offering':(s.get('presented_offering_id') or '')[:80]})
+ buys=[]
+ for b in rc_list(key,base+'/purchases?limit=100',100):
+  if b.get('environment')!='production':continue
+  p=products.get(b.get('product_id'),{})
+  buys.append({'product':p.get('name',''),'store':(b.get('store') or '')[:40],'at':int(b.get('purchased_at') or 0),'usd':gross(b.get('revenue_in_usd'))[0],'status':(b.get('status') or '')[:30],'country':(b.get('country') or '')[:2],'offering':(b.get('presented_offering_id') or '')[:80]})
+ active=[entitlements.get(e.get('entitlement_id'),e.get('entitlement_id') or '') for e in ((c.get('active_entitlements') or {}).get('items') or [])]
+ experiment=c.get('experiment') if isinstance(c.get('experiment'),dict) else {}
+ return {'firstSeen':int(c.get('first_seen_at') or 0),'lastSeen':int(c.get('last_seen_at') or 0),'appVersion':(c.get('last_seen_app_version') or '')[:40],'country':(c.get('last_seen_country') or '')[:2],
+         'platform':(c.get('last_seen_platform') or '')[:20],'platformVersion':(c.get('last_seen_platform_version') or '')[:60],'entitlements':[e for e in active if e][:10],'attributes':attributes,'aliases':aliases,
+         'subscriptions':sorted(subs,key=lambda s:-s['startsAt'])[:30],'purchases':sorted(buys,key=lambda b:-b['at'])[:50],
+         'experiment':{'name':plain(experiment.get('name') or experiment.get('id') or '',80),'variant':plain(experiment.get('variant') or '',40)} if experiment else None}
+def ph_people(key,project,owners):
+ """PostHog activity of RevenueCat customers over 180 days. Apps identify people by their RevenueCat ID (the distinct_id) or keep it in
+ the rc_user_id person property; `owners` maps every RevenueCat ID, aliases included, to its customer. A customer seen on several
+ devices or installs counts as one person."""
+ q=lambda sql:ph_query(key,project,sql)
+ ids=', '.join(sql_text(i) for i in owners);persons={}
+ for rc,pid in q("SELECT distinct_id, toString(person_id) FROM person_distinct_ids WHERE distinct_id IN ("+ids+") UNION ALL SELECT toString(properties.rc_user_id), toString(id) FROM persons WHERE toString(properties.rc_user_id) IN ("+ids+") LIMIT 10000"):
+  if rc in owners and PERSON_ID.fullmatch(str(pid)):persons[str(pid)]=owners[rc]
+ if not persons:return {}
+ pids=', '.join(sql_text(p) for p in persons)
+ who="transform(toString(person_id), ["+pids+"], ["+', '.join(sql_text(c) for c in persons.values())+"], '') AS customer"
+ scope="FROM events WHERE person_id IN ("+pids+") AND timestamp >= now() - INTERVAL 180 DAY"
+ text=lambda prop:"ifNull(toString(properties."+prop+"), '')"
+ out={}
+ for c,first,last,events,days,sessions,versions,device,os_name,os_version,version,first_version in q("SELECT "+who+", min(timestamp), max(timestamp), count(), uniq(toDate(timestamp)), uniq(properties.$session_id), arraySlice(groupUniqArray("+text('$app_version')+"), 1, 12), argMax("+text('$device_model')+", timestamp), argMax("+text('$os')+", timestamp), argMax("+text('$os_version')+", timestamp), argMax("+text('$app_version')+", timestamp), argMin("+text('$app_version')+", timestamp) "+scope+" GROUP BY customer"):
+  if c:out[c]={'persons':[p for p,o in persons.items() if o==c][:10],'firstSeen':epoch_ms(first),'lastSeen':epoch_ms(last),'events':events,'days':days,'sessions':sessions,'versions':[v[:40] for v in versions if v],
+               'device':device[:60],'os':os_name[:30],'osVersion':os_version[:30],'appVersion':version[:40],'firstVersion':first_version[:40],'properties':{},'daily':[],'top':[],'recent':[]}
+ for pid,props in q("SELECT toString(id), properties FROM persons WHERE id IN ("+pids+")"):
+  props=json.loads(props) if isinstance(props,str) else props or {}
+  if persons.get(pid) in out:out[persons[pid]]['properties'].update({str(k)[:80]:plain(v,200) for k,v in list(props.items())[:300] if not PRIVATE.match(str(k)) and v not in (None,'')})
+ for c,day,events,sessions in q("SELECT "+who+", toString(toDate(timestamp)) AS day, count(), uniq(properties.$session_id) "+scope+" GROUP BY customer, day ORDER BY day LIMIT 50000"):
+  if c in out:out[c]['daily'].append([day,events,sessions])
+ for c,event,n,last in q("SELECT "+who+", event, count() AS n, max(timestamp) "+scope+" GROUP BY customer, event ORDER BY n DESC LIMIT 40 BY customer LIMIT 50000"):
+  if c in out and EVENT_NAME.fullmatch(event):out[c]['top'].append([event,n,epoch_ms(last)])
+ noise=', '.join(sql_text(e) for e in PH_NOISE)
+ custom="toJSONString(arrayFilter(x -> NOT startsWith(x.1, '$'), JSONExtractKeysAndValuesRaw(properties)))"
+ rows=q("SELECT "+who+", timestamp, event, "+text('$session_id')+", "+text('$app_version')+", "+text('$screen_name')+", "+custom+" "+scope+" AND event NOT IN ("+noise+") ORDER BY timestamp DESC LIMIT 400 BY customer LIMIT 50000")
+ # Properties sent with most kinds of event (app version, build, distribution, ...) describe the app, not the action, and IDs
+ # (session and request IDs) say nothing to a reader: both are left out.
+ seen={};parsed=[]
+ for row in rows:
+  try:pairs=[(str(k),json.loads(v)) for k,v in json.loads(row[6])]
+  except (ValueError,TypeError):pairs=[]
+  parsed.append(pairs)
+  for k,_ in pairs:seen.setdefault(k,set()).add(row[2])
+ kinds=len({row[2] for row in rows})
+ context={k for k,events in seen.items() if len(events)>=max(4,0.6*kinds)}
+ for (c,at,event,session,version,screen,_),pairs in zip(rows,parsed):
+  if c not in out or not EVENT_NAME.fullmatch(event):continue
+  detail={k[:40]:plain(v,80) for k,v in pairs if k not in context and not PRIVATE.match(k) and v not in (None,'') and not OPAQUE_ID.fullmatch(plain(v,80))}
+  out[c]['recent'].append([epoch_ms(at),event,session[:80],version[:40],screen[:80],dict(list(detail.items())[:8])])
+ return out
+def sentry_pages(key,path,pages=10):
+ """Rows of a paginated Sentry list, following its Link header."""
+ url=SENTRY_API+path;rows=[]
+ for _ in range(pages):
+  request=urllib.request.Request(url,headers={'Accept':'application/json','Authorization':'Bearer '+key})
+  with urllib.request.urlopen(request,timeout=60) as response:body=json.loads(response.read() or b'{}');link=response.headers.get('Link') or ''
+  rows+=body.get('data',[]) if isinstance(body,dict) else body
+  following=re.search(r'<([^>]+)>;\s*rel="next";\s*results="true"',link)
+  if not following or not re.match(r'https://([a-z]+\.)?sentry\.io/api/0/',following.group(1)):break
+  url=following.group(1)
+ return rows
+def sentry_people(key,projects,owners):
+ """Errors and crashes of RevenueCat customers in the last 90 days, per issue with the days they happened. Apps set the Sentry user ID
+ to the RevenueCat ID or tag events with rc_user_id."""
+ out={};ids=list(owners)
+ for project in projects:
+  platform=sentry_platform(project.get('platform'))
+  for start in range(0,len(ids),40):
+   chunk=', '.join(json.dumps(i) for i in ids[start:start+40])
+   params=[('dataset','errors'),*[('field',f) for f in ('user.id','tags[rc_user_id]','issue.id','issue','title','level','error.handled','release','timestamp.to_day','count()','min(timestamp)','max(timestamp)')],
+           ('query','user.id:['+chunk+'] OR rc_user_id:['+chunk+']'),('statsPeriod','90d'),('per_page','100'),('sort','-max(timestamp)'),('project',str(project['id']))]
+   for row in sentry_pages(key,'/organizations/'+SENTRY_ORG+'/events/?'+urllib.parse.urlencode(params)):
+    c=owners.get(row.get('user.id')) or owners.get(row.get('tags[rc_user_id]'));issue=str(row.get('issue.id') or '')
+    if not c or not re.fullmatch(r'[0-9]{1,20}',issue):continue
+    n=int(row.get('count()') or 0);first=epoch_ms(row.get('min(timestamp)'));last=epoch_ms(row.get('max(timestamp)'))
+    person=out.setdefault(c,{'issues':{},'days':[]})
+    i=person['issues'].setdefault(issue,{'id':issue,'shortId':str(row.get('issue') or '')[:60],'title':str(row.get('title') or '')[:200],'level':str(row.get('level') or 'error')[:10],'unhandled':False,'platform':platform,'events':0,'firstSeen':first,'lastSeen':last,'versions':[]})
+    i['events']+=n;i['firstSeen']=min(i['firstSeen'],first);i['lastSeen']=max(i['lastSeen'],last);i['unhandled']=i['unhandled'] or str(row.get('error.handled'))=='0'
+    version=release_version(row.get('release'))
+    if version and version not in i['versions']:i['versions'].append(version[:40])
+    person['days'].append([str(row.get('timestamp.to_day') or '')[:10],issue,n])
+ return {c:{'issues':sorted(p['issues'].values(),key=lambda i:-i['lastSeen'])[:100],'days':p['days'][:1000]} for c,p in out.items()}
+def portraits(state,now=None):
+ """Import a portrait of every RevenueCat customer (anyone who started a trial, subscribed or bought): RevenueCat details (refreshed
+ every 6 hours, or at once when they pay or change plans), PostHog activity and Sentry errors, linked by RevenueCat ID. RevenueCat
+ details are cached in portraits.json."""
+ now=time.time() if now is None else now
+ if now-state.get('portraits_at',0)<PORTRAITS_EVERY:return
+ state['portraits_at']=now
+ cache=json.loads(PORTRAITS.read_text()) if PORTRAITS.exists() else {}
+ ph_key=POSTHOG_KEY.read_text().strip() if POSTHOG_KEY.exists() else None
+ se_key=SENTRY_KEY.read_text().strip() if SENTRY_KEY.exists() else None
+ se_projects=None;failed=[]
+ for app in json.loads(cli('--app-stores'))['apps']:
+  slug=app.get('slug','');path=RC_KEYS/('revenuecat-'+slug+'.secret');project=state.get('rc_projects',{}).get(slug)
+  known=(state.get('rc_customers',{}).get(slug) or {}).get('customers') or {}
+  if not re.fullmatch(r'[a-z0-9-]{1,80}',slug) or not path.exists() or not project or not known:continue
+  try:
+   key=path.read_text().strip()
+   chosen={c:v for c,v in known.items() if CUSTOMER_ID.fullmatch(c)}
+   details=cache.setdefault(slug,{})
+   for c in [c for c in details if c not in chosen]:del details[c]
+   products=entitlements=None
+   # New customers and those whose plan or spend changed are read now; of the rest, at most RC_DETAIL_BATCH of the oldest per run.
+   changed=[c for c,v in chosen.items() if c not in details or details[c]['sig']!=list(v)]
+   stale=sorted((c for c in chosen if c not in changed and now-details[c]['at']>=RC_DETAIL_EVERY),key=lambda c:details[c]['at'])
+   for c in changed+stale[:RC_DETAIL_BATCH]:
+    status,spent=chosen[c];known_detail=details.get(c)
+    if products is None:
+     products=rc_products(key,project)
+     entitlements={e['id']:(e.get('display_name') or e.get('lookup_key') or e['id'])[:60] for e in rc_list(key,'/projects/'+project+'/entitlements?limit=100') if e.get('id')}
+    try:details[c]={'at':now,'sig':[status,spent],'detail':rc_detail(key,project,c,products,entitlements)}
+    except (urllib.error.URLError,ValueError,KeyError,TypeError,OSError):
+     if not known_detail:raise
+   owners={c:c for c in chosen}
+   for c in chosen:
+    for alias in ((details.get(c) or {}).get('detail') or {}).get('aliases',[]):
+     if CUSTOMER_ID.fullmatch(alias):owners.setdefault(alias,c)
+   links={'posthog':0,'posthogMatched':0,'sentry':0,'sentryMatched':0};ph={};se={}
+   ph_project=(state.get('ph_projects') or {}).get(slug)
+   if ph_key and ph_project:ph=ph_people(ph_key,ph_project,owners);links.update(posthog=ph_project,posthogMatched=len(ph))
+   if se_key and app.get('sentry'):
+    if se_projects is None:se_projects={p['slug']:p for p in sentry_get(se_key,'/organizations/'+SENTRY_ORG+'/projects/')}
+    linked=[se_projects[s] for s in app['sentry'] if s in se_projects]
+    se=sentry_people(se_key,linked,owners);links.update(sentry=len(linked),sentryMatched=len(se))
+   people=[{'id':c,'status':status,'spent':spent,'revenuecat':(details.get(c) or {}).get('detail'),'posthog':ph.get(c),'sentry':se.get(c)} for c,(status,spent) in chosen.items()]
+   for start in range(0,max(1,len(people)),20):cli('--portraits-import',data=json.dumps({'app':app['id'],'project':project,'links':links,'all':list(chosen),'customers':people[start:start+20]}))
+  except (urllib.error.URLError,ValueError,KeyError,IndexError,TypeError,AttributeError,OSError,subprocess.CalledProcessError):failed.append(slug)
+ temp=STATE/'portraits.tmp';temp.write_text(json.dumps(cache));temp.chmod(0o600);temp.replace(PORTRAITS)
+ if failed:raise RuntimeError('Customer portrait import failed for '+', '.join(failed))
 def main():
  with (STATE/'lock').open('w') as lock:
   try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
   except BlockingIOError:return
   state_path=STATE/'maintenance.json';state=json.loads(state_path.read_text()) if state_path.exists() else {}
   errors=[]
-  for label,task in [('deployment',lambda:deploy(state)),('metrics',metrics),('backup-upload',backups),('commit-import',lambda:changes(state)),('release-import',lambda:releases(state)),('icons',lambda:icons(state)),('purchases',lambda:purchases(state)),('customers',lambda:customers(state)),('analytics',lambda:analytics(state)),('sentry',lambda:sentry(state))]:
+  for label,task in [('deployment',lambda:deploy(state)),('metrics',metrics),('backup-upload',backups),('commit-import',lambda:changes(state)),('release-import',lambda:releases(state)),('icons',lambda:icons(state)),('purchases',lambda:purchases(state)),('customers',lambda:customers(state)),('analytics',lambda:analytics(state)),('sentry',lambda:sentry(state)),('portraits',lambda:portraits(state))]:
    try:task()
    except Exception as error:errors.append(label+': '+type(error).__name__)
   temp=STATE/'state.tmp';temp.write_text(json.dumps(state));temp.replace(state_path)

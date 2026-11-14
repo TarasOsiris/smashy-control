@@ -1,0 +1,616 @@
+import { useState, type ReactNode } from "react"
+import {
+  ArrowLeft, Bug, ChevronDown, CircleHelp, Copy, ExternalLink, Fingerprint, Leaf, Megaphone, MonitorSmartphone, OctagonAlert, Search, Sparkles, TriangleAlert, User, Users,
+} from "lucide-react"
+import { ApiError } from "@/lib/api"
+import { customerName, customerUrl, productName, type App, type CustomerEvent } from "@/lib/applog"
+import {
+  acquisition, activitySeries, breakdown, currentPlan, customerHref, customerState, deviceName, eventLabel, firstSeen, isPaying, journey, lastActive, overview, platformName, posthogCustomerLink, sentryCustomerLink, sentryIssueLink, shortDate, utcDay,
+  type Customer, type CustomerIssue, type CustomerLinks, type JourneyItem, type Session,
+} from "@/lib/customers"
+import { clock, dayLabel, money, number, plural, relative, time } from "@/lib/format"
+import { isFailure } from "@/lib/health"
+import { useCustomer, useCustomers } from "@/lib/queries"
+import { useRoute } from "@/lib/router"
+import { cn } from "@/lib/utils"
+import { Alert, AlertDescription } from "@/components/ui/alert"
+import { Button } from "@/components/ui/button"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
+import { Input } from "@/components/ui/input"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Skeleton } from "@/components/ui/skeleton"
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
+import { StatusPill } from "@/components/chips"
+import { useToast } from "@/components/toaster"
+import { countryName, CUSTOMER, flag, Hint, Price, RC_STORES } from "./log"
+
+const DAY = 86400000
+/** Events that are bookkeeping rather than something a person did. */
+const QUIET = new Set(["$set", "$identify", "$create_alias", "$groupidentify", "$feature_flag_called", "Application Opened", "Application Backgrounded"])
+const days = (ms: number) => Math.max(1, Math.round(ms / DAY))
+
+function Section({ title, description, action, children, className }: { title: string; description?: ReactNode; action?: ReactNode; children: ReactNode; className?: string }) {
+  return (
+    <section className={cn("rounded-lg border bg-card", className)}>
+      <header className="flex flex-wrap items-start justify-between gap-2 border-b px-4 py-3">
+        <div className="min-w-0"><h2 className="text-sm font-semibold">{title}</h2>{description && <p className="mt-0.5 text-xs text-muted-foreground">{description}</p>}</div>
+        {action}
+      </header>
+      <div className="px-4 py-3">{children}</div>
+    </section>
+  )
+}
+
+function Stat({ label, value, note }: { label: string; value: ReactNode; note?: ReactNode }) {
+  return (
+    <div className="stat min-w-0 rounded-lg border bg-card px-3 py-2.5">
+      <div className="truncate text-xs text-muted-foreground">{label}</div>
+      <div className="mt-0.5 truncate text-xl font-semibold tracking-tight">{value}</div>
+      {note && <div className="mt-0.5 truncate text-xs text-muted-foreground">{note}</div>}
+    </div>
+  )
+}
+
+function ExternalButton({ url, children }: { url: string | null; children: ReactNode }) {
+  if (!url) return null
+  return <Button asChild variant="outline" size="sm"><a href={url} target="_blank" rel="noopener noreferrer">{children}<ExternalLink /></a></Button>
+}
+
+/* ---------- Charts ---------- */
+
+/** 30 days of activity as tiny columns; the last week in the series hue, older days recede. */
+function Sparkline({ c }: { c: Customer }) {
+  const series = activitySeries(c.posthog?.daily, 30), max = Math.max(1, ...series.map((d) => d.events)), active = series.filter((d) => d.events).length
+  if (!c.posthog) return <span className="w-24 text-xs text-muted-foreground">—</span>
+  return (
+    <span className="sparkline flex h-6 w-24 items-end gap-px" title={`Active ${plural(active, "day")} of the last 30`}>
+      <span className="sr-only">Active {plural(active, "day")} of the last 30</span>
+      {series.map((d, i) => <span key={d.day} aria-hidden className={cn("flex-1 rounded-t-[1px]", i >= 23 ? "bg-viz-1" : "bg-muted-foreground/35")} style={{ height: d.events ? `${Math.max(12, (d.events / max) * 100)}%` : 0 }} />)}
+    </span>
+  )
+}
+
+type Marks = { payments: CustomerEvent[]; errors: number; crash: boolean }
+const RANGES = [30, 90, 180]
+/** Events per day with what happened that day underneath: payments, cancellations and errors. Hover or arrow keys read a day. */
+function ActivityChart({ c, events }: { c: Customer; events: CustomerEvent[] }) {
+  const [range, setRange] = useState(90), [at, setAt] = useState<number | null>(null)
+  const series = activitySeries(c.posthog?.daily, range), max = Math.max(1, ...series.map((d) => d.events))
+  const marks = new Map<string, Marks>()
+  const mark = (day: string) => { if (!marks.has(day)) marks.set(day, { payments: [], errors: 0, crash: false }); return marks.get(day)! }
+  for (const e of events) mark(utcDay(e.at)).payments.push(e)
+  const levels = new Map((c.sentry?.issues ?? []).map((i) => [i.id, i]))
+  for (const [day, id, n] of c.sentry?.days ?? []) { const m = mark(day), i = levels.get(id); m.errors += Number(n) || 0; m.crash ||= !!i && (i.unhandled || i.level === "fatal") }
+  const shown = at === null ? null : series[at], shownMarks = shown ? marks.get(shown.day) : undefined
+  const total = series.reduce((n, d) => n + d.events, 0), activeDays = series.filter((d) => d.events).length
+  const move = (delta: number) => setAt((i) => Math.min(series.length - 1, Math.max(0, (i ?? series.length - 1) + delta)))
+  return (
+    <Section title="Activity" description={`${number(total)} events on ${plural(activeDays, "day")} in the last ${range} days`}
+      action={<ToggleGroup type="single" variant="outline" size="sm" value={String(range)} onValueChange={(v) => { if (v) { setRange(Number(v)); setAt(null) } }} aria-label="Range">{RANGES.map((r) => <ToggleGroupItem key={r} value={String(r)}>{r}d</ToggleGroupItem>)}</ToggleGroup>}>
+      <div className="activity-chart relative outline-none focus-visible:ring-2 focus-visible:ring-ring/50" tabIndex={0} role="group" aria-label={`Events per day, last ${range} days. Use the arrow keys to read a day.`}
+        onKeyDown={(e) => { if (e.key === "ArrowLeft") { e.preventDefault(); move(-1) } else if (e.key === "ArrowRight") { e.preventDefault(); move(1) } }}
+        onFocus={() => setAt((i) => i ?? series.length - 1)} onBlur={() => setAt(null)} onPointerLeave={() => setAt(null)}>
+        <div className="mb-1 flex justify-between text-[11px] tabular-nums text-muted-foreground"><span>{number(max)}</span>{shown && <span className="sr-only" aria-live="polite">{dayLabel(shown.day)}: {plural(shown.events, "event")}</span>}</div>
+        <div className={cn("flex h-36 items-end border-b border-border", range > 60 ? "gap-px" : "gap-[2px]")}>
+          {series.map((d, i) => (
+            <div key={d.day} className={cn("flex h-full flex-1 items-end justify-center", at === i && "bg-muted/70")} onPointerEnter={() => setAt(i)}>
+              <div className={cn("w-full max-w-6 rounded-t-[4px] bg-viz-1 transition-opacity", at !== null && at !== i && "opacity-60")} style={{ height: d.events ? `${Math.max(2, (d.events / max) * 100)}%` : 0 }} />
+            </div>
+          ))}
+        </div>
+        {/* What happened each day, under its column. */}
+        <div className="relative mt-1 h-4" aria-hidden>
+          {series.map((d, i) => {
+            const m = marks.get(d.day); if (!m) return null
+            const paid = m.payments.some((p) => ["new", "conversion", "renewal", "purchase"].includes(p.kind)), lost = m.payments.some((p) => ["cancel", "trial_cancel", "expire", "refund", "billing"].includes(p.kind))
+            const left = `${((i + 0.5) / series.length) * 100}%`
+            return (
+              <span key={d.day} className="absolute top-0 flex -translate-x-1/2 gap-px" style={{ left }} onPointerEnter={() => setAt(i)}>
+                {m.payments.length > 0 && <span className={cn("size-2 rounded-full ring-2 ring-card", paid ? "bg-emerald-500" : lost ? "bg-amber-500" : "bg-sky-500")} />}
+                {m.errors > 0 && <span className={cn("size-2 rotate-45 ring-2 ring-card", m.crash ? "bg-destructive" : "bg-muted-foreground/60")} />}
+              </span>
+            )
+          })}
+        </div>
+        <div className="mt-1 flex justify-between text-[11px] text-muted-foreground"><span>{dayLabel(series[0].day)}</span><span>Today</span></div>
+        {shown && (
+          <div className="chart-readout pointer-events-none absolute top-5 z-10 w-56 rounded-md border bg-popover px-3 py-2 text-xs shadow-md" style={at! > series.length / 2 ? { right: `${100 - ((at! + 0.5) / series.length) * 100}%` } : { left: `${((at! + 0.5) / series.length) * 100}%` }}>
+            <div className="font-medium">{dayLabel(shown.day)}</div>
+            <div className="mt-1"><b className="font-semibold tabular-nums">{number(shown.events)}</b> <span className="text-muted-foreground">events in {plural(shown.sessions, "session")}</span></div>
+            {shownMarks?.payments.map((p) => <div key={p.id} className="mt-0.5 flex items-center gap-1.5"><span className="text-muted-foreground">{(CUSTOMER[p.kind] ?? CUSTOMER.purchase)[0]}</span><Price c={p} /></div>)}
+            {!!shownMarks?.errors && <div className="mt-0.5 text-muted-foreground">{plural(shownMarks.errors, "error")}{shownMarks.crash && ", with a crash"}</div>}
+          </div>
+        )}
+      </div>
+      <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+        <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2 rounded-t-[2px] bg-viz-1" />Events per day</span>
+        <span className="inline-flex items-center gap-1.5"><span className="size-2 rounded-full bg-emerald-500" />Paid</span>
+        <span className="inline-flex items-center gap-1.5"><span className="size-2 rounded-full bg-amber-500" />Cancelled or ended</span>
+        <span className="inline-flex items-center gap-1.5"><span className="size-2 rotate-45 bg-destructive" />Crash</span>
+        <span className="inline-flex items-center gap-1.5"><span className="size-2 rotate-45 bg-muted-foreground/60" />Error</span>
+      </div>
+    </Section>
+  )
+}
+
+/** Ranked bars on one baseline: a label, a bar against the largest value, and the figures. */
+function RankedBars({ rows }: { rows: { key: string; label: ReactNode; value: number; figure: ReactNode; bad?: boolean }[] }) {
+  const max = Math.max(1, ...rows.map((r) => r.value))
+  return (
+    <ul className="space-y-2">
+      {rows.map((r) => (
+        <li key={r.key} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 text-sm">
+          <span className="min-w-0 truncate">{r.label}</span>
+          <span className="text-right text-xs tabular-nums text-muted-foreground">{r.figure}</span>
+          <span className="col-span-2 h-1.5 overflow-hidden rounded-full bg-muted"><span className={cn("block h-full rounded-full", r.bad ? "bg-destructive/80" : "bg-viz-1")} style={{ width: `${Math.max(2, (r.value / max) * 100)}%` }} /></span>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+/* ---------- The list ---------- */
+
+type Filter = "paying" | "trials" | "lapsed" | "all"
+type Sort = "spent" | "active" | "newest" | "errors"
+const SORTS: Record<Sort, [string, (a: Customer, b: Customer) => number]> = {
+  spent: ["Most spent", (a, b) => b.spent - a.spent || lastActive(b) - lastActive(a)],
+  active: ["Recently active", (a, b) => lastActive(b) - lastActive(a)],
+  newest: ["Newest", (a, b) => firstSeen(b) - firstSeen(a)],
+  errors: ["Most errors", (a, b) => errorCount(b) - errorCount(a) || b.spent - a.spent],
+}
+const errorCount = (c: Customer) => (c.sentry?.issues ?? []).reduce((n, i) => n + (Number(i.events) || 0), 0)
+function matches(c: Customer, filter: Filter) {
+  if (filter === "paying") return isPaying(c)
+  if (filter === "trials") return c.status === "trialing"
+  if (filter === "lapsed") return c.status === "expired" && c.spent > 0
+  return true
+}
+
+function SourceBadge({ c }: { c: Customer }) {
+  const a = acquisition(c)
+  if (!a.ads) return null
+  return <span className="inline-flex items-center gap-1 rounded bg-violet-500/10 px-1.5 py-0.5 text-[11px] font-medium text-violet-700 ring-1 ring-violet-500/20 ring-inset dark:text-violet-300"><Megaphone className="size-3" />{a.source === "Apple Search Ads" ? "Search Ads" : a.source}</span>
+}
+
+function ErrorBadge({ c }: { c: Customer }) {
+  const issues = c.sentry?.issues ?? []
+  if (!issues.length) return null
+  const crash = issues.some((i) => i.unhandled || i.level === "fatal")
+  return <span className={cn("inline-flex items-center gap-1 text-xs", crash ? "text-destructive" : "text-muted-foreground")}>{crash ? <OctagonAlert className="size-3.5" /> : <Bug className="size-3.5" />}{plural(issues.length, crash ? "issue" : "error")}{crash && ", crashed"}</span>
+}
+
+function CustomerRow({ app, c }: { app: App; c: Customer }) {
+  const state = customerState(c), plan = currentPlan(c), rc = c.revenuecat, buy = rc?.purchases?.[0]
+  const product = productName(plan?.product || buy?.product || "", app.name), store = plan?.store || buy?.store || ""
+  const country = rc?.country || ""
+  const seen = lastActive(c)
+  return (
+    <li>
+      <a href={customerHref(app.slug, c.id)} data-customer={c.id} className="customer-item grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-4 py-3 transition-colors hover:bg-muted/40 md:grid-cols-[minmax(0,1fr)_6rem_6rem_5.5rem]">
+        <span className="min-w-0">
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="text-base leading-none" title={country ? countryName(country) : undefined}>{flag(country) || <User className="size-4 text-muted-foreground" />}</span>
+            <span className="font-mono text-sm font-medium">{customerName(c.id)}</span>
+            <StatusPill tone={state.tone}>{state.label}</StatusPill>
+            <SourceBadge c={c} />
+          </span>
+          <span className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
+            {product && <span>{product}</span>}
+            {store && <span>{RC_STORES[store] ?? store}</span>}
+            {rc?.platform && <span>{platformName(rc.platform)}{rc.appVersion && ` · ${rc.appVersion}`}</span>}
+            {state.note && <span>{state.note}</span>}
+            <ErrorBadge c={c} />
+          </span>
+        </span>
+        <span className="text-right"><b className="font-semibold tabular-nums">{money(c.spent, "USD")}</b></span>
+        <span className="hidden md:block"><Sparkline c={c} /></span>
+        <span className="col-span-2 text-xs text-muted-foreground md:col-span-1 md:text-right">{seen ? `Active ${relative(seen)}` : "Never seen in the app"}</span>
+      </a>
+    </li>
+  )
+}
+
+function LinkNote({ links, app }: { links: CustomerLinks; app: App }) {
+  const notes: string[] = []
+  if (!links.posthog) notes.push("No PostHog project is named after this app, so app activity is missing.")
+  else if (!links.posthogMatched) notes.push(`PostHog doesn’t know ${app.name}’s customers by their RevenueCat ID: identify people with the RevenueCat app user ID, or set it as the rc_user_id person property, to see what they do.`)
+  if (links.sentry && !links.sentryMatched) notes.push("No Sentry errors carry these customers’ RevenueCat IDs: set the Sentry user ID to the RevenueCat app user ID, or tag events with rc_user_id, to see their crashes.")
+  if (!notes.length) return null
+  return <Alert className="mb-4"><CircleHelp /><AlertDescription>{notes.map((n) => <p key={n}>{n}</p>)}</AlertDescription></Alert>
+}
+
+function Overview({ list }: { list: Customer[] }) {
+  const o = overview(list)
+  const source = (c: Customer) => acquisition(c).source
+  const country = (c: Customer) => c.revenuecat?.country || ""
+  const plan = (c: Customer) => currentPlan(c)?.product || c.revenuecat?.purchases?.[0]?.product || "No plan"
+  const figure = (b: { customers: number; revenue: number }) => <>{plural(b.customers, "customer")} · {money(b.revenue, "USD")}</>
+  return (
+    <>
+      <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+        <Stat label="Customers who paid" value={number(o.paying)} note={`${money(o.revenue, "USD")} in total`} />
+        <Stat label="Subscribed now" value={number(o.subscribers)} note={o.trials ? `and ${number(o.trials)} in a trial` : "no one in a trial"} />
+        <Stat label="Used the app this week" value={number(o.active)} note={`of ${plural(list.length, "customer")}`} />
+        <Stat label="Came from ads" value={number(o.fromAds)} note={o.attributed ? `${Math.round((o.fromAds / Math.max(1, o.attributed)) * 100)}% of ${number(o.attributed)} with a known source` : "no attribution data"} />
+        <Stat label="Hit an error" value={number(o.withErrors)} note={o.crashed ? `${number(o.crashed)} had a crash` : "no crashes"} />
+      </div>
+      <div className="mb-4 grid gap-3 md:grid-cols-3">
+        <Section title="Where they came from">
+          <RankedBars rows={breakdown(list, source).map((b) => ({ key: b.label, label: <span className="inline-flex items-center gap-1.5">{b.label === "Unknown" ? <CircleHelp className="size-3.5 text-muted-foreground" /> : b.label === "Organic" ? <Leaf className="size-3.5 text-muted-foreground" /> : <Megaphone className="size-3.5 text-muted-foreground" />}{b.label}</span>, value: b.customers, figure: figure(b) }))} />
+        </Section>
+        <Section title="Countries">
+          <RankedBars rows={breakdown(list, country).map((b) => ({ key: b.label, label: b.label === "Unknown" || b.label === "Other" ? b.label : <>{flag(b.label)} {countryName(b.label)}</>, value: b.customers, figure: figure(b) }))} />
+        </Section>
+        <Section title="Plans">
+          <RankedBars rows={breakdown(list, plan).map((b) => ({ key: b.label, label: b.label, value: b.customers, figure: figure(b) }))} />
+        </Section>
+      </div>
+    </>
+  )
+}
+
+export function CustomersTab({ app }: { app: App }) {
+  const { params } = useRoute(), selected = params.get("customer")
+  const query = useCustomers(app.id)
+  const [filter, setFilter] = useState<Filter>("paying"), [sort, setSort] = useState<Sort>("spent"), [search, setSearch] = useState("")
+  if (selected) return <CustomerPortrait app={app} id={selected} />
+  if (!query.data) {
+    if (query.error) return <Alert variant="destructive"><OctagonAlert /><AlertDescription>{query.error.message}</AlertDescription></Alert>
+    return <div aria-busy="true" className="space-y-3"><div className="grid grid-cols-2 gap-2 lg:grid-cols-5">{[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-20 rounded-lg" />)}</div><Skeleton className="h-64 rounded-lg" /></div>
+  }
+  const { customers, links } = query.data
+  if (!customers.length) return (
+    <Empty className="border"><EmptyHeader><EmptyTitle>No paying customers yet</EmptyTitle>
+      <EmptyDescription>Customers appear here once they pay or start a trial. The host collects them hourly from RevenueCat, with their activity from PostHog and errors from Sentry.</EmptyDescription></EmptyHeader></Empty>
+  )
+  const needle = search.trim().toLowerCase()
+  const shown = customers.filter((c) => matches(c, filter) && (!needle || c.id.toLowerCase().includes(needle) || customerName(c.id).toLowerCase().includes(needle))).sort(SORTS[sort][1])
+  const count = (f: Filter) => customers.filter((c) => matches(c, f)).length
+  return (
+    <div className="customers-tab">
+      <LinkNote links={links} app={app} />
+      <Overview list={customers} />
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <ToggleGroup type="single" variant="outline" size="sm" value={filter} onValueChange={(v) => v && setFilter(v as Filter)} aria-label="Show">
+          <ToggleGroupItem value="paying">Paying {count("paying")}</ToggleGroupItem>
+          <ToggleGroupItem value="trials">Trials {count("trials")}</ToggleGroupItem>
+          <ToggleGroupItem value="lapsed">Lapsed {count("lapsed")}</ToggleGroupItem>
+          <ToggleGroupItem value="all">All {customers.length}</ToggleGroupItem>
+        </ToggleGroup>
+        <Select value={sort} onValueChange={(v) => setSort(v as Sort)}>
+          <SelectTrigger size="sm" aria-label="Sort"><SelectValue /></SelectTrigger>
+          <SelectContent>{(Object.keys(SORTS) as Sort[]).map((s) => <SelectItem key={s} value={s}>{SORTS[s][0]}</SelectItem>)}</SelectContent>
+        </Select>
+        <div className="relative ml-auto w-full sm:w-56">
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Find a customer ID" aria-label="Find a customer ID" className="h-8 pl-8" />
+        </div>
+      </div>
+      {shown.length ? (
+        <ul className="customer-list divide-y rounded-lg border bg-card">{shown.map((c) => <CustomerRow key={c.id} app={app} c={c} />)}</ul>
+      ) : <p className="rounded-lg border px-4 py-6 text-center text-sm text-muted-foreground">No customers match.</p>}
+      <p className="mt-3 text-xs text-muted-foreground">Updated {relative(Math.max(...customers.map((c) => c.updated)))}. App activity covers 180 days and errors 90. Revenue is what the stores charged, before fees.</p>
+    </div>
+  )
+}
+
+/* ---------- One customer ---------- */
+
+function Facts({ rows }: { rows: [string, ReactNode][] }) {
+  const shown = rows.filter(([, v]) => v !== "" && v !== null && v !== undefined && v !== false)
+  if (!shown.length) return null
+  return (
+    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm">
+      {shown.map(([k, v]) => <div key={k} className="contents"><dt className="text-muted-foreground">{k}</dt><dd className="min-w-0 break-words">{v}</dd></div>)}
+    </dl>
+  )
+}
+
+function Acquisition({ c }: { c: Customer }) {
+  const a = acquisition(c), att = c.revenuecat?.attributes?.$attConsentStatus
+  const Icon = a.ads ? Megaphone : a.known ? Leaf : CircleHelp
+  return (
+    <Section title="Where they came from">
+      <div className="mb-2 flex items-center gap-2 text-base font-semibold"><Icon className="size-4 text-muted-foreground" />{a.source === "Unknown" ? "Source unknown" : a.source}</div>
+      <Facts rows={[...a.details, ["Tracking permission", att ? att.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (x) => x.toUpperCase()) : ""]]} />
+      {!a.known && <p className="mt-2 text-xs text-muted-foreground">Neither RevenueCat nor the app recorded an ad or campaign for this customer.</p>}
+    </Section>
+  )
+}
+
+const SUB_STATUS: Record<string, string> = { active: "Active", trialing: "In trial", expired: "Expired", in_grace_period: "Grace period", in_billing_retry: "Billing retry", paused: "Paused" }
+function Plans({ c, app, events, project }: { c: Customer; app: App; events: CustomerEvent[]; project?: string }) {
+  const rc = c.revenuecat, payments = events.filter((e) => e.usd > 0 && e.kind !== "refund").length
+  return (
+    <Section title="Plans and payments" description={`${money(c.spent, "USD")} paid${payments ? ` in ${plural(payments, "payment")}` : ""}`}
+      action={project ? <a href={customerUrl({ project, customer: c.id })} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs font-medium hover:underline">RevenueCat <ExternalLink className="size-3" /></a> : undefined}>
+      <ul className="space-y-3">
+        {(rc?.subscriptions ?? []).map((s, i) => (
+          <li key={i} className="text-sm">
+            <div className="flex flex-wrap items-center gap-x-2"><b className="font-medium">{productName(s.product, app.name) || "Subscription"}</b>{s.period && <span className="text-muted-foreground">per {s.period}</span>}<span className="ml-auto tabular-nums">{money(s.usd, "USD")}</span></div>
+            <div className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-muted-foreground">
+              <span>{SUB_STATUS[s.status] ?? s.status}{s.access && s.autoRenew === "will_not_renew" ? ", won’t renew" : ""}</span>
+              <span>{RC_STORES[s.store] ?? s.store}</span>
+              {s.startsAt > 0 && <span>since {shortDate(s.startsAt)}</span>}
+              {s.access && s.periodEndsAt > 0 && <span>{s.autoRenew === "will_not_renew" ? "ends" : s.status === "trialing" ? "pays" : "renews"} {shortDate(s.periodEndsAt)}</span>}
+              {!s.access && s.endsAt > 0 && <span>ended {shortDate(s.endsAt)}</span>}
+            </div>
+          </li>
+        ))}
+        {(rc?.purchases ?? []).map((p, i) => (
+          <li key={`p${i}`} className="text-sm">
+            <div className="flex flex-wrap items-center gap-x-2"><b className="font-medium">{productName(p.product, app.name) || "Purchase"}</b><span className="text-muted-foreground">one-time</span><span className="ml-auto tabular-nums">{money(p.usd, "USD")}</span></div>
+            <div className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-muted-foreground"><span>{p.status === "refunded" ? "Refunded" : "Owned"}</span><span>{RC_STORES[p.store] ?? p.store}</span>{p.at > 0 && <span>{shortDate(p.at)}</span>}</div>
+          </li>
+        ))}
+        {!rc && <li className="text-sm text-muted-foreground">RevenueCat details arrive with the next hourly import.</li>}
+      </ul>
+      {!!rc?.entitlements?.length && <div className="mt-3 flex flex-wrap gap-1.5">{rc.entitlements.map((e) => <span key={e} className="inline-flex items-center gap-1 rounded bg-emerald-500/10 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 ring-1 ring-emerald-500/20 ring-inset dark:text-emerald-300"><Sparkles className="size-3" />{e}</span>)}</div>}
+      {rc?.experiment?.name && <p className="mt-2 text-xs text-muted-foreground">In the experiment “{rc.experiment.name}”{rc.experiment.variant && `, variant ${rc.experiment.variant}`}.</p>}
+    </Section>
+  )
+}
+
+function Errors({ c, links }: { c: Customer; links: CustomerLinks }) {
+  const issues = c.sentry?.issues ?? []
+  const empty = links.sentryMatched ? "No errors or crashes in the last 90 days." : links.sentry ? "This app’s Sentry events don’t carry the RevenueCat ID, so errors can’t be matched to customers." : "This app has no Sentry project linked."
+  return (
+    <Section title="Errors and crashes" description={issues.length ? `${plural(issues.length, "issue")} in the last 90 days` : undefined}
+      action={issues.length ? <a href={sentryCustomerLink(c.id)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs font-medium hover:underline">Sentry <ExternalLink className="size-3" /></a> : undefined}>
+      {issues.length ? (
+        <ul className="space-y-2.5">{issues.map((i) => <IssueLine key={i.id} issue={i} customer={c.id} />)}</ul>
+      ) : <p className="text-sm text-muted-foreground">{empty}</p>}
+    </Section>
+  )
+}
+
+function IssueLine({ issue, customer, count }: { issue: CustomerIssue; customer: string; count?: number }) {
+  const crash = issue.unhandled || issue.level === "fatal", link = sentryIssueLink(issue.id, customer)
+  const Icon = crash ? OctagonAlert : issue.level === "warning" || issue.level === "info" ? TriangleAlert : Bug
+  const kind = crash ? "Crash" : issue.level === "warning" ? "Warning" : issue.level === "info" ? "Info" : "Error"
+  return (
+    <li className="flex gap-2 text-sm">
+      <Icon className={cn("mt-0.5 size-4 shrink-0", crash ? "text-destructive" : "text-muted-foreground")} />
+      <span className="min-w-0">
+        <span className="block break-words">{issue.title || "Untitled issue"}</span>
+        <span className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-muted-foreground">
+          <span className={cn(crash && "font-medium text-destructive")}>{kind}</span>
+          <span>{plural(count ?? issue.events, "time")}</span>
+          {!!issue.versions?.length && <span>in {issue.versions.join(", ")}</span>}
+          {count === undefined && <span>last {relative(issue.lastSeen)}</span>}
+          {link && <a href={link} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 font-mono hover:text-foreground">{issue.shortId || "Sentry"}<ExternalLink className="size-3" /></a>}
+        </span>
+      </span>
+    </li>
+  )
+}
+
+function TopActions({ c }: { c: Customer }) {
+  const top = (c.posthog?.top ?? []).filter(([e]) => !QUIET.has(e)).slice(0, 12)
+  if (!top.length) return null
+  return (
+    <Section title="What they do most" description="Events in the last 180 days">
+      <RankedBars rows={top.map(([event, n, last]) => ({ key: event, value: n, bad: isFailure(event), figure: <Hint tip={`Last ${time(last)}`}>{number(n)}</Hint>,
+        label: <span className={cn("inline-flex items-center gap-1.5", isFailure(event) && "text-destructive")}>{isFailure(event) && <TriangleAlert className="size-3.5" />}{eventLabel(event)}</span> }))} />
+    </Section>
+  )
+}
+
+function Device({ c }: { c: Customer }) {
+  const p = c.posthog, rc = c.revenuecat, props = p?.properties ?? {}
+  const place = [props.$geoip_city_name, props.$geoip_subdivision_1_name, props.$geoip_country_name || (rc?.country ? countryName(rc.country) : "")].filter(Boolean).join(", ")
+  return (
+    <Section title="Device and app">
+      <Facts rows={[
+        ["Location", place ? <>{flag(props.$geoip_country_code || rc?.country || "")} {place}</> : ""],
+        ["Time zone", props.$geoip_time_zone ?? ""],
+        ["Device", deviceName(p?.device, p?.os)],
+        ["System", p?.os ? `${p.os} ${p.osVersion ?? ""}` : rc?.platform ? `${platformName(rc.platform)} ${rc.platformVersion}` : ""],
+        ["App version", p?.appVersion || rc?.appVersion || ""],
+        ["Started on", p?.firstVersion && p.firstVersion !== p.appVersion ? p.firstVersion : ""],
+        ["Versions used", (p?.versions?.length ?? 0) > 1 ? p!.versions!.join(", ") : ""],
+        ["First seen", firstSeen(c) ? time(firstSeen(c)) : ""],
+        ["Other IDs", rc?.aliases?.length ? <Hint tip={rc.aliases.join(", ")}>{plural(rc.aliases.length, "ID")}</Hint> : ""],
+      ]} />
+    </Section>
+  )
+}
+
+function Properties({ c }: { c: Customer }) {
+  const props = Object.entries(c.posthog?.properties ?? {}), attributes = Object.entries(c.revenuecat?.attributes ?? {})
+  const custom = props.filter(([k]) => !k.startsWith("$")).sort(([a], [b]) => a.localeCompare(b)), system = props.filter(([k]) => k.startsWith("$")).sort(([a], [b]) => a.localeCompare(b))
+  const [open, setOpen] = useState(false)
+  if (!props.length && !attributes.length) return null
+  const group = (title: string, rows: [string, string][]) => rows.length > 0 && (
+    <div className="mt-3 first:mt-0">
+      <h3 className="mb-1.5 text-xs font-medium text-muted-foreground">{title}</h3>
+      <dl className="grid grid-cols-[minmax(0,auto)_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">{rows.map(([k, v]) => <div key={k} className="contents"><dt className="truncate font-mono text-muted-foreground" title={k}>{k}</dt><dd className="break-words">{v}</dd></div>)}</dl>
+    </div>
+  )
+  return (
+    <Section title="Everything else they told us" description={`${plural(custom.length, "app setting")}, ${plural(attributes.length, "RevenueCat attribute")} and ${number(system.length)} PostHog ${system.length === 1 ? "property" : "properties"}`}>
+      {group("Settings and flags the app recorded", custom)}
+      <Collapsible open={open} onOpenChange={setOpen}>
+        <CollapsibleTrigger asChild><button type="button" className="mt-3 inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground">{open ? "Hide" : "Show"} RevenueCat attributes and PostHog properties<ChevronDown className={cn("size-3.5 transition-transform", open && "rotate-180")} /></button></CollapsibleTrigger>
+        <CollapsibleContent>{group("RevenueCat attributes", attributes)}{group("PostHog person properties", system)}</CollapsibleContent>
+      </Collapsible>
+    </Section>
+  )
+}
+
+const DETAIL_LIMIT = 4
+function SessionItem({ s }: { s: Session }) {
+  const [open, setOpen] = useState(false)
+  const minutes = Math.round((s.end - s.start) / 60000)
+  const highlights = s.steps.filter((x) => x.event !== "$screen").slice(0, 8)
+  return (
+    <div className="session min-w-0">
+      <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="w-full text-left">
+        <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+          <b className="font-medium">Used the app{minutes >= 1 ? ` for ${minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`}` : ""}</b>
+          <span className="text-xs text-muted-foreground">{plural(s.events.length, "event")}{s.version && ` · ${s.version}`}</span>
+          {s.failures > 0 && <span className="inline-flex items-center gap-1 text-xs text-destructive"><TriangleAlert className="size-3.5" />{plural(s.failures, "failure")}</span>}
+          <ChevronDown className={cn("size-3.5 text-muted-foreground transition-transform", open && "rotate-180")} />
+        </span>
+        {s.screens.length > 0 && <span className="mt-0.5 block truncate text-xs text-muted-foreground">{s.screens.slice(0, 8).join(" → ")}{s.screens.length > 8 ? " → …" : ""}</span>}
+        {!open && highlights.length > 0 && (
+          <span className="mt-1 flex flex-wrap gap-1">
+            {highlights.map((x, i) => <span key={i} className={cn("rounded px-1.5 py-0.5 text-[11px] ring-1 ring-inset", x.failure ? "bg-destructive/10 text-destructive ring-destructive/20" : "bg-muted text-muted-foreground ring-border")}>{eventLabel(x.event)}{x.count > 1 && ` ×${x.count}`}</span>)}
+            {s.steps.length > highlights.length + s.steps.filter((x) => x.event === "$screen").length && <span className="px-1 text-[11px] text-muted-foreground">…</span>}
+          </span>
+        )}
+      </button>
+      {open && (
+        <ol className="session-steps mt-2 space-y-1 border-l pl-3 text-xs">
+          {s.steps.map((x, i) => {
+            const detail = Object.entries(x.detail)
+            return (
+              <li key={i} className="flex gap-2">
+                <span className="w-12 shrink-0 tabular-nums text-muted-foreground">{clock(x.at)}</span>
+                <span className="min-w-0">
+                  <span className={cn(x.failure && "font-medium text-destructive")}>{x.failure && <TriangleAlert className="mr-1 inline size-3" />}{eventLabel(x.event, x.screen)}</span>
+                  {x.count > 1 && <span className="text-muted-foreground"> ×{x.count}</span>}
+                  {detail.length > 0 && <span className="ml-1.5 text-muted-foreground">{detail.slice(0, DETAIL_LIMIT).map(([k, v]) => `${k.replace(/_/g, " ")}: ${v}`).join(" · ")}{detail.length > DETAIL_LIMIT && " · …"}</span>}
+                </span>
+              </li>
+            )
+          })}
+        </ol>
+      )}
+    </div>
+  )
+}
+
+function JourneyRow({ x, customer }: { x: JourneyItem; customer: string }) {
+  if (x.kind === "payment") {
+    const [label, Icon, tint] = CUSTOMER[x.event.kind] ?? CUSTOMER.purchase
+    return (
+      <li className="flex gap-3">
+        <span className="w-12 shrink-0 pt-0.5 text-xs tabular-nums text-muted-foreground">{clock(x.at)}</span>
+        <span className={cn("grid size-6 shrink-0 place-items-center rounded-full ring-1 ring-inset", tint)}><Icon className="size-3.5" /></span>
+        <span className="flex min-w-0 flex-wrap items-center gap-x-2 pt-0.5"><b className="font-medium">{label}</b><span className="text-muted-foreground">{x.event.product}</span><Price c={x.event} /></span>
+      </li>
+    )
+  }
+  if (x.kind === "error") {
+    return (
+      <li className="flex gap-3">
+        <span className="w-12 shrink-0 pt-0.5 text-xs tabular-nums text-muted-foreground">{x.exact ? clock(x.at) : ""}</span>
+        <span className="grid size-6 shrink-0 place-items-center rounded-full bg-destructive/10 text-destructive ring-1 ring-destructive/25 ring-inset"><Bug className="size-3.5" /></span>
+        <ul className="min-w-0 flex-1 pt-0.5"><IssueLine issue={x.issue} customer={customer} count={x.count} /></ul>
+      </li>
+    )
+  }
+  if (x.kind === "seen") {
+    return (
+      <li className="flex gap-3">
+        <span className="w-12 shrink-0 pt-0.5 text-xs tabular-nums text-muted-foreground">{clock(x.at)}</span>
+        <span className="grid size-6 shrink-0 place-items-center rounded-full bg-muted text-muted-foreground ring-1 ring-border ring-inset"><Fingerprint className="size-3.5" /></span>
+        <span className="pt-0.5 font-medium">{x.label}</span>
+      </li>
+    )
+  }
+  return (
+    <li className="flex gap-3">
+      <span className="w-12 shrink-0 pt-0.5 text-xs tabular-nums text-muted-foreground">{clock(x.at)}</span>
+      <span className="grid size-6 shrink-0 place-items-center rounded-full bg-sky-500/10 text-sky-700 ring-1 ring-sky-500/25 ring-inset dark:text-sky-300"><MonitorSmartphone className="size-3.5" /></span>
+      <span className="min-w-0 flex-1 pt-0.5"><SessionItem s={x.session} /></span>
+    </li>
+  )
+}
+
+const JOURNEY_PAGE = 10
+function Journey({ c, events, links }: { c: Customer; events: CustomerEvent[]; links: CustomerLinks }) {
+  const [shown, setShown] = useState(JOURNEY_PAGE)
+  const groups = journey(c, events)
+  const ph = posthogCustomerLink(links.posthog, c.posthog?.persons)
+  return (
+    <Section title="Journey" description="Payments, app sessions and errors, newest first. Sessions show the latest 400 things they did."
+      action={ph ? <a href={ph} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs font-medium hover:underline">All events in PostHog <ExternalLink className="size-3" /></a> : undefined}>
+      {groups.length ? (
+        <div className="journey space-y-4">
+          {groups.slice(0, shown).map((g) => (
+            <div key={g.day}>
+              <h3 className="mb-2 text-xs font-semibold text-muted-foreground">{dayLabel(g.day)}</h3>
+              <ol className="space-y-2.5 text-sm">{g.items.map((x, i) => <JourneyRow key={`${x.kind}-${x.at}-${i}`} x={x} customer={c.id} />)}</ol>
+            </div>
+          ))}
+          {groups.length > shown && <Button variant="outline" size="sm" onClick={() => setShown(shown + JOURNEY_PAGE)}>Show older days</Button>}
+        </div>
+      ) : <p className="text-sm text-muted-foreground">Nothing recorded yet.</p>}
+    </Section>
+  )
+}
+
+function NoActivity({ links, app }: { links: CustomerLinks; app: App }) {
+  const text = !links.posthog ? `${app.name} has no PostHog project named after it, so there is no app activity.`
+    : !links.posthogMatched ? `PostHog doesn’t know ${app.name}’s customers by their RevenueCat ID. Identify people with the RevenueCat app user ID, or set it as the rc_user_id person property, and their activity appears here.`
+    : "PostHog has no events from this customer in the last 180 days."
+  return <Section title="Activity"><p className="text-sm text-muted-foreground">{text}</p></Section>
+}
+
+function CustomerPortrait({ app, id }: { app: App; id: string }) {
+  const query = useCustomer(app.id, id), toast = useToast()
+  const back = <a href={customerHref(app.slug)} className="mb-4 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" />All customers</a>
+  if (!query.data) {
+    if (query.error instanceof ApiError && query.error.status === 404) return <>{back}<Empty className="border"><EmptyHeader><EmptyTitle>No portrait yet</EmptyTitle><EmptyDescription>This customer is new to the panel. Their portrait arrives with the next hourly import.</EmptyDescription></EmptyHeader></Empty></>
+    if (query.error) return <>{back}<Alert variant="destructive"><OctagonAlert /><AlertDescription>{query.error.message}</AlertDescription></Alert></>
+    return <>{back}<div aria-busy="true" className="space-y-3"><Skeleton className="h-16 rounded-lg" /><div className="grid grid-cols-2 gap-2 lg:grid-cols-6">{[0, 1, 2, 3, 4, 5].map((i) => <Skeleton key={i} className="h-20 rounded-lg" />)}</div><Skeleton className="h-64 rounded-lg" /></div></>
+  }
+  const { customer: c, events, links } = query.data
+  const state = customerState(c), p = c.posthog, rc = c.revenuecat, props = p?.properties ?? {}
+  const country = props.$geoip_country_code || rc?.country || "", city = props.$geoip_city_name || ""
+  const since = firstSeen(c), seen = lastActive(c), issues = c.sentry?.issues ?? []
+  const crashes = issues.filter((i) => i.unhandled || i.level === "fatal").length
+  const payments = events.filter((e) => e.usd > 0 && e.kind !== "refund").length
+  const copy = async () => { try { await navigator.clipboard.writeText(c.id); toast("Customer ID copied.") } catch { toast("Couldn’t copy the ID.", true) } }
+  return (
+    <div className="customer-portrait">
+      {back}
+      <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-2xl leading-none">{flag(country) || <Users className="size-6 text-muted-foreground" />}</span>
+            <h2 className="font-mono text-xl font-semibold">{customerName(c.id)}</h2>
+            <StatusPill tone={state.tone}>{state.label}</StatusPill>
+            {state.note && <span className="text-sm text-muted-foreground">{state.note}</span>}
+          </div>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {[city && country ? `${city}, ${countryName(country)}` : country ? countryName(country) : "", deviceName(p?.device, p?.os), p?.os ? `${p.os} ${p.osVersion ?? ""}`.trim() : rc?.platform && platformName(rc.platform), (p?.appVersion || rc?.appVersion) && `version ${p?.appVersion || rc?.appVersion}`].filter(Boolean).join(" · ")}
+          </p>
+          {since > 0 && <p className="mt-0.5 text-sm text-muted-foreground">With you for {plural(days(Date.now() - since), "day")}, since {time(since)}</p>}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" size="sm" onClick={copy}><Copy />Copy ID</Button>
+          <ExternalButton url={links.project ? customerUrl({ project: links.project, customer: c.id }) : null}>RevenueCat</ExternalButton>
+          <ExternalButton url={posthogCustomerLink(links.posthog, p?.persons)}>PostHog</ExternalButton>
+          {links.sentry ? <ExternalButton url={sentryCustomerLink(c.id)}>Sentry</ExternalButton> : null}
+        </div>
+      </div>
+      <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+        <Stat label="Paid" value={money(c.spent, "USD")} note={payments ? plural(payments, "payment") : c.spent > 0 ? "before fees" : c.status === "trialing" ? "in a free trial" : "nothing yet"} />
+        <Stat label="Days in the app" value={p ? number(p.days) : "—"} note={p && since ? `of ${plural(days(Date.now() - Math.max(since, Date.now() - 180 * DAY)), "day")}` : "no activity data"} />
+        <Stat label="Sessions" value={p ? number(p.sessions) : "—"} note={p ? `${number(p.events)} events` : undefined} />
+        <Stat label="Last active" value={seen ? relative(seen) : "—"} note={seen ? time(seen) : undefined} />
+        <Stat label="Errors" value={number(issues.length)} note={issues.length ? (crashes ? plural(crashes, "crash") : "no crashes") : links.sentryMatched ? "none in 90 days" : "not linked"} />
+        <Stat label="Source" value={acquisition(c).source} note={acquisition(c).details[0]?.[1]} />
+      </div>
+      <div className="grid gap-4 lg:grid-cols-3">
+        <div className="min-w-0 space-y-4 lg:col-span-2">
+          {p ? <ActivityChart c={c} events={events} /> : <NoActivity links={links} app={app} />}
+          <Journey c={c} events={events} links={links} />
+        </div>
+        <div className="min-w-0 space-y-4">
+          <Plans c={c} app={app} events={events} project={links.project} />
+          <Acquisition c={c} />
+          <Errors c={c} links={links} />
+          <TopActions c={c} />
+          <Device c={c} />
+          <Properties c={c} />
+        </div>
+      </div>
+    </div>
+  )
+}

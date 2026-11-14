@@ -368,3 +368,96 @@ class SentryImportTest(unittest.TestCase):
         self.assertEqual(state['sentry_first_releases'],{'7812421530':'0.1.0'})
         self.assertEqual(self.run_import(state,now=1794550100),[])
         self.run_import(state,now=1794553700);self.assertFalse(any(p.endswith('/issues/7812421530/') for p in self.paths))
+
+
+class PortraitImportTest(unittest.TestCase):
+    A='$RCAnonymousID:aaa';B='$RCAnonymousID:bbb';OLD='$RCAnonymousID:old'
+    def rc_get(self,key,path):
+        self.rc_reads.append(path)
+        return {'first_seen_at':1793000000000,'last_seen_at':1794500000000,'last_seen_app_version':'1.11','last_seen_country':'UA','last_seen_platform':'iOS','last_seen_platform_version':'26.5','active_entitlements':{'items':[{'entitlement_id':'entl1'}]},'experiment':None}
+    def rc_list(self,key,path,limit=2000):
+        if path.endswith('/entitlements?limit=100'):return [{'id':'entl1','display_name':'Pro'}]
+        if '/attributes' in path:return [{'name':'$email','value':'person@example.com'},{'name':'$idfa','value':'AAAA'},{'name':'$mediaSource','value':'Apple Search Ads'},{'name':'$campaign','value':'Captions Bro Ukraine'},{'name':'$displayName','value':'Some One'},{'name':'$attConsentStatus','value':'denied'}]
+        if '/aliases' in path:return [{'id':self.A},{'id':self.OLD}] if '%3Aaaa' in path else []
+        if '/subscriptions' in path:return [{'id':'sub1','environment':'production','product_id':'prod1','store':'app_store','status':'active','auto_renewal_status':'will_renew','starts_at':1793000000000,'current_period_starts_at':1793000000000,'current_period_ends_at':1824536000000,'ends_at':1824536000000,'gives_access':True,'total_revenue_in_usd':{'gross':19.99},'country':'UA','presented_offering_id':'ofrng1'},
+                                            {'id':'sub2','environment':'sandbox','product_id':'prod1'}] if '%3Aaaa' in path else []
+        if '/purchases' in path:return []
+        raise AssertionError(path)
+    def ph_query(self,key,project,sql):
+        self.assertEqual((key,project),('phx_test',483956));self.sql.append(sql)
+        c=self.A
+        if 'FROM person_distinct_ids' in sql:
+            self.assertIn("'"+self.OLD+"'",sql);self.assertNotIn('bad id',sql)
+            return [[self.OLD,'9c8817f3-e912-5613-bc9f-424afd9980a9'],['$RCAnonymousID:stranger','17d6ba94-0149-5c38-879f-09b842519941']]
+        if 'argMin(' in sql:return [[c,'2026-11-01T10:00:00Z','2026-11-13T10:00:00Z',50,3,4,['1.11','1.10'],'iPhone15,4','iOS','26.5','1.11','1.10']]
+        if 'FROM persons WHERE id IN' in sql:return [['9c8817f3-e912-5613-bc9f-424afd9980a9',json.dumps({'is_pro':True,'$email':'x@y.z','$geoip_latitude':50.4,'$geoip_city_name':'Kyiv','$initial_geoip_postal_code':'01001','first_name':'Some','caption_locale':'uk-UA'})]]
+        if 'AS day' in sql:return [[c,'2026-11-13',50,4]]
+        if 'LIMIT 40 BY customer' in sql:return [[c,'export_failed',3,'2026-11-13T10:00:00Z'],[c,'bad event!',1,'2026-11-13T10:00:00Z']]
+        if 'LIMIT 400 BY customer' in sql:
+            self.assertIn("'Application Opened'",sql)
+            props=lambda **kw:json.dumps([[k,json.dumps(v)] for k,v in {'app_build':'27',**kw}.items()])
+            return [[c,'2026-11-13T10:00:0%dZ'%i,e,'s1','1.11','Export',props(**extra)] for i,(e,extra) in enumerate([('export_started',{'format':'mp4','request_id':'0e0db1c9c6184192bdcd134242145d18'}),('export_failed',{'reason':'disk_full','email':'x@y.z'}),('share_tapped',{}),('project_opened',{}),('paywall_viewed',{})])]
+        raise AssertionError(sql)
+    def sentry_pages(self,key,path,pages=10):
+        self.assertIn('project=31',path)
+        row=lambda user,tag,day,n:{'user.id':user,'tags[rc_user_id]':tag,'issue.id':'77','issue':'CAPTIONS-BRO-3','title':'WatchdogTermination','level':'fatal','error.handled':'0','release':'com.smashyapps.captionsbro@1.11+5',
+                                    'timestamp.to_day':day+'T00:00:00+00:00','count()':n,'min(timestamp)':day+'T10:00:00+00:00','max(timestamp)':day+'T11:00:00+00:00'}
+        return [row(self.A,'','2026-11-12',2),row('install-1',self.OLD,'2026-11-13',1),row('someone-else','','2026-11-13',9)]
+    def run_import(self,state,now,known=None):
+        sent=[];self.rc_reads=[];self.sql=[]
+        def cli(*args,data=None):
+            if args==('--app-stores',):return json.dumps({'apps':[{'id':1,'slug':'captions-bro','sentry':['captions-bro']},{'id':2,'slug':'no-key','sentry':[]}]})
+            self.assertEqual(args,('--portraits-import',));sent.append(json.loads(data));return ''
+        with tempfile.TemporaryDirectory() as directory:
+            d=Path(directory)
+            (d/'revenuecat-captions-bro.secret').write_text('sk_test\n');(d/'posthog.secret').write_text('phx_test\n');(d/'sentry.secret').write_text('sentry_test\n')
+            if known is not None:(d/'portraits.json').write_text(json.dumps(known))
+            with patch.object(maintenance,'RC_KEYS',d),patch.object(maintenance,'POSTHOG_KEY',d/'posthog.secret'),patch.object(maintenance,'SENTRY_KEY',d/'sentry.secret'),patch.object(maintenance,'PORTRAITS',d/'portraits.json'),patch.object(maintenance,'STATE',d), \
+                 patch.object(maintenance,'cli',side_effect=cli),patch.object(maintenance,'rc_get',side_effect=self.rc_get),patch.object(maintenance,'rc_list',side_effect=self.rc_list),patch.object(maintenance.time,'sleep'), \
+                 patch.object(maintenance,'rc_products',return_value={'prod1':{'name':'Captions Bro Yearly','period':'year','store_id':'x','one_time':False}}),patch.object(maintenance,'ph_query',side_effect=self.ph_query), \
+                 patch.object(maintenance,'sentry_get',return_value=[{'id':'31','slug':'captions-bro','platform':'apple-ios'}]),patch.object(maintenance,'sentry_pages',side_effect=self.sentry_pages):
+                maintenance.portraits(state,now=now)
+                cache=json.loads((d/'portraits.json').read_text());mode=(d/'portraits.json').stat().st_mode&0o777
+        return sent,cache,mode
+
+    def test_each_customer_gets_revenuecat_posthog_and_sentry_details_without_personal_data(self):
+        state={'rc_projects':{'captions-bro':'projf6cc2c24'},'ph_projects':{'captions-bro':483956},
+               'rc_customers':{'captions-bro':{'customers':{self.A:['active',19.99],self.B:['expired',0],'bad id!':['active',1]}}}}
+        sent,cache,mode=self.run_import(state,now=1794550000)
+        self.assertEqual(len(sent),1);s=sent[0]
+        self.assertEqual((s['app'],s['project'],s['all']),(1,'projf6cc2c24',[self.A,self.B]))
+        self.assertEqual(s['links'],{'posthog':483956,'posthogMatched':1,'sentry':1,'sentryMatched':1})
+        a,b=s['customers']
+        self.assertEqual((a['id'],a['status'],a['spent'],b['id'],b['posthog'],b['sentry']),(self.A,'active',19.99,self.B,None,None))
+        rc=a['revenuecat']
+        # Contact details and advertising IDs never leave the host; attribution does.
+        self.assertEqual(rc['attributes'],{'$mediaSource':'Apple Search Ads','$campaign':'Captions Bro Ukraine','$attConsentStatus':'denied'})
+        self.assertEqual((rc['aliases'],rc['entitlements'],rc['country'],rc['appVersion']),([self.OLD],['Pro'],'UA','1.11'))
+        self.assertEqual([x['product'] for x in rc['subscriptions']],['Captions Bro Yearly']);self.assertEqual(rc['subscriptions'][0]['usd'],19.99)
+        ph=a['posthog']
+        # The PostHog person is found through the customer's other RevenueCat ID.
+        self.assertEqual(ph['persons'],['9c8817f3-e912-5613-bc9f-424afd9980a9'])
+        self.assertEqual((ph['events'],ph['days'],ph['sessions'],ph['device'],ph['firstVersion'],ph['firstSeen']),(50,3,4,'iPhone15,4','1.10',1793527200000))
+        self.assertEqual(ph['properties'],{'is_pro':'true','$geoip_city_name':'Kyiv','caption_locale':'uk-UA'})
+        self.assertEqual((ph['daily'],ph['top']),([['2026-11-13',50,4]],[['export_failed',3,1794564000000]]))
+        # Properties every kind of event carries (app_build), opaque IDs and personal fields are left out of the event trail.
+        self.assertEqual([(r[1],r[5]) for r in ph['recent'][:2]],[('export_started',{'format':'mp4'}),('export_failed',{'reason':'disk_full'})])
+        issue=a['sentry']['issues'][0]
+        self.assertEqual((issue['id'],issue['events'],issue['unhandled'],issue['versions'],issue['platform']),('77',3,True,['1.11'],'ios'))
+        self.assertEqual(a['sentry']['days'],[['2026-11-12','77',2],['2026-11-13','77',1]])
+        self.assertEqual(mode,0o600);self.assertEqual(set(cache['captions-bro']),{self.A,self.B})
+        self.assertEqual(len(self.rc_reads),2)
+
+    def test_revenuecat_details_are_reread_when_spend_changes_or_after_six_hours(self):
+        customers={self.A:['active',19.99],self.B:['expired',0]}
+        state={'rc_projects':{'captions-bro':'projf6cc2c24'},'rc_customers':{'captions-bro':{'customers':customers}}}
+        _,cache,_=self.run_import(state,now=1794550000)
+        # Within the hour nothing runs; an hour later only PostHog and Sentry are read again.
+        self.assertEqual(self.run_import(state,now=1794550100,known=cache)[0],[])
+        sent,cache,_=self.run_import(state,now=1794553700,known=cache)
+        self.assertEqual(self.rc_reads,[]);self.assertEqual(sent[0]['customers'][0]['revenuecat']['country'],'UA')
+        customers[self.B]=['active',4.99]
+        _,cache,_=self.run_import(state,now=1794557400,known=cache)
+        self.assertEqual(self.rc_reads,['/projects/projf6cc2c24/customers/%24RCAnonymousID%3Abbb'])
+        self.run_import(state,now=1794550000+6*3600+10,known=cache)
+        self.assertEqual(self.rc_reads,['/projects/projf6cc2c24/customers/%24RCAnonymousID%3Aaaa'])

@@ -1,19 +1,22 @@
 import { Apple, CircleAlert, FolderGit2, Globe, Pencil, Play, Plus, RefreshCw } from "lucide-react"
 import { LOG_VIEWS, PLATFORM_ORDER, PLATFORMS, liveVersion, releaseLines, staleImports, timeline, type App, type AppsData, type LogView } from "@/lib/applog"
 import { relative } from "@/lib/format"
-import { useAnalytics, useAppsData, useRefreshAll } from "@/lib/queries"
+import { useAnalytics, useAppsData, useCustomers, useRefreshAll } from "@/lib/queries"
 import { href, navigate, useRoute } from "@/lib/router"
 import { useSession } from "@/lib/session"
 import { cn } from "@/lib/utils"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { AppIcon } from "@/components/app-icon"
 import { PlatformChip } from "@/components/chips"
 import { PageHeader } from "@/components/page-header"
 import { useToast } from "@/components/toaster"
 import { AppFormDialog } from "./app-form"
+import { isPaying } from "@/lib/customers"
+import { CustomersTab } from "./customers"
 import { DailyLog, LogToolbar } from "./log"
 import { useState } from "react"
 
@@ -117,8 +120,12 @@ function LinkButton({ url, label, icon, text }: { url: string; label: string; ic
 }
 
 function AppDetail({ app, data }: { app: App; data: AppsData }) {
-  const { isOwner } = useSession()
+  const { isOwner } = useSession(), { params } = useRoute()
   const { platform, view, set } = useLogParams(app.platformKeys), ids = new Set([app.id]), analytics = useAnalytics().data
+  // The owner also sees the app's customers; members see only the log.
+  const tab = isOwner && params.get("tab") === "customers" ? "customers" : "log"
+  const customers = useCustomers(app.id, isOwner).data?.customers
+  const paying = customers?.filter(isPaying).length
   const actions = (
     <>
       {app.website && <LinkButton url={app.website} label="Website" icon={<Globe />} />}
@@ -128,12 +135,26 @@ function AppDetail({ app, data }: { app: App; data: AppsData }) {
       {isOwner && <AppFormDialog app={app} trigger={<Button variant="outline" size="icon-sm" aria-label="Edit app"><Pencil /></Button>} />}
     </>
   )
-  return (
+  const log = (
     <>
-      <PageHeader title={app.name} icon={<AppIcon app={app} className="size-11" />} actions={actions} />
       <Releases app={app} data={data} />
       <LogToolbar platforms={app.platformKeys} platform={platform} view={view} onPlatform={(p) => set({ platform: p })} onView={(v) => set({ show: v })} />
       <DailyLog key={`${app.id}-${platform}-${view}`} items={timeline(data, ids, platform, view, analytics)} data={data} perApp={false} view={view} platform={platform} appIds={ids} analytics={analytics} />
+    </>
+  )
+  return (
+    <>
+      <PageHeader title={app.name} icon={<AppIcon app={app} className="size-11" />} actions={actions} />
+      {isOwner ? (
+        <Tabs value={tab} onValueChange={(t) => navigate(href("apps", { app: app.slug, tab: t === "customers" ? "customers" : undefined }))} className="gap-4">
+          <TabsList variant="line" aria-label={`${app.name} sections`}>
+            <TabsTrigger value="log">Log</TabsTrigger>
+            <TabsTrigger value="customers">Customers{paying !== undefined && <span className="text-xs tabular-nums text-muted-foreground">{paying}</span>}</TabsTrigger>
+          </TabsList>
+          <TabsContent value="log">{log}</TabsContent>
+          <TabsContent value="customers"><CustomersTab app={app} /></TabsContent>
+        </Tabs>
+      ) : log}
     </>
   )
 }

@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest"
-import { screen, waitFor, within } from "@testing-library/react"
+import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { ApiError } from "@/lib/api"
 import { json, mockApi, renderApp } from "./harness"
-import { member, owner, routes } from "./fixtures"
+import { member, owner, routes, SUBSCRIBER } from "./fixtures"
 
 describe("sign-in", () => {
   it("asks for the second factor after a correct password", async () => {
@@ -60,7 +60,8 @@ describe("apps", () => {
     expect(document.querySelector(".day-summary")?.textContent).toMatch(/2 changes.*\$50\.94 so far.*1 new subscriber.*1 cancellation/)
     const link = document.querySelector(".customer-link") as HTMLAnchorElement
     expect(link.textContent).toMatch(/#e2348a/)
-    expect(link.href).toBe("https://app.revenuecat.com/projects/f6cc2c24/customers/%24RCAnonymousID%3A004264b7a623430aab5ad041d7e2348a")
+    // The owner opens the customer's portrait in the app's Customers tab.
+    expect(link.getAttribute("href")).toBe("#apps?app=captions-bro&tab=customers&customer=%24RCAnonymousID%3A004264b7a623430aab5ad041d7e2348a")
     expect(document.querySelector(".release-row")?.textContent).toMatch(/1\.12.*Ready for review.*Waiting for review/)
     expect(screen.getByRole("alert")).toHaveTextContent(/No new store releases since 3h ago/)
     expect(screen.getAllByTitle("TarasOsiris with Claude Opus 5.5")[0]).toHaveTextContent("TarasOsiris")
@@ -174,6 +175,62 @@ describe("apps", () => {
     expect(location.hash).toBe("#apps")
     expect(screen.queryByRole("button", { name: /Add app/ })).toBeNull()
     expect(calls.some((c) => c.path.startsWith("/api/projects") || c.path === "/api/bot")).toBe(false)
+    // Members can't see customer portraits: customers link to RevenueCat and the app page has no Customers tab.
+    expect((await waitFor(() => document.querySelector(".customer-link") as HTMLAnchorElement)).href).toBe("https://app.revenuecat.com/projects/f6cc2c24/customers/%24RCAnonymousID%3A004264b7a623430aab5ad041d7e2348a")
+    await renderApp("#apps?app=captions-bro&tab=customers")
+    expect(await screen.findByRole("heading", { name: "Captions Bro" })).toBeInTheDocument()
+    expect(screen.queryByRole("tab", { name: /Customers/ })).toBeNull()
+    expect(calls.some((c) => c.path.startsWith("/api/customer"))).toBe(false)
+  })
+
+  it("shows an app's customers and a portrait of each from RevenueCat, PostHog and Sentry", async () => {
+    const calls = mockApi(routes())
+    await renderApp("#apps?app=captions-bro&tab=customers")
+    const user = userEvent.setup()
+    expect(await screen.findByRole("tab", { name: /Customers\s*2/ })).toHaveAttribute("aria-selected", "true")
+    const stats = await waitFor(() => { const s = [...document.querySelectorAll(".customers-tab .stat")].map((x) => x.textContent); expect(s.length).toBe(5); return s })
+    expect(stats[0]).toMatch(/Customers who paid2\$46\.64 in total/)
+    expect(stats[3]).toMatch(/Came from ads1/)
+    expect(stats[4]).toMatch(/Hit an error1.*1 had a crash/)
+    // Paying customers by default: the subscriber and the lifetime buyer, biggest first; trials have their own filter.
+    const rows = () => [...document.querySelectorAll(".customer-item")].map((r) => r.textContent)
+    expect(rows()).toHaveLength(2)
+    expect(rows()[0]).toMatch(/#e2348a.*Subscriber.*Search Ads.*Yearly.*App Store.*\$39\.98/)
+    expect(rows()[1]).toMatch(/#111111.*Bought.*Pro Lifetime.*on .*\$6\.66/)
+    await user.click(screen.getByRole("radio", { name: /Trials 1/ }))
+    expect(rows()).toHaveLength(1); expect(rows()[0]).toMatch(/#bbbbbb.*In trial/)
+    await user.click(screen.getByRole("radio", { name: /All 4/ }))
+    expect(rows().some((r) => /Trial ended/.test(r ?? ""))).toBe(true)
+    // A customer's portrait.
+    await user.click(document.querySelector(`[data-customer="${SUBSCRIBER}"]`) as HTMLElement)
+    const portrait = await waitFor(() => { const p = document.querySelector(".customer-portrait"); expect(p).not.toBeNull(); return p as HTMLElement })
+    expect(location.hash).toContain("customer=%24RCAnonymousID%3A004264b7a623430aab5ad041d7e2348a")
+    expect(calls.some((c) => c.path === `/api/customer?app=1&id=${encodeURIComponent(SUBSCRIBER)}`)).toBe(true)
+    expect(portrait).toHaveTextContent(/#e2348a.*Subscriber.*renews/)
+    expect(portrait).toHaveTextContent(/Austin, United States · iPhone15,4 · iOS 26\.5 · version 1\.11/)
+    expect(within(portrait).getByRole("heading", { name: "Where they came from" }).closest("section")).toHaveTextContent(/Apple Search Ads.*Campaign.*Captions Bro US.*Keyword.*subtitles.*Tracking permission.*Not Determined/)
+    expect(within(portrait).getByRole("heading", { name: "Plans and payments" }).closest("section")).toHaveTextContent(/\$39\.98 paid in 1 payment.*Yearly.*per year.*Active.*App Store/)
+    const journey = document.querySelector(".journey") as HTMLElement
+    expect(journey).toHaveTextContent(/Used the app.*4 events.*1\.11.*2 failures.*Editor → Export.*Export started.*Export failed ×2/)
+    expect(journey).toHaveTextContent(/WatchdogTermination.*Crash.*2 times/)
+    expect(journey).toHaveTextContent(/Trial converted.*\$39\.98/)
+    expect(journey).toHaveTextContent(/Trial started/)
+    await user.click(within(journey).getByRole("button", { name: /Used the app/ }))
+    expect(document.querySelector(".session-steps")).toHaveTextContent(/Opened Editor.*Export started.*format: mp4.*Export failed.*×2.*reason: disk_full/)
+    const crash = within(portrait).getByRole("heading", { name: "Errors and crashes" }).closest("section") as HTMLElement
+    expect((within(crash).getByText("CAPTIONS-BRO-3").closest("a") as HTMLAnchorElement).href).toMatch(/^https:\/\/nineva-studios\.sentry\.io\/issues\/7574346377\/\?query=user\.id/)
+    expect(within(portrait).getByRole("heading", { name: "What they do most" }).closest("section")).toHaveTextContent(/Export started12.*Export failed3/)
+    expect(within(portrait).getByRole("heading", { name: "What they do most" }).closest("section")).not.toHaveTextContent(/Application Opened/)
+    expect(decodeURIComponent((screen.getByRole("link", { name: /^PostHog$/ }) as HTMLAnchorElement).href)).toContain("WHERE person_id IN ('9c8817f3-e912-5613-bc9f-424afd9980a9')")
+    expect((screen.getAllByRole("link", { name: /^RevenueCat/ })[0] as HTMLAnchorElement).href).toBe("https://app.revenuecat.com/projects/f6cc2c24/customers/%24RCAnonymousID%3A004264b7a623430aab5ad041d7e2348a")
+    // The chart reads a day from the keyboard.
+    const chart = document.querySelector(".activity-chart") as HTMLElement
+    act(() => chart.focus())
+    await waitFor(() => expect(document.querySelector(".chart-readout")).toHaveTextContent(/Today.*30 events in 2 sessions/))
+    await user.keyboard("{ArrowLeft}{ArrowLeft}{ArrowLeft}")
+    expect(document.querySelector(".chart-readout")).toHaveTextContent(/50 events in 3 sessions.*2 errors, with a crash/)
+    await user.click(screen.getByRole("link", { name: /All customers/ }))
+    expect(await screen.findByRole("radio", { name: /Paying 2/ })).toBeInTheDocument()
   })
 })
 

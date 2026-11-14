@@ -217,7 +217,8 @@ function versionShares(a: Analytics | undefined, appId: number, top: Signal["top
 }
 
 const OS: Record<string, string> = { ios: "'iOS', 'iPadOS'", mac: "'macOS'", android: "'Android'", windows: "'Windows'", linux: "'Linux'" }
-const sqlLink = (project: number, sql: string) => `${POSTHOG}/project/${project}/sql?open_query=${encodeURIComponent(sql)}`
+/** A link that opens a query in PostHog's SQL editor. */
+export const sqlLink = (project: number, sql: string) => `${POSTHOG}/project/${project}/sql?open_query=${encodeURIComponent(sql)}`
 /** A PostHog SQL query with a failure per day, platform and version around an unusual day. */
 export function signalLink(project: number, s: Signal) {
   return sqlLink(project, [
