@@ -4,8 +4,12 @@ cd "$(dirname "$0")/.."
 INSTALL_DIR="$HOME/.local/lib/smashy-control"
 mkdir -p "$INSTALL_DIR/scripts" "$HOME/.config/systemd/user"
 chmod 700 "$INSTALL_DIR"
-cp scripts/maintenance.py scripts/restore.py "$INSTALL_DIR/scripts/"
+cp scripts/maintenance.py scripts/restore.py scripts/attach-screenshots.py "$INSTALL_DIR/scripts/"
 cp deployment.json "$INSTALL_DIR/"
+# Agents attach commit screenshots with `smashy-screenshots` from any app repository.
+mkdir -p "$HOME/.local/bin"
+ln -sf "$INSTALL_DIR/scripts/attach-screenshots.py" "$HOME/.local/bin/smashy-screenshots"
+chmod 755 "$INSTALL_DIR/scripts/attach-screenshots.py"
 cat > "$HOME/.config/systemd/user/smashy-control-maintenance.service" <<SERVICE
 [Unit]
 Description=Smashy Control deployer, metrics collector, encrypted backup uploader and app log importer

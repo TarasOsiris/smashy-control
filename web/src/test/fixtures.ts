@@ -10,7 +10,11 @@ export const apps = () => ({
 const change = (id: number, extra: Record<string, unknown>) => ({ id, appId: 1, day: null, at: Date.now() - id * 1000, title: `Change ${id}`, details: "", platforms: "ios", source: "git", repo: "TarasOsiris/caption-bro", sha: String(id).repeat(40), url: "https://github.com/x/y", author: "TarasOsiris", coauthors: "", type: "feature", minor: false, marked: false, markedAt: null, ...extra })
 export const changes = () => ({ changes: [
   change(11, { title: "<img src=x onerror=alert(1)> Karaoke highlighting", details: "Line 1\nLine 8 of the message", coauthors: "Claude Opus 5.5" }),
-  change(14, { title: "Android playhead fix", type: "fix", platforms: "android", details: "The playhead stuck after seeking.\n\nHow to test:\nWhere: Android › Editor › any project\n1. Drag the playhead to the middle.\n2. Press Play.\nExpect: The playhead moves from where you dropped it." }),
+  change(14, { title: "Android playhead fix", type: "fix", platforms: "android", details: "The playhead stuck after seeking.\n\nHow to test:\nWhere: Android › Editor › any project\n1. Drag the playhead to the middle.\n2. Press Play.\nExpect: The playhead moves from where you dropped it.",
+    screens: [
+      { url: "/api/screens/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg", thumb: "/api/screens/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-t.jpg", caption: "Playhead after seeking", width: 738, height: 1600 },
+      { url: "/api/screens/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.jpg", thumb: "/api/screens/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-t.jpg", caption: "", width: 738, height: 1600 },
+    ] }),
   change(12, { title: "Old marked change", day: "2026-01-05", platforms: "mac", marked: true, source: "manual", sha: null }),
   change(15, { title: "Store keywords for 1.12", type: "aso", minor: true, day: "2026-01-05" }),
   change(16, { title: "Route searches to the product page", type: "aso", minor: true, day: "2026-01-05" }),

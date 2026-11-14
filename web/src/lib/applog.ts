@@ -9,7 +9,11 @@ export type Change = {
   id: number; appId: number; day: string | null; at: number; title: string; details: string; platforms: string
   source: string; repo: string; sha: string | null; url: string; author: string; coauthors: string
   type: string; minor: boolean; marked: boolean; markedAt: number | null
+  /** Screenshots attached to the commit from the host, oldest first; absent when there are none. */
+  screens?: Screen[]
 }
+/** A commit screenshot: the full image, its thumbnail, an optional caption and the full image's size. */
+export type Screen = { url: string; thumb: string; caption: string; width: number; height: number }
 export type Release = { id: number; appId: number; platform: string; store: string; track: string; version: string; build: string; status: string; url: string; notes: string; created: number; updated: number }
 export type ReleaseEvent = { id: number; releaseId: number; at: number; status: string; first: number; dated: number; baseline: number; appId: number; platform: string; store: string; track: string; version: string; build: string; url: string; notes: string }
 export type Purchase = { appId: number; day: string; currency: string; revenue: number; transactions: number; subscriptions: number; trials: number; refunds: number; expired: number; cancellations: number | null; incomplete: number }

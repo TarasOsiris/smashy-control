@@ -26,6 +26,7 @@ val memberKey = AttributeKey<Long>("member")
 /** What a member ("apps" role) may call: the app log, and marking changes. Everything else is owner-only. */
 private val memberAllowed = listOf(
     HttpMethod.Get to Regex("/api/(apps|changes|releases|purchases)"),
+    HttpMethod.Get to Regex("/api/screens/[a-f0-9]{32}(-t)?\\.jpg"),
     HttpMethod.Post to Regex("/api/changes/\\d+"),
     HttpMethod.Post to Regex("/api/logout"),
 )
@@ -47,17 +48,19 @@ suspend fun ApplicationCall.input(): JsonObject {
     return try { Json.parseToJsonElement(bytes.decodeToString()).jsonObject } catch (_: Exception) { throw IllegalArgumentException("Expected a JSON object.") }
 }
 
-fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotControl, origin: String, secureCookies: Boolean = true, secrets: List<String> = emptyList(),features:Features?=null,account:AccountSecurity=AccountSecurity(store,Vault(ByteArray(32).also{java.security.SecureRandom().nextBytes(it)})),vault:Vault?=null) {
+fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotControl, origin: String, secureCookies: Boolean = true, secrets: List<String> = emptyList(),features:Features?=null,account:AccountSecurity=AccountSecurity(store,Vault(ByteArray(32).also{java.security.SecureRandom().nextBytes(it)})),vault:Vault?=null,screensDir:Path?=null) {
     install(Compression) { gzip { minimumSize(1000) } }
     intercept(ApplicationCallPipeline.Plugins) {
+        val path = call.request.path()
+        // Screenshot files never change under their random names; their route sets its own caching once one is found.
+        val screen = path.startsWith("/api/screens/")
         call.response.header("X-Content-Type-Options","nosniff")
         call.response.header("X-Frame-Options","DENY")
         call.response.header("Referrer-Policy","no-referrer")
         call.response.header("Permissions-Policy","camera=(), microphone=(), geolocation=()")
         call.response.header("Content-Security-Policy","default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
-        call.response.header("Cache-Control","no-store")
+        if (!screen) call.response.header("Cache-Control","no-store")
         if (secureCookies) call.response.header("Strict-Transport-Security","max-age=31536000")
-        val path = call.request.path()
         try {
             if (call.request.httpMethod !in listOf(HttpMethod.Get,HttpMethod.Head)) {
                 if (call.request.headers["Origin"] != origin || call.request.headers["X-Admin-Request"] != "1")
@@ -84,6 +87,7 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
                 is UpstreamFailure -> HttpStatusCode.BadGateway to e.message.orEmpty()
                 else -> { call.application.log.warn("Request failed ({})",e.javaClass.simpleName); HttpStatusCode.BadGateway to "Unable to complete the request. Refresh to check its result before retrying." }
             }
+            if (screen && !call.response.isCommitted) call.response.header("Cache-Control","no-store")
             if (!call.response.isCommitted) call.json(obj("error" to message),status)
             finish()
         }
@@ -96,9 +100,14 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
         catch(e: Exception) { store.finishAction(requestId,"failed-or-uncertain"); throw e }
     }
     val appLog=AppLog(store)
+    val screens=screensDir?.let { ChangeScreens(store,it,appLog::repos) }
+    // Screenshots are kept for a month: prune at start and every hour.
+    if (screens != null) launch(Dispatchers.IO) {
+        while (isActive) { try { screens.prune() } catch (e: Exception) { log.warn("Screenshot cleanup failed ({})",e.javaClass.simpleName) }; delay(3_600_000) }
+    }
     routing {
         if(features!=null && vault!=null)featureRoutes(features,account,vault,secureCookies)
-        appLogRoutes(appLog,store)
+        appLogRoutes(appLog,store,screens)
         post("/api/recover") {
             call.verificationAttempt(store)
             val b=call.input()
@@ -198,6 +207,8 @@ fun main(args: Array<String>) {
     require(java.net.URI(origin).rawPath.orEmpty().isEmpty()) { "PUBLIC_URL must be an origin without a path." }
     val path=env["DATABASE_PATH"] ?: "data/admin.db"
     val vault=Vault.load(Path.of(path).toAbsolutePath().parent.resolve("vault.key"))
+    // Commit screenshots live beside the database but outside it, so backups leave them out.
+    val screensDir=Path.of(path).toAbsolutePath().parent.resolve("screens")
     if(args.firstOrNull()=="--restore") {require(args.size==2);Backups.restore(Path.of(args[1]),Path.of(path).toAbsolutePath(),vault);Store(path).use{it.execute("DELETE FROM sessions");it.execute("DELETE FROM settings WHERE key LIKE 'totp_pending%'")};return}
     val store=Store(path)
     val backups=Backups(store,vault,Path.of(path).toAbsolutePath().parent.resolve("backups"))
@@ -229,6 +240,17 @@ fun main(args: Array<String>) {
     if(args.firstOrNull()=="--app-stores"){println(obj("apps" to AppLog(store).storeIds()));store.close();return}
     if(args.firstOrNull()=="--releases-import"){val events=AppLog(store).importReleases(Json.parseToJsonElement(readln()).jsonObject);println(obj("events" to events));store.close();return}
     if(args.firstOrNull()=="--changes-import"){val added=AppLog(store).import(Json.parseToJsonElement(readln()).jsonObject);println(obj("added" to added));store.close();return}
+    if(args.firstOrNull()=="--change-screen" || args.firstOrNull()=="--change-screens-remove"){
+        // Run by scripts/attach-screenshots.py: the JSON argument names the commit, the image arrives on standard input.
+        require(args.size==2){"Usage: ${args[0]} '{\"repo\":\"owner/name\",\"sha\":\"…\"}'"}
+        val b=Json.parseToJsonElement(args[1]).jsonObject
+        val log=AppLog(store); val screens=ChangeScreens(store,screensDir,log::repos)
+        try {
+            println(if(args[0]=="--change-screens-remove") obj("removed" to screens.remove(b.str("repo"),b.str("sha")))
+                else screens.attach(b.str("repo"),b.str("sha"),b.str("caption"),(b["replace"] as? JsonPrimitive)?.booleanOrNull==true,System.`in`.readNBytes(ChangeScreens.maxBytes+1)))
+        } catch (e: IllegalArgumentException) { System.err.println(e.message); store.close(); kotlin.system.exitProcess(2) }
+        store.close();return
+    }
     if(args.firstOrNull()=="--backup") {println(backups.create());store.close();return}
     if(args.firstOrNull()=="--backup-uploaded") {backups.uploaded(args.getOrNull(1)?:error("Backup name required"));store.close();return}
     if(args.firstOrNull()=="--metric") {
@@ -264,7 +286,7 @@ fun main(args: Array<String>) {
     scope.launch {while(isActive){try{features.sample()}catch(e:Exception){org.slf4j.LoggerFactory.getLogger("Maintenance").warn("Background maintenance failed ({})",e.javaClass.simpleName)};delay(60000)}}
     scope.launch {while(isActive){try{if(backups.due())backups.create()}catch(e:Exception){org.slf4j.LoggerFactory.getLogger("Backups").warn("Scheduled backup failed ({})",e.javaClass.simpleName)};delay(60000)}}
     val server=embeddedServer(Netty,host="0.0.0.0",port=env["PORT"]?.toInt() ?: 8080) {
-        adminModule(store,coolify,bot,origin,origin.startsWith("https://"),listOf(coolifyToken,botToken),features,account,vault)
+        adminModule(store,coolify,bot,origin,origin.startsWith("https://"),listOf(coolifyToken,botToken),features,account,vault,screensDir)
     }
     Runtime.getRuntime().addShutdownHook(Thread { scope.cancel();server.stop(1000,5000); http.close(); store.close() })
     server.start(wait=true)

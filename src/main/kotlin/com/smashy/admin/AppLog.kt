@@ -1,6 +1,8 @@
 package com.smashy.admin
 
+import io.ktor.http.*
 import io.ktor.server.application.*
+import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import kotlinx.serialization.json.*
 
@@ -409,14 +411,23 @@ class AppLog(private val db: Store) {
     }
 }
 
-fun Route.appLogRoutes(log: AppLog, db: Store) {
+fun Route.appLogRoutes(log: AppLog, db: Store, screens: ChangeScreens? = null) {
     fun ApplicationCall.id(): Long = parameters["id"]?.toLongOrNull() ?: throw IllegalArgumentException("Invalid id.")
     fun ApplicationCall.app(): Long? = request.queryParameters["app"]?.let { it.toLongOrNull() ?: throw IllegalArgumentException("Invalid app.") }
     get("/api/apps") { call.json(obj("apps" to log.apps(), "platforms" to AppLog.devices.keys.toList(), "imports" to log.importTimes())) }
     post("/api/apps") { val a = log.create(call.input()); db.audit(db.owner().orEmpty(), "app:${a.str("slug")}", "app", "created"); call.json(a) }
     post("/api/apps/{id}") { val a = log.update(call.id(), call.input()); db.audit(db.owner().orEmpty(), "app:${a.str("slug")}", "app", "saved"); call.json(a) }
     post("/api/apps/{id}/delete") { val a = log.app(call.id()); log.delete(call.id()); db.audit(db.owner().orEmpty(), "app:${a.str("slug")}", "app", "deleted"); call.json(obj("ok" to true)) }
-    get("/api/changes") { call.json(obj("changes" to log.changes(call.app(), call.request.queryParameters["limit"]?.toIntOrNull() ?: 400))) }
+    get("/api/changes") {
+        val changes = log.changes(call.app(), call.request.queryParameters["limit"]?.toIntOrNull() ?: 400)
+        call.json(obj("changes" to (screens?.addTo(changes) ?: changes)))
+    }
+    get("/api/screens/{file}") {
+        val file = screens?.file(call.parameters["file"].orEmpty()) ?: throw NoSuchElementException("Screenshot not found.")
+        // Names are random and never reused, so the signed-in browser may keep each image.
+        call.response.header(HttpHeaders.CacheControl, "private, max-age=31536000, immutable")
+        call.respondBytes(java.nio.file.Files.readAllBytes(file), ContentType.Image.JPEG)
+    }
     get("/api/purchases") { val app = call.app(); call.json(obj("purchases" to log.purchases(app), "customers" to log.customerEvents(app))) }
     get("/api/releases") { val app = call.app(); call.json(obj("releases" to log.releases(app), "events" to log.releaseEvents(app, call.request.queryParameters["limit"]?.toIntOrNull() ?: 600))) }
     post("/api/changes/{id}") {

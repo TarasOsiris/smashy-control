@@ -1,20 +1,21 @@
 import { createContext, useContext, useState, type ReactNode } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import {
-  Apple, ArrowRight, BadgeCheck, BadgeDollarSign, BookOpen, Bot, Bug, CheckCheck, ChevronDown, Circle, CircleCheck, ClipboardList, Code, CreditCard, Download, ExternalLink, FlaskConical, Gauge, GitCommitHorizontal, MapPin,
+  Apple, ArrowRight, BadgeCheck, BadgeDollarSign, BookOpen, Bot, Bug, CheckCheck, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleCheck, ClipboardList, Code, CreditCard, Download, ExternalLink, FlaskConical, Gauge, GitCommitHorizontal, MapPin,
   Hourglass, Languages, Layers, Megaphone, Palette, Plane, Play, Repeat, RotateCcw, Rocket, Search, ShoppingBag, Sparkles, Tag, TestTubeDiagonal, TimerOff, Undo2, User, UserMinus, UserPlus, UserX, Wrench,
   type LucideIcon,
 } from "lucide-react"
 import { api } from "@/lib/api"
 import {
   byDay, customerName, customerUrl, daySummary, entries, markable, platformsOf, productName, purchasesByDay, splitGuide, STORES, statusLabel, statusTone, TRACKS,
-  type App, type AppsData, type Change, type CustomerEvent, type Entry, type LogItem, type LogView, type MergedRelease, type Purchase, type TestGuide,
+  type App, type AppsData, type Change, type CustomerEvent, type Entry, type LogItem, type LogView, type MergedRelease, type Purchase, type Screen, type TestGuide,
 } from "@/lib/applog"
 import { clock, dayLabel, money, plural, time } from "@/lib/format"
 import { href } from "@/lib/router"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
@@ -133,6 +134,45 @@ function GuideCard({ guide }: { guide: TestGuide }) {
   )
 }
 
+/** A commit's screenshots as thumbnails; each opens full size, and the arrow keys or buttons move between them. */
+function Screens({ shots, title }: { shots: Screen[]; title: string }) {
+  const [open, setOpen] = useState<number | null>(null)
+  const shot = open === null ? null : shots[open]
+  const step = (by: number) => setOpen((i) => (i === null ? i : (i + by + shots.length) % shots.length))
+  const name = (s: Screen, i: number) => s.caption || `Screenshot ${i + 1}`
+  return (
+    <>
+      <ul className="screens mt-2 flex gap-2 overflow-x-auto pb-1" aria-label="Screenshots">
+        {shots.map((s, i) => (
+          <li key={s.url} className="shrink-0">
+            <button type="button" data-screen={i} onClick={() => setOpen(i)} title={s.caption || "Open screenshot"}
+              className="block overflow-hidden rounded-md border bg-muted outline-none transition-shadow hover:ring-2 hover:ring-ring/40 focus-visible:ring-2 focus-visible:ring-ring">
+              <img src={s.thumb} alt={name(s, i)} loading="lazy" decoding="async" width={s.width} height={s.height} className="h-20 w-auto max-w-56 object-cover" />
+            </button>
+          </li>
+        ))}
+      </ul>
+      <Dialog open={shot !== null} onOpenChange={(o) => { if (!o) setOpen(null) }}>
+        {shot && open !== null && (
+          <DialogContent className="screen-viewer gap-3 p-3 sm:max-w-4xl"
+            onKeyDown={(e) => { if (e.key === "ArrowRight") step(1); else if (e.key === "ArrowLeft") step(-1) }}>
+            <DialogTitle className="pr-8 text-sm leading-snug">{shot.caption || title}</DialogTitle>
+            <DialogDescription className="sr-only">Screenshot {open + 1} of {shots.length}</DialogDescription>
+            <img src={shot.url} alt={name(shot, open)} width={shot.width} height={shot.height} className="mx-auto h-auto max-h-[78vh] w-auto max-w-full rounded-md object-contain" />
+            {shots.length > 1 && (
+              <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                <Button variant="outline" size="sm" onClick={() => step(-1)}><ChevronLeft />Previous</Button>
+                <span className="tabular-nums">{open + 1} / {shots.length}</span>
+                <Button variant="outline" size="sm" onClick={() => step(1)}>Next<ChevronRight /></Button>
+              </div>
+            )}
+          </DialogContent>
+        )}
+      </Dialog>
+    </>
+  )
+}
+
 function ChangeRow({ change, app, perApp, last, nested }: { change: Change; app?: App; perApp: boolean; last?: boolean; nested?: boolean }) {
   const mark = useMark(change.id), [open, setOpen] = useState(false), [testing, setTesting] = useState(false)
   const [label, Icon, tint] = TYPES[change.type] ?? TYPES.feature
@@ -151,6 +191,7 @@ function ChangeRow({ change, app, perApp, last, nested }: { change: Change; app?
           </button>
         )}
         {steps && testing && <GuideCard guide={steps} />}
+        {change.screens && change.screens.length > 0 && <Screens shots={change.screens} title={change.title} />}
         <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
           {nested ? <span className="tabular-nums">{clock(change.at)}</span> : <PhoneTime />}
           {nested && <TypeBadge type={change.type} />}
