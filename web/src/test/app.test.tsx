@@ -69,6 +69,26 @@ describe("apps", () => {
     expect(document.querySelector('[data-change="11"]')?.textContent).not.toMatch(/^Feature/)
   })
 
+  it("shows how a released version is doing and flags unusual days from PostHog", async () => {
+    const calls = mockApi(routes())
+    await renderApp()
+    await waitFor(() => expect(document.querySelector(".release-health")).not.toBeNull())
+    const health = document.querySelector(".release-health")!
+    expect(health.textContent).toMatch(/31 users on 0\.1\.18.*10% of Android users this week/)
+    expect([...health.querySelectorAll(".health-line")].map((l) => l.textContent)).toEqual([
+      "Entitlement resolve timeouts32% · 10 of 31 users0.1.17: 31%",
+      "Paywall offering failures10% · 3 of 31 users0.1.17: 5%",
+    ])
+    expect((within(health as HTMLElement).getByTitle("Compare versions in PostHog") as HTMLAnchorElement).href).toMatch(/^https:\/\/us\.posthog\.com\/project\/483956\/sql\?open_query=/)
+    // The Mac direct download has no PostHog figures, so its card shows none.
+    expect(document.querySelectorAll(".release-health")).toHaveLength(1)
+    const signal = document.querySelector(".signal-row")!
+    expect(signal.textContent).toMatch(/Paywall offering failures spiked15 users · usually 1.*0\.1\.15 · 12.*0\.1\.17 · 3.*13% of active users \(usually 0\.4%\)/)
+    expect(signal.textContent).toMatch(/Over 90 days it hit 16% of users on 0\.1\.15 and 10% on the newer 0\.1\.18\./)
+    expect(signal.closest("section")?.querySelectorAll("li")[0].contains(signal)).toBe(true)
+    expect(calls.filter((c) => c.path === "/api/analytics")).toHaveLength(1)
+  })
+
   it("filters by platform and view through the URL", async () => {
     mockApi(routes())
     await renderApp()

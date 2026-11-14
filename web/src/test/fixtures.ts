@@ -3,7 +3,7 @@ export const apps = () => ({
   platforms: ["iPhone", "iPad", "Watch", "Mac", "Android", "Windows", "Linux", "Web"],
   imports: { commits: Date.now(), releases: Date.now() - 3 * 3600000, purchases: Date.now() },
   apps: [
-    { id: 1, slug: "captions-bro", name: "Captions Bro", platforms: ["iPhone", "iPad", "Mac", "Android"], platformKeys: ["ios", "mac", "android"], repos: ["TarasOsiris/caption-bro"], website: "https://captionsbro.app/", appStore: "", playStore: "", ascId: "6770987720", playPackage: "com.smashyapps.captionsbro", appcast: "", icon: "data:image/png;base64,iVBORw0KGgo=", iconAt: 1, total: 4, lastAt: Date.now() },
+    { id: 1, slug: "captions-bro", name: "Captions Bro", platforms: ["iPhone", "iPad", "Mac", "Android"], platformKeys: ["ios", "mac", "android"], repos: ["TarasOsiris/caption-bro"], website: "https://captionsbro.app/", appStore: "", playStore: "", ascId: "6770987720", playPackage: "com.smashyapps.captionsbro", appcast: "", icon: "data:image/png;base64,iVBORw0KGgo=", iconAt: 1, total: 4, lastAt: Date.now(), posthogProject: 483956 },
     { id: 2, slug: "screenshot-bro-win", name: "Screenshot Bro Windows", platforms: ["Windows"], platformKeys: ["windows"], repos: [], website: "", appStore: "", playStore: "", ascId: "", playPackage: "", appcast: "", icon: "", iconAt: 0, total: 1, lastAt: Date.now() },
   ],
 })
@@ -44,6 +44,23 @@ export const purchases = () => ({
     customer(42, { kind: "trial", at: Date.now() - 3 * 86400000, usd: 0, amount: 0 }),
   ],
 })
+/** A UTC day some days ago, as PostHog days are. */
+export const utcDay = (ago: number) => new Date(Date.now() - ago * 86400000).toISOString().slice(0, 10)
+const version = (platform: string, version: string, users: number, weekUsers: number, events: Record<string, [number, number]> = {}) => ({ appId: 1, platform, version, firstSeen: Date.now() - 30 * 86400000, lastSeen: Date.now(), users, weekUsers, events })
+/** Captions Bro on Android: 0.1.18 just out next to 0.1.17, and three days ago paywall offerings failed for 15 people instead of about one. */
+export const analytics = () => ({
+  versions: [
+    version("android", "", 518, 300),
+    version("android", "0.1.15", 126, 20, { export_failed: [22, 2], export_started: [56, 25], paywall_offering_failed: [30, 20] }),
+    version("android", "0.1.17", 112, 112, { export_failed: [0, 0], export_started: [44, 23], paywall_offering_failed: [9, 6], entitlement_resolve_timed_out: [47, 35] }),
+    version("android", "0.1.18", 31, 31, { export_started: [2, 2], paywall_offering_failed: [3, 3], entitlement_resolve_timed_out: [12, 10] }),
+  ],
+  days: [
+    ...Array.from({ length: 20 }, (_, i) => [1, utcDay(i), "android", "", "$active", 900, 120]),
+    ...Array.from({ length: 16 }, (_, i) => [1, utcDay(i + 4), "android", "0.1.15", "paywall_offering_failed", 1, i % 2]),
+    [1, utcDay(3), "android", "0.1.15", "paywall_offering_failed", 30, 12], [1, utcDay(3), "android", "0.1.17", "paywall_offering_failed", 4, 3],
+  ],
+})
 const resource = (uuid: string, name: string, status: string, extra: Record<string, unknown> = {}) => ({ uuid, name, status, bot: false, type: "application", project: "main", environment: "production", url: "https://example.com", containers: [{ uuid: `${uuid}-c`, name: "app" }], canControl: true, dashboard: "https://coolify.example.com", meta: { display_name: "", note: "", favorite: 0 }, ...extra })
 export const projects = () => ({ groups: [{ name: "main", uuid: "g" }], updatedAt: Date.now(), resources: [resource("bot", "ligas-ranking-bot", "running:healthy", { bot: true, type: "service" }), resource("stopped", "Legacy site", "exited:unhealthy")] })
 export const bot = () => ({ stats: { chats: 7, active7d: 3, privateChats: 7, groupChats: 0, active1d: 1, subscriptions: 10, subscribedChats: 4, playersFollowed: 5, pendingClaims: 1, pending: 0, linkedChats: 2 }, players: 9, ready: true, version: "1",
@@ -59,6 +76,7 @@ export function routes(session: unknown = owner) {
     if (path.startsWith("/api/changes?")) return changes()
     if (path.startsWith("/api/releases")) return releases()
     if (path.startsWith("/api/purchases")) return purchases()
+    if (path.startsWith("/api/analytics")) return analytics()
     if (path.startsWith("/api/projects?") || path === "/api/projects") return projects()
     if (path === "/api/bot") return bot()
     if (path.includes("/logs")) return { logs: "INFO started\nERROR failed once" }

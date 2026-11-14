@@ -203,6 +203,41 @@ class AppLogTest {
         }
     }
 
+    @Test fun `posthog usage is stored per version and per day`() {
+        Store(":memory:").use { db ->
+            val log = AppLog(db); val captions = log.apps().first { it.str("name") == "Captions Bro" }.long("id")
+            val now = System.currentTimeMillis(); val day = java.time.LocalDate.now(java.time.ZoneOffset.UTC).minusDays(2).toString()
+            fun version(platform: String, version: String, users: Int, events: Map<String, List<Int>> = emptyMap(), first: Long = now - 86_400_000) =
+                obj("platform" to platform, "version" to version, "firstSeen" to first, "lastSeen" to now, "users" to users, "weekUsers" to users / 2, "events" to obj(*events.map { (k, v) -> k to v }.toTypedArray()))
+            fun usage(platform: String, version: String, count: Int, date: String = day) = obj("day" to date, "platform" to platform, "version" to version, "event" to "export_failed", "count" to count, "users" to 2)
+            db.setting("import_analytics_at", "1")
+            val rows = log.importAnalytics(obj("app" to captions, "project" to 483956, "versions" to listOf(
+                version("android", "0.1.15", 113, mapOf("export_failed" to listOf(22, 9), "export_started" to listOf(56, 40))),
+                version("android", "", 287),
+                version("watch", "1.0", 3),
+                version("ios", "1.11", 150, mapOf("bad name!" to listOf(1, 1), "export_failed" to listOf(13, 5), "export_started" to listOf(-1, 2))),
+                version("ios", "1.12", 4, first = 0)),
+                "days" to listOf(usage("android", "0.1.15", 19), usage("ios", "1.11", 3), usage("watch", "1.0", 1))))
+            // Unknown platforms, invalid first-seen times and malformed events are left out.
+            assertEquals(5, rows)
+            assertEquals(483956L, log.app(captions).long("posthogProject"))
+            assertTrue(log.importTimes().long("analytics") > now - 60_000)
+            // A later import updates days and versions in place.
+            log.importAnalytics(obj("app" to captions, "project" to 483956, "versions" to listOf(version("android", "0.1.15", 120, first = now)), "days" to listOf(usage("android", "0.1.15", 20))))
+            val a = log.analytics(captions)
+            val versions = a["versions"]!!.jsonArray.map { it.jsonObject }.associateBy { it.str("platform") + " " + it.str("version") }
+            assertEquals(setOf("android 0.1.15", "android ", "ios 1.11"), versions.keys)
+            assertEquals(setOf("export_failed"), versions.getValue("ios 1.11")["events"]!!.jsonObject.keys)
+            assertEquals(120L, versions.getValue("android 0.1.15").long("users"))
+            assertEquals(now - 86_400_000, versions.getValue("android 0.1.15").long("firstSeen"), "first seen never moves later")
+            assertEquals(listOf("[$captions,\"$day\",\"android\",\"0.1.15\",\"export_failed\",20,2]", "[$captions,\"$day\",\"ios\",\"1.11\",\"export_failed\",3,2]"), a["days"]!!.jsonArray.map { it.toString() }.sorted())
+            assertFailsWith<IllegalArgumentException> { log.importAnalytics(obj("app" to captions, "project" to 0)) }
+            assertFailsWith<IllegalArgumentException> { log.importAnalytics(obj("app" to captions, "project" to 1, "days" to listOf(usage("ios", "1.11", 1, "today")))) }
+            assertFailsWith<IllegalArgumentException> { log.importAnalytics(obj("app" to captions, "project" to 1, "days" to listOf(usage("ios", "1.11", -4)))) }
+            assertFailsWith<NoSuchElementException> { log.importAnalytics(obj("app" to 999, "project" to 1)) }
+        }
+    }
+
     @Test fun `direct downloads from an appcast are production releases with notes`() {
         Store(":memory:").use { db ->
             val log = AppLog(db); val screenshot = log.apps().first { it.str("name") == "Screenshot Bro" }

@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { api } from "./api"
 import type { App, AppsData, Change, CustomerEvent, Purchase, Release, ReleaseEvent } from "./applog"
+import type { Analytics } from "./health"
 import { useSession } from "./session"
 
 export type Container = { uuid: string; name: string }
@@ -32,6 +33,11 @@ export function useAppsData() {
       return { apps: apps.apps, platforms: apps.platforms, imports: apps.imports ?? {}, changes: changes.changes, releases: releases.releases, events: releases.events, purchases: purchases.purchases, customers: purchases.customers ?? [] }
     },
   })
+}
+
+/** PostHog usage per app version and day. It changes hourly and loads apart from the log, which never waits for it. */
+export function useAnalytics() {
+  return useQuery({ queryKey: ["analytics"], refetchInterval: 300000, queryFn: () => api<Analytics>("/api/analytics") })
 }
 
 export function useProjects(refetchInterval: number | false = false, enabled = true) {

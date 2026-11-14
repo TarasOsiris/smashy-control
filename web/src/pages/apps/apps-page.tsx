@@ -1,7 +1,7 @@
 import { Apple, CircleAlert, FolderGit2, Globe, Pencil, Play, Plus, RefreshCw } from "lucide-react"
 import { LOG_VIEWS, PLATFORM_ORDER, PLATFORMS, liveVersion, releaseLines, staleImports, timeline, type App, type AppsData, type LogView } from "@/lib/applog"
 import { relative } from "@/lib/format"
-import { useAppsData, useRefreshAll } from "@/lib/queries"
+import { useAnalytics, useAppsData, useRefreshAll } from "@/lib/queries"
 import { href, navigate, useRoute } from "@/lib/router"
 import { useSession } from "@/lib/session"
 import { cn } from "@/lib/utils"
@@ -78,13 +78,13 @@ function Dashboard({ data }: { data: AppsData }) {
   const { isOwner } = useSession()
   const keys = PLATFORM_ORDER.filter((k) => data.apps.some((a) => a.platformKeys.includes(k)))
   const { platform, view, set } = useLogParams(keys)
-  const apps = data.apps.filter((a) => platform === "all" || a.platformKeys.includes(platform)), ids = new Set(apps.map((a) => a.id))
+  const apps = data.apps.filter((a) => platform === "all" || a.platformKeys.includes(platform)), ids = new Set(apps.map((a) => a.id)), analytics = useAnalytics().data
   return (
     <>
       <PageHeader title="Apps" actions={<><RefreshButton />{isOwner && <AppFormDialog trigger={<Button aria-label="Add app"><Plus /><span className="hidden sm:inline">Add app</span></Button>} />}</>} />
       <nav aria-label="Apps" className="mb-6 flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none] sm:flex-wrap sm:overflow-visible sm:pb-0">{apps.map((a) => <AppCard key={a.id} app={a} data={data} />)}</nav>
       <LogToolbar platforms={keys} platform={platform} view={view} onPlatform={(p) => set({ platform: p })} onView={(v) => set({ show: v })} />
-      <DailyLog key={`${platform}-${view}`} items={timeline(data, ids, platform, view)} data={data} perApp view={view} platform={platform} appIds={ids} />
+      <DailyLog key={`${platform}-${view}`} items={timeline(data, ids, platform, view, analytics)} data={data} perApp view={view} platform={platform} appIds={ids} analytics={analytics} />
     </>
   )
 }
@@ -118,7 +118,7 @@ function LinkButton({ url, label, icon, text }: { url: string; label: string; ic
 
 function AppDetail({ app, data }: { app: App; data: AppsData }) {
   const { isOwner } = useSession()
-  const { platform, view, set } = useLogParams(app.platformKeys), ids = new Set([app.id])
+  const { platform, view, set } = useLogParams(app.platformKeys), ids = new Set([app.id]), analytics = useAnalytics().data
   const actions = (
     <>
       {app.website && <LinkButton url={app.website} label="Website" icon={<Globe />} />}
@@ -133,7 +133,7 @@ function AppDetail({ app, data }: { app: App; data: AppsData }) {
       <PageHeader title={app.name} icon={<AppIcon app={app} className="size-11" />} actions={actions} />
       <Releases app={app} data={data} />
       <LogToolbar platforms={app.platformKeys} platform={platform} view={view} onPlatform={(p) => set({ platform: p })} onView={(v) => set({ show: v })} />
-      <DailyLog key={`${app.id}-${platform}-${view}`} items={timeline(data, ids, platform, view)} data={data} perApp={false} view={view} platform={platform} appIds={ids} />
+      <DailyLog key={`${app.id}-${platform}-${view}`} items={timeline(data, ids, platform, view, analytics)} data={data} perApp={false} view={view} platform={platform} appIds={ids} analytics={analytics} />
     </>
   )
 }

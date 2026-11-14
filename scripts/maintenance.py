@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Operator-side release deployer, metrics collector, encrypted backup uploader and app log importer (GitHub commits, App Store Connect, Google Play, Sparkle appcasts, RevenueCat). No credentials enter the image."""
+"""Operator-side release deployer, metrics collector, encrypted backup uploader and app log importer (GitHub commits, App Store Connect, Google Play, Sparkle appcasts, RevenueCat, PostHog). No credentials enter the image."""
 import base64,datetime,fcntl,hashlib,json,os,pathlib,re,shutil,subprocess,tarfile,tempfile,time,urllib.error,urllib.parse,urllib.request
 ROOT=pathlib.Path(__file__).resolve().parent.parent
 DEPLOY=json.loads((ROOT/'deployment.json').read_text())
@@ -129,9 +129,9 @@ RELEASES_EVERY=900
 STORES=pathlib.Path.home()/'.config/smashy-control/stores.json'
 APPLE={'IOS':'ios','MAC_OS':'mac'}
 def epoch_ms(value):return int(datetime.datetime.fromisoformat(value.replace('Z','+00:00')).timestamp()*1000) if value else 0
-def http_json(url,headers,data=None,method=None):
+def http_json(url,headers,data=None,method=None,timeout=30):
  request=urllib.request.Request(url,data=data,method=method,headers={'Accept':'application/json',**headers})
- with urllib.request.urlopen(request,timeout=30) as response:
+ with urllib.request.urlopen(request,timeout=timeout) as response:
   body=response.read();return json.loads(body) if body else {}
 def store_release_dates(asc):
  """When the current App Store version went live, per platform, from the public lookup (App Store Connect has no release date)."""
@@ -457,13 +457,68 @@ def customers(state,now=None):
   except (urllib.error.URLError,ValueError,KeyError,IndexError,TypeError,OSError,subprocess.CalledProcessError):failed.append(slug)
  state['customers_at']=now
  if failed:raise RuntimeError('Customer import failed for '+', '.join(failed))
+ANALYTICS_EVERY=3600
+POSTHOG='https://us.posthog.com'
+POSTHOG_KEY=RC_KEYS/'posthog-personal-api-key.secret'
+# The apps name failures X_failed or X_timed_out (export_failed, entitlement_resolve_timed_out); X_started counts the attempts of X.
+FAILURE=re.compile(r'(_failed|_timed_out)$|^\$exception$')
+EVENT_NAME=re.compile(r'\$?[A-Za-z0-9_.:-]{1,80}')
+PH_PLATFORM="multiIf(properties.$os IN ('iOS', 'iPadOS'), 'ios', properties.$os = 'macOS', 'mac', properties.$os = 'Android', 'android', properties.$os = 'Windows', 'windows', properties.$os = 'Linux', 'linux', '')"
+PH_VERSION="ifNull(toString(properties.$app_version), '')"
+def ph_query(key,project,sql):return http_json(POSTHOG+'/api/projects/'+str(int(project))+'/query/',{'Authorization':'Bearer '+key,'Content-Type':'application/json'},data=json.dumps({'query':{'kind':'HogQLQuery','query':sql}}).encode(),method='POST',timeout=120)['results']
+def ph_projects(key):
+ """PostHog projects by app slug: each app's project carries the app's name ("Captions Bro" is captions-bro)."""
+ data=http_json(POSTHOG+'/api/projects/?limit=200',{'Authorization':'Bearer '+key})
+ return {re.sub(r'[^a-z0-9]+','-',str(p.get('name') or '').lower()).strip('-'):int(p['id']) for p in data.get('results',[]) if p.get('id')}
+def failure_events(names):
+ """The failure events among some event names, and the attempt events (X_started) of those failures."""
+ failures={n for n in names if FAILURE.search(n) and EVENT_NAME.fullmatch(n)}
+ bases={re.sub(r'(_failed|_timed_out)$','',n) for n in failures}
+ return failures,{n for n in names if n.endswith('_started') and n[:-len('_started')] in bases and EVENT_NAME.fullmatch(n)}
+def usage(key,project,days):
+ """One app's PostHog usage over 90 days: people per platform and version (all versions under ''), each version's failure and attempt events, and for the last `days` days the daily failures and active people."""
+ q=lambda sql:ph_query(key,project,sql)
+ window="FROM events WHERE timestamp >= now() - INTERVAL 90 DAY"
+ people="min(timestamp), max(timestamp), uniq(person_id), uniqIf(person_id, timestamp >= now() - INTERVAL 7 DAY)"
+ versions={}
+ for platform,version,first,last,users,week in q("SELECT "+PH_PLATFORM+" AS platform, "+PH_VERSION+" AS version, "+people+" "+window+" GROUP BY platform, version HAVING platform != '' AND version != '' ORDER BY count() DESC LIMIT 1000")+[[p,'',*rest] for p,*rest in q("SELECT "+PH_PLATFORM+" AS platform, "+people+" "+window+" GROUP BY platform HAVING platform != ''")]:
+  versions[(platform,version)]={'platform':platform,'version':version,'firstSeen':epoch_ms(first),'lastSeen':epoch_ms(last),'users':users,'weekUsers':week,'events':{}}
+ counts=q("SELECT "+PH_PLATFORM+" AS platform, "+PH_VERSION+" AS version, event, count(), uniq(person_id) "+window+" AND (match(event, '(_failed|_timed_out|_started)$') OR event = '$exception') GROUP BY platform, version, event HAVING platform != '' LIMIT 10000")
+ failures,attempts=failure_events({row[2] for row in counts})
+ for platform,version,event,n,users in counts:
+  if event in failures|attempts and (platform,version) in versions:versions[(platform,version)]['events'][event]=[n,users]
+ daily=[]
+ if failures:
+  # Per day: the people each failure happened to by platform and version, and the people active per platform ($active).
+  since="FROM events WHERE timestamp >= toStartOfDay(now()) - INTERVAL "+str(int(days)-1)+" DAY"
+  names=', '.join("'"+n+"'" for n in sorted(failures))
+  rows=q("SELECT toString(toDate(timestamp)) AS day, "+PH_PLATFORM+" AS platform, "+PH_VERSION+" AS version, event, count(), uniq(person_id) "+since+" AND event IN ("+names+") GROUP BY day, platform, version, event HAVING platform != '' LIMIT 50000")
+  rows+=[[day,platform,'','$active',n,users] for day,platform,n,users in q("SELECT toString(toDate(timestamp)) AS day, "+PH_PLATFORM+" AS platform, count(), uniq(person_id) "+since+" GROUP BY day, platform HAVING platform != '' LIMIT 5000")]
+  daily=[{'day':day,'platform':platform,'version':version,'event':event,'count':n,'users':users} for day,platform,version,event,n,users in rows]
+ return {'versions':list(versions.values()),'days':daily}
+def analytics(state,now=None):
+ """Import PostHog usage for every app with a PostHog project of the same name (key: ~/.secrets/project-admin/posthog-personal-api-key.secret). The first import reaches back 90 days; later runs refresh the last 3."""
+ now=time.time() if now is None else now
+ if now-state.get('analytics_at',0)<ANALYTICS_EVERY or not POSTHOG_KEY.exists():return
+ state['analytics_at']=now
+ key=POSTHOG_KEY.read_text().strip()
+ if 'ph_projects' not in state or now-state.get('ph_projects_at',0)>86400:state['ph_projects']=ph_projects(key);state['ph_projects_at']=now
+ done=state.setdefault('ph_imported',[]);failed=[]
+ for app in json.loads(cli('--app-stores'))['apps']:
+  slug=app.get('slug','');project=state['ph_projects'].get(slug)
+  if not project:continue
+  try:
+   cli('--analytics-import',data=json.dumps({'app':app['id'],'project':project,**usage(key,project,3 if slug in done else 90)}))
+   if slug not in done:done.append(slug)
+  except (urllib.error.URLError,ValueError,KeyError,IndexError,TypeError,OSError,subprocess.CalledProcessError):failed.append(slug)
+ if failed:raise RuntimeError('Analytics import failed for '+', '.join(failed))
 def main():
  with (STATE/'lock').open('w') as lock:
   try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
   except BlockingIOError:return
   state_path=STATE/'maintenance.json';state=json.loads(state_path.read_text()) if state_path.exists() else {}
   errors=[]
-  for label,task in [('deployment',lambda:deploy(state)),('metrics',metrics),('backup-upload',backups),('commit-import',lambda:changes(state)),('release-import',lambda:releases(state)),('icons',lambda:icons(state)),('purchases',lambda:purchases(state)),('customers',lambda:customers(state))]:
+  for label,task in [('deployment',lambda:deploy(state)),('metrics',metrics),('backup-upload',backups),('commit-import',lambda:changes(state)),('release-import',lambda:releases(state)),('icons',lambda:icons(state)),('purchases',lambda:purchases(state)),('customers',lambda:customers(state)),('analytics',lambda:analytics(state))]:
    try:task()
    except Exception as error:errors.append(label+': '+type(error).__name__)
   temp=STATE/'state.tmp';temp.write_text(json.dumps(state));temp.replace(state_path)

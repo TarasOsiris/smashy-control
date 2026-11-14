@@ -25,7 +25,7 @@ private val sessionKey = AttributeKey<String>("owner-session")
 val memberKey = AttributeKey<Long>("member")
 /** What a member ("apps" role) may call: the app log, and marking changes. Everything else is owner-only. */
 private val memberAllowed = listOf(
-    HttpMethod.Get to Regex("/api/(apps|changes|releases|purchases)"),
+    HttpMethod.Get to Regex("/api/(apps|changes|releases|purchases|analytics)"),
     HttpMethod.Get to Regex("/api/screens/[a-f0-9]{32}(-t)?\\.jpg"),
     HttpMethod.Post to Regex("/api/changes/\\d+"),
     HttpMethod.Post to Regex("/api/logout"),
@@ -236,6 +236,7 @@ fun main(args: Array<String>) {
     if(args.firstOrNull()=="--app-repos"){println(obj("repos" to AppLog(store).repos()));store.close();return}
     if(args.firstOrNull()=="--app-icon"){AppLog(store).setIcon(Json.parseToJsonElement(readln()).jsonObject);store.close();return}
     if(args.firstOrNull()=="--purchases-import"){println(obj("days" to AppLog(store).importPurchases(Json.parseToJsonElement(readln()).jsonObject)));store.close();return}
+    if(args.firstOrNull()=="--analytics-import"){println(obj("rows" to AppLog(store).importAnalytics(Json.parseToJsonElement(readln()).jsonObject)));store.close();return}
     if(args.firstOrNull()=="--customers-import"){println(obj("events" to AppLog(store).importCustomers(Json.parseToJsonElement(readln()).jsonObject)));store.close();return}
     if(args.firstOrNull()=="--app-stores"){println(obj("apps" to AppLog(store).storeIds()));store.close();return}
     if(args.firstOrNull()=="--releases-import"){val events=AppLog(store).importReleases(Json.parseToJsonElement(readln()).jsonObject);println(obj("events" to events));store.close();return}

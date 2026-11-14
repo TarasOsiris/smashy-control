@@ -9,9 +9,10 @@ import kotlinx.serialization.json.*
 /**
  * The full log of each app: every change (imported from GitHub commits) and which ones are marked, every App Store,
  * TestFlight, Google Play and direct-download (Sparkle appcast) release with its status history, daily RevenueCat
- * figures and each customer's purchases, renewals, cancellations and expiries.
- * Changes and releases are tagged by platform (iOS, Mac, Android, ...). Store and GitHub data are
- * collected by the host timer and handed to the panel through its CLI; no store credentials enter the panel.
+ * figures and each customer's purchases, renewals, cancellations and expiries, and PostHog usage of every app version
+ * (how many people run it and how often its actions fail, per version and per day).
+ * Changes and releases are tagged by platform (iOS, Mac, Android, ...). Store, GitHub and PostHog data are
+ * collected by the host timer and handed to the panel through its CLI; no store or analytics credentials enter the panel.
  */
 class AppLog(private val db: Store) {
     companion object {
@@ -21,7 +22,10 @@ class AppLog(private val db: Store) {
         val stores = setOf("app_store", "testflight", "play", "direct")
         /** Customer events from RevenueCat: what happened to one subscriber or buyer. */
         val customerKinds = setOf("trial", "new", "conversion", "renewal", "purchase", "cancel", "resume", "billing", "expire", "trial_end", "refund")
-        private val imports = listOf("commits", "releases", "purchases")
+        private val imports = listOf("commits", "releases", "purchases", "analytics")
+        /** App versions as PostHog reports them ("1.11", "0.1.18"); empty in daily rows means events without a version. */
+        private val versionName = Regex("[A-Za-z0-9._()+ -]{0,60}")
+        private val eventName = Regex("\\$?[A-Za-z0-9_.:-]{1,80}")
         private val repo = Regex("[A-Za-z0-9_.-]{1,39}/[A-Za-z0-9_.-]{1,100}")
         private val sha = Regex("[a-f0-9]{40}")
         private val day = Regex("\\d{4}-\\d{2}-\\d{2}")
@@ -107,6 +111,7 @@ class AppLog(private val db: Store) {
         if ("icon" !in appColumns) db.execute("ALTER TABLE apps ADD COLUMN icon TEXT NOT NULL DEFAULT ''")
         if ("icon_at" !in appColumns) db.execute("ALTER TABLE apps ADD COLUMN icon_at INTEGER NOT NULL DEFAULT 0")
         if ("appcast" !in appColumns) db.execute("ALTER TABLE apps ADD COLUMN appcast TEXT NOT NULL DEFAULT ''")
+        if ("posthog_project" !in appColumns) db.execute("ALTER TABLE apps ADD COLUMN posthog_project INTEGER NOT NULL DEFAULT 0")
         val changeColumns = db.rows("PRAGMA table_info(app_changes)").map { it.str("name") }
         if ("author" !in changeColumns) db.execute("ALTER TABLE app_changes ADD COLUMN author TEXT NOT NULL DEFAULT ''")
         if ("coauthors" !in changeColumns) db.execute("ALTER TABLE app_changes ADD COLUMN coauthors TEXT NOT NULL DEFAULT ''")
@@ -120,6 +125,9 @@ class AppLog(private val db: Store) {
         val purchaseColumns = db.rows("PRAGMA table_info(app_purchases)").map { it.str("name") }
         if ("expired" !in purchaseColumns) db.execute("ALTER TABLE app_purchases ADD COLUMN expired INTEGER NOT NULL DEFAULT 0")
         if ("set_to_cancel" !in purchaseColumns) db.execute("ALTER TABLE app_purchases ADD COLUMN set_to_cancel INTEGER")
+        // PostHog usage: per app version (people, and failure and attempt events with the people they happened to) and per day.
+        db.execute("CREATE TABLE IF NOT EXISTS app_versions(app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, platform TEXT NOT NULL, version TEXT NOT NULL, first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL, users INTEGER NOT NULL, week_users INTEGER NOT NULL, events TEXT NOT NULL DEFAULT '{}', updated INTEGER NOT NULL, PRIMARY KEY(app_id, platform, version))")
+        db.execute("CREATE TABLE IF NOT EXISTS app_usage_days(app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, day TEXT NOT NULL, platform TEXT NOT NULL, version TEXT NOT NULL, event TEXT NOT NULL, count INTEGER NOT NULL, users INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(app_id, day, platform, version, event))")
         if ("baseline" !in db.rows("PRAGMA table_info(app_release_events)").map { it.str("name") }) {
             db.execute("ALTER TABLE app_release_events ADD COLUMN baseline INTEGER NOT NULL DEFAULT 0")
             // Before this column existed only the first import recorded undated releases: they are that baseline.
@@ -171,12 +179,12 @@ class AppLog(private val db: Store) {
         put("repos", JsonArray(split(row.str("repos")).map(::JsonPrimitive)))
         put("website", row.str("website")); put("appStore", row.str("app_store")); put("playStore", row.str("play_store"))
         put("ascId", row.str("asc_id")); put("playPackage", row.str("play_package")); put("appcast", row.str("appcast")); put("created", row.long("created"))
-        put("icon", row.str("icon")); put("iconAt", row.long("icon_at"))
+        put("icon", row.str("icon")); put("iconAt", row.long("icon_at")); put("posthogProject", row.long("posthog_project"))
         listOf("total", "lastAt").forEach { k -> put(k, row[k] ?: JsonPrimitive(0)) }
     }
 
     fun apps(): List<JsonObject> = db.rows(
-        "SELECT a.id, a.slug, a.name, a.platforms, a.repos, a.website, a.app_store, a.play_store, a.asc_id, a.play_package, a.appcast, a.created, a.icon, a.icon_at, COUNT(c.id) total, COALESCE(MAX(c.at),0) lastAt " +
+        "SELECT a.id, a.slug, a.name, a.platforms, a.repos, a.website, a.app_store, a.play_store, a.asc_id, a.play_package, a.appcast, a.created, a.icon, a.icon_at, a.posthog_project, COUNT(c.id) total, COALESCE(MAX(c.at),0) lastAt " +
             "FROM apps a LEFT JOIN app_changes c ON c.app_id=a.id AND c.hidden=0 GROUP BY a.id ORDER BY a.name COLLATE NOCASE"
     ).map(::shape)
 
@@ -399,6 +407,66 @@ class AppLog(private val db: Store) {
         return events
     }
 
+    /**
+     * PostHog usage collected by the host for one app: every version seen on each platform in the last 90 days (people
+     * using it, people this week, and per failure or attempt event its count and the people it happened to), with
+     * platform totals under an empty version, and per day each failure event by platform and version (events and people)
+     * with the people active per platform (event `$active`, empty version).
+     * Versions upsert; days are refreshed in place, so days the host no longer re-reads keep their figures.
+     */
+    fun importAnalytics(value: JsonObject): Int {
+        val appId = value.long("app")
+        if (db.rows("SELECT id FROM apps WHERE id=?", appId).isEmpty()) throw NoSuchElementException("App not found.")
+        val project = value.long("project"); require(project in 1..999_999_999_999) { "Invalid PostHog project." }
+        val versions = (value["versions"] as? JsonArray).orEmpty().map { it.jsonObject }
+        val days = (value["days"] as? JsonArray).orEmpty().map { it.jsonObject }
+        require(versions.size <= 2000 && days.size <= 50_000) { "Too many rows in one import." }
+        fun count(o: JsonObject, key: String) = ((o[key] as? JsonPrimitive)?.longOrNull ?: 0L).also { require(it in 0..1_000_000_000) { "Invalid $key." } }
+        val now = System.currentTimeMillis()
+        stamp("analytics")
+        return db.atomic {
+            db.execute("UPDATE apps SET posthog_project=? WHERE id=?", project, appId)
+            var rows = 0
+            for (v in versions) {
+                val platform = v.str("platform"); val version = v.str("version").trim()
+                if (platform !in platformKeys || !versionName.matches(version)) continue
+                val events = buildJsonObject {
+                    for ((name, pair) in (v["events"] as? JsonObject).orEmpty()) {
+                        val numbers = (pair as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.longOrNull }
+                        if (eventName.matches(name) && numbers != null && numbers.size == 2 && numbers.all { it in 0..1_000_000_000 }) put(name, JsonArray(numbers.map(::JsonPrimitive)))
+                    }
+                }
+                val first = v.long("firstSeen"); val last = v.long("lastSeen")
+                if (first !in 1..now + 86_400_000 || last !in first..now + 86_400_000) continue
+                db.execute("INSERT INTO app_versions(app_id,platform,version,first_seen,last_seen,users,week_users,events,updated) VALUES(?,?,?,?,?,?,?,?,?) " +
+                    "ON CONFLICT(app_id,platform,version) DO UPDATE SET first_seen=MIN(app_versions.first_seen, excluded.first_seen), last_seen=excluded.last_seen, users=excluded.users, week_users=excluded.week_users, events=excluded.events, updated=excluded.updated",
+                    appId, platform, version, first, last, count(v, "users"), count(v, "weekUsers"), events.toString(), now)
+                rows++
+            }
+            for (d in days) {
+                val date = d.str("day"); val platform = d.str("platform"); val version = d.str("version").trim(); val event = d.str("event")
+                require(day.matches(date)) { "Invalid day." }
+                if (platform !in platformKeys || !versionName.matches(version) || !eventName.matches(event)) continue
+                db.execute("INSERT INTO app_usage_days(app_id,day,platform,version,event,count,users) VALUES(?,?,?,?,?,?,?) ON CONFLICT(app_id,day,platform,version,event) DO UPDATE SET count=excluded.count, users=excluded.users",
+                    appId, date, platform, version, event, count(d, "count"), count(d, "users"))
+                rows++
+            }
+            rows
+        }
+    }
+
+    /** PostHog usage for the log: app versions, and the last 120 days of daily events as compact [app, day, platform, version, event, count, people] rows. */
+    fun analytics(app: Long?): JsonObject {
+        val since = java.time.LocalDate.now(java.time.ZoneOffset.UTC).minusDays(120).toString()
+        val where = if (app == null) "" else "AND app_id=?"
+        val versionSql = "SELECT app_id appId, platform, version, first_seen firstSeen, last_seen lastSeen, users, week_users weekUsers, events FROM app_versions WHERE 1=1 $where ORDER BY app_id, platform, first_seen LIMIT 5000"
+        val versions = (if (app == null) db.rows(versionSql) else db.rows(versionSql, app)).map { JsonObject(it + ("events" to Json.parseToJsonElement(it.str("events", "{}")))) }
+        val daySql = "SELECT app_id, day, platform, version, event, count, users FROM app_usage_days WHERE day>=? $where ORDER BY day LIMIT 60000"
+        val days = (if (app == null) db.rows(daySql, since) else db.rows(daySql, since, app))
+            .map { JsonArray(listOf(JsonPrimitive(it.long("app_id")), JsonPrimitive(it.str("day")), JsonPrimitive(it.str("platform")), JsonPrimitive(it.str("version")), JsonPrimitive(it.str("event")), JsonPrimitive(it.long("count")), JsonPrimitive(it.long("users")))) }
+        return obj("versions" to versions, "days" to days)
+    }
+
     fun releases(app: Long?): List<JsonObject> {
         val sql = "SELECT id, app_id appId, platform, store, track, version, build, status, url, notes, created, updated FROM app_releases ${if (app == null) "" else "WHERE app_id=?"} ORDER BY created DESC LIMIT 1000"
         return if (app == null) db.rows(sql) else db.rows(sql, app)
@@ -429,6 +497,7 @@ fun Route.appLogRoutes(log: AppLog, db: Store, screens: ChangeScreens? = null) {
         call.respondBytes(java.nio.file.Files.readAllBytes(file), ContentType.Image.JPEG)
     }
     get("/api/purchases") { val app = call.app(); call.json(obj("purchases" to log.purchases(app), "customers" to log.customerEvents(app))) }
+    get("/api/analytics") { call.json(log.analytics(call.app())) }
     get("/api/releases") { val app = call.app(); call.json(obj("releases" to log.releases(app), "events" to log.releaseEvents(app, call.request.queryParameters["limit"]?.toIntOrNull() ?: 600))) }
     post("/api/changes/{id}") {
         val input = call.input()

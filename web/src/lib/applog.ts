@@ -1,9 +1,12 @@
 import { localDay } from "./format"
+import { signals, type Analytics, type Signal } from "./health"
 
 export type App = {
   id: number; slug: string; name: string; platforms: string[]; platformKeys: string[]; repos: string[]
   website: string; appStore: string; playStore: string; ascId: string; playPackage: string; appcast: string
   icon: string; iconAt: number; total: number; lastAt: number
+  /** The app's PostHog project, set by the analytics import; 0 when there is none. */
+  posthogProject?: number
 }
 export type Change = {
   id: number; appId: number; day: string | null; at: number; title: string; details: string; platforms: string
@@ -65,14 +68,15 @@ export type LogItem =
   | { kind: "change"; day: string; at: number; item: Change }
   | { kind: "release"; day: string; at: number; item: MergedRelease; prod: boolean }
   | { kind: "customer"; day: string; at: number; item: CustomerEvent }
+  | { kind: "signal"; day: string; at: number; item: Signal }
 
 /** The log platform a RevenueCat store belongs to; web and promotional purchases have none. */
 export function storePlatform(store: string) {
   return ({ app_store: "ios", mac_app_store: "mac", play_store: "android" } as Record<string, string>)[store] ?? ""
 }
 
-/** Everything that happened in some apps, filtered by platform and view, before grouping by day. */
-export function timeline(data: AppsData, appIds: Set<number>, platform: string, view: LogView): LogItem[] {
+/** Everything that happened in some apps, filtered by platform and view, before grouping by day. Unusual days from PostHog head their day. */
+export function timeline(data: AppsData, appIds: Set<number>, platform: string, view: LogView, analytics?: Analytics): LogItem[] {
   const items: LogItem[] = []
   if (view === "all" || view === "changes") for (const c of data.changes) if (appIds.has(c.appId) && onPlatform(platform, platformsOf(c))) items.push({ kind: "change", day: changeDay(c), at: Number(c.at), item: c })
   if (view === "all" || view === "releases")
@@ -81,6 +85,7 @@ export function timeline(data: AppsData, appIds: Set<number>, platform: string, 
         items.push({ kind: "release", day: localDay(e.at), at: Number(e.at), item: { ...e, platforms: [e.platform], tracks: e.store === "play" && e.track ? [e.track] : [], builds: e.build ? [e.build] : [] }, prod: isProduction(e) })
   if (view === "all" || view === "purchases")
     for (const c of data.customers ?? []) if (appIds.has(c.appId) && (platform === "all" || storePlatform(c.store) === platform)) items.push({ kind: "customer", day: localDay(c.at), at: Number(c.at), item: c })
+  if (view === "all" || view === "releases") for (const s of signals(analytics, appIds, platform)) items.push({ kind: "signal", day: s.day, at: new Date(`${s.day}T23:59:59`).getTime(), item: s })
   return items
 }
 
@@ -110,6 +115,7 @@ export type Entry =
   | { kind: "milestone"; at: number; item: MergedRelease }
   | { kind: "progress"; at: number; appId: number; steps: MergedRelease[] }
   | { kind: "customer"; at: number; item: CustomerEvent }
+  | { kind: "signal"; at: number; item: Signal }
 
 /**
  * A day's items as timeline entries: production releases stand alone as milestones, the other store states of one
@@ -126,6 +132,7 @@ export function entries(items: LogItem[]): Entry[] {
       const key = [x.item.appId, x.item.store, x.item.version || x.item.builds.join(",")].join("|"), g = progress.get(key)
       if (g) { g.steps.unshift(x.item); g.at = Math.max(g.at, x.at) } else { const entry = { kind: "progress" as const, at: x.at, appId: x.item.appId, steps: [x.item] }; progress.set(key, entry); out.push(entry) }
     } else if (x.kind === "customer") out.push({ kind: "customer", at: x.at, item: x.item })
+    else if (x.kind === "signal") out.push({ kind: "signal", at: x.at, item: x.item })
     else if (quiet(x.item)) {
       // A day's minor changes, of any app, collapse into one row where the newest of them happened.
       if (!group) { group = { kind: "minor", at: x.at, appIds: [], items: [] }; out.push(group) }
@@ -243,7 +250,7 @@ export function releaseLines(data: AppsData, app: App) {
 
 /** Which imports have stopped arriving, by how long each normally takes. */
 export function staleImports(imports: Record<string, number> | undefined, now = Date.now()) {
-  const limits: [string, number, string][] = [["commits", 30, "commits"], ["releases", 45, "store releases"], ["purchases", 180, "purchases"]]
+  const limits: [string, number, string][] = [["commits", 30, "commits"], ["releases", 45, "store releases"], ["purchases", 180, "purchases"], ["analytics", 180, "PostHog analytics"]]
   return limits.filter(([key, minutes]) => imports?.[key] && now - imports[key] > minutes * 60000).map(([key, , label]) => ({ key, label, at: imports![key] }))
 }
 

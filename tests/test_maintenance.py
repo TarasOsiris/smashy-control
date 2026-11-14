@@ -273,3 +273,50 @@ class OneTimePurchaseTest(unittest.TestCase):
     def test_products_without_a_display_name_get_a_readable_one(self):
         self.assertEqual(maintenance.product_label('xyz.tleskiv.tt.pro.lifetime'),'Pro Lifetime')
         self.assertEqual(maintenance.product_label('captions_pro_monthly'),'Captions Pro Monthly')
+
+
+class AnalyticsImportTest(unittest.TestCase):
+    def run_import(self,state,now,key=True):
+        sent=[];queries=[]
+        def cli(*args,data=None):
+            if args==('--app-stores',):return json.dumps({'apps':[{'id':1,'slug':'captions-bro'},{'id':4,'slug':'table-tennis-tracker'}]})
+            sent.append(json.loads(data));return ''
+        def http(url,headers,data=None,method=None,timeout=30):
+            self.assertEqual(url,'https://us.posthog.com/api/projects/?limit=200');self.assertEqual(headers['Authorization'],'Bearer phx_test')
+            return {'results':[{'id':483956,'name':'Captions Bro'},{'id':7,'name':'Some Other App'}]}
+        def ph(key,project,sql):
+            self.assertEqual((key,project),('phx_test',483956));queries.append(sql)
+            if 'GROUP BY platform, version, event' in sql:
+                return [['android','0.1.15','export_failed',22,2],['android','0.1.15','export_started',56,25],['android','0.1.15','onboarding_started',9,9],
+                        ['android','0.1.15',"x_failed') OR (1=1",1,1],['android','0.1.9','export_failed',1,1]]
+            if 'GROUP BY platform, version HAVING' in sql:return [['android','0.1.15','2026-11-08T07:22:09.696000Z','2026-11-14T10:00:00Z',126,126]]
+            if 'GROUP BY platform HAVING' in sql:return [['android','2026-08-17T00:00:00Z','2026-11-14T10:00:00Z',518,300]]
+            if 'GROUP BY day, platform, version, event' in sql:return [['2026-11-12','android','0.1.15','export_failed',19,1]]
+            if 'GROUP BY day, platform HAVING' in sql:return [['2026-11-12','android',900,135]]
+            raise AssertionError(sql)
+        with tempfile.TemporaryDirectory() as directory:
+            if key:(Path(directory)/'posthog-personal-api-key.secret').write_text('phx_test\n')
+            with patch.object(maintenance,'POSTHOG_KEY',Path(directory)/'posthog-personal-api-key.secret'),patch.object(maintenance,'cli',side_effect=cli),patch.object(maintenance,'http_json',side_effect=http),patch.object(maintenance,'ph_query',side_effect=ph):
+                maintenance.analytics(state,now=now)
+        return sent,queries
+
+    def test_usage_is_imported_for_apps_with_a_posthog_project_of_their_name(self):
+        state={}
+        sent,queries=self.run_import(state,now=1794550000)
+        self.assertEqual(state['ph_projects'],{'captions-bro':483956,'some-other-app':7})
+        self.assertEqual(sent,[{'app':1,'project':483956,
+            'versions':[{'platform':'android','version':'0.1.15','firstSeen':1794122529696,'lastSeen':1794650400000,'users':126,'weekUsers':126,'events':{'export_failed':[22,2],'export_started':[56,25]}},
+                        {'platform':'android','version':'','firstSeen':1786924800000,'lastSeen':1794650400000,'users':518,'weekUsers':300,'events':{}}],
+            'days':[{'day':'2026-11-12','platform':'android','version':'0.1.15','event':'export_failed','count':19,'users':1},
+                    {'day':'2026-11-12','platform':'android','version':'','event':'$active','count':900,'users':135}]}])
+        # Only failures are counted per day, and a name that is not a plain event name never reaches a query.
+        daily=next(q for q in queries if 'GROUP BY day, platform, version, event' in q)
+        self.assertIn("event IN ('export_failed')",daily);self.assertIn('INTERVAL 89 DAY',daily)
+        self.assertFalse(any('1=1' in q for q in queries))
+        # Within the hour nothing runs; later runs refresh only the last three days.
+        self.assertEqual(self.run_import(state,now=1794550100),([],[]))
+        sent,queries=self.run_import(state,now=1794553700)
+        self.assertEqual(len(sent),1);self.assertTrue(any('INTERVAL 2 DAY' in q for q in queries))
+
+    def test_nothing_runs_without_a_posthog_key(self):
+        state={};self.assertEqual(self.run_import(state,now=1794550000,key=False),([],[]));self.assertEqual(state,{})

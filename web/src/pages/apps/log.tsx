@@ -1,16 +1,17 @@
 import { createContext, useContext, useState, type ReactNode } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import {
-  Apple, ArrowRight, BadgeCheck, BadgeDollarSign, BookOpen, Bot, Bug, CheckCheck, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleCheck, ClipboardList, Code, CreditCard, Download, ExternalLink, FlaskConical, Gauge, GitCommitHorizontal, MapPin,
-  Hourglass, Languages, Layers, Megaphone, Palette, Plane, Play, Repeat, RotateCcw, Rocket, Search, ShoppingBag, Sparkles, Tag, TestTubeDiagonal, TimerOff, Undo2, User, UserMinus, UserPlus, UserX, Wrench,
+  Apple, ArrowDown, ArrowRight, ArrowUp, BadgeCheck, BadgeDollarSign, BookOpen, Bot, Bug, CheckCheck, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleCheck, ClipboardList, Code, CreditCard, Download, ExternalLink, FlaskConical, Gauge, GitCommitHorizontal, MapPin,
+  Hourglass, Languages, Layers, Megaphone, Palette, Plane, Play, Repeat, RotateCcw, Rocket, Search, ShoppingBag, Sparkles, Tag, TestTubeDiagonal, TimerOff, TriangleAlert, Undo2, User, UserMinus, UserPlus, Users, UserX, Wrench,
   type LucideIcon,
 } from "lucide-react"
 import { api } from "@/lib/api"
 import {
-  byDay, customerName, customerUrl, daySummary, entries, markable, platformsOf, productName, purchasesByDay, splitGuide, STORES, statusLabel, statusTone, TRACKS,
+  byDay, customerName, customerUrl, daySummary, entries, markable, platformsOf, PLATFORMS, productName, purchasesByDay, splitGuide, STORES, statusLabel, statusTone, TRACKS,
   type App, type AppsData, type Change, type CustomerEvent, type Entry, type LogItem, type LogView, type MergedRelease, type Purchase, type Screen, type TestGuide,
 } from "@/lib/applog"
-import { clock, dayLabel, money, plural, time } from "@/lib/format"
+import { clock, dayLabel, money, number, plural, time } from "@/lib/format"
+import { healthLink, MIN_PEOPLE, percent, plainVersion, releaseHealth, signalLink, type Analytics, type HealthLine, type ReleaseHealth, type Signal } from "@/lib/health"
 import { href } from "@/lib/router"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
@@ -268,7 +269,48 @@ function Notes({ text }: { text: string }) {
   )
 }
 
-function MilestoneRow({ e, app, perApp, last }: { e: MergedRelease; app?: App; perApp: boolean; last?: boolean }) {
+/** People and failures from PostHog under a released version. A Mac release on both the App Store and an appcast shows them once, on the App Store card. */
+function HealthBlock({ e, app, data, analytics }: { e: MergedRelease; app?: App; data: AppsData; analytics?: Analytics }) {
+  if (!analytics || !app) return null
+  if (e.store === "direct" && data.releases.some((r) => r.appId === e.appId && r.store === "app_store" && r.platform === "mac" && plainVersion(r.version) === plainVersion(e.version))) return null
+  const h = releaseHealth(analytics, e.appId, e.platforms, e.version)
+  if (!h) return null
+  const where = h.platforms.map((p) => PLATFORMS[p] ?? p).join(" and ")
+  return (
+    <div className="release-health mt-2.5 grid gap-1.5 border-t border-emerald-500/20 pt-2.5 text-sm">
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
+        <span className="inline-flex items-center gap-1"><Users className="size-3.5" /><b className="font-semibold text-foreground tabular-nums">{number(h.users)}</b> {h.users === 1 ? "user" : "users"} on {h.version}</span>
+        {h.share !== null && (
+          <Hint tip={`${number(h.weekUsers)} people used ${h.version} on ${where} in the last 7 days, out of everyone who used the ${where} app (PostHog).`}>
+            <span className="inline-flex items-center gap-1.5 tabular-nums">{percent(h.share)} of {where} users this week
+              <span aria-hidden className="h-1.5 w-14 overflow-hidden rounded-full bg-emerald-500/15"><span className="block h-full rounded-full bg-emerald-600 dark:bg-emerald-400" style={{ width: `${Math.round(h.share * 100)}%` }} /></span>
+            </span>
+          </Hint>
+        )}
+        {!!app.posthogProject && <a href={healthLink(app.posthogProject, h)} target="_blank" rel="noopener noreferrer" title="Compare versions in PostHog" className="inline-flex items-center gap-1 hover:text-foreground">PostHog<ExternalLink className="size-3" /></a>}
+      </div>
+      {h.lines.length > 0 && <ul className="grid gap-1" aria-label={`Failures on ${h.version}`}>{h.lines.map((l) => <HealthRow key={l.event} line={l} health={h} />)}</ul>}
+      {h.early && <p className="text-xs text-muted-foreground">Failure rates show once {MIN_PEOPLE} people use this version.</p>}
+    </div>
+  )
+}
+
+function HealthRow({ line: l, health: h }: { line: HealthLine; health: ReleaseHealth }) {
+  const tip = l.attempts
+    ? `Of the ${number(l.now.of)} people who sent ${l.event.replace(/(_failed|_timed_out)$/, "_started")} on ${h.version}, ${number(l.now.failed)} also sent ${l.event} (${plural(l.events, "failure")} in ${plural(l.tries ?? 0, "attempt")}).`
+    : `${number(l.now.failed)} of the ${number(l.now.of)} people on ${h.version} sent ${l.event} (${plural(l.events, "time")}).`
+  return (
+    <li className="health-line flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+      <Hint tip={tip}><span className="font-medium">{l.label}</span></Hint>
+      <span className="tabular-nums">{percent(l.now.rate)} <span className="text-xs text-muted-foreground">· {number(l.now.failed)} of {number(l.now.of)} {l.attempts ? "who tried" : "users"}</span></span>
+      {l.before && h.previous && <span className="text-xs tabular-nums text-muted-foreground">{h.previous}: {percent(l.before.rate)}</span>}
+      {l.tone === "better" && <span className="inline-flex items-center gap-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-300"><ArrowDown className="size-3.5" />better</span>}
+      {l.tone === "worse" && <span className="inline-flex items-center gap-0.5 text-xs font-medium text-destructive"><ArrowUp className="size-3.5" />worse</span>}
+    </li>
+  )
+}
+
+function MilestoneRow({ e, app, perApp, last, data, analytics }: { e: MergedRelease; app?: App; perApp: boolean; last?: boolean; data: AppsData; analytics?: Analytics }) {
   const StoreIcon = STORE_ICONS[e.store] ?? Tag
   return (
     <Row at={e.at} approx={approxTime(e)} node={Rocket} tint="bg-emerald-600 text-white ring-emerald-600" last={last} label="Release">
@@ -283,8 +325,38 @@ function MilestoneRow({ e, app, perApp, last }: { e: MergedRelease; app?: App; p
           <span className="inline-flex items-center gap-1"><StoreIcon className="size-3.5" />{STORES[e.store] ?? e.store}</span>
           <ReleaseLink e={e} />
         </div>
+        <HealthBlock e={e} app={app} data={data} analytics={analytics} />
         {e.notes && <Notes text={e.notes} />}
       </div>
+    </Row>
+  )
+}
+
+/** A day when a failure hit far more people than usual, with where it happened and whether a newer version still has it. */
+function SignalRow({ s, app, perApp, last }: { s: Signal; app?: App; perApp: boolean; last?: boolean }) {
+  const usual = s.usualRate !== null && s.rate !== null ? ` (usually ${percent(s.usualRate)})` : ""
+  return (
+    <Row at={null} node={TriangleAlert} tint={BAD} last={last} label="Unusual day" approx={<Hint tip="Counted over the whole day (UTC) from PostHog.">all day</Hint>}>
+      <article data-signal={`${s.appId}-${s.event}-${s.day}`} className="signal-row pt-1">
+        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+          <strong className="font-medium">{s.label} {s.continued ? "still high" : "spiked"}</strong>
+          <Hint tip={`${plural(s.people, "person")} sent ${s.event} (${plural(s.events, "time")}); on the 14 days before, a typical day had ${number(s.usual)}.`}>
+            <span className="text-sm tabular-nums text-muted-foreground">{plural(s.people, "user")} · usually {number(s.usual)}</span>
+          </Hint>
+        </div>
+        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+          <PhoneTime />
+          {perApp && <AppTag app={app} />}
+          {s.top.map((t) => <span key={`${t.platform}${t.version}`} className="inline-flex items-center gap-1 tabular-nums"><PlatformChip platform={t.platform} />{t.version || "no version"} · {number(t.people)}</span>)}
+          {s.rate !== null && <span className="tabular-nums">{percent(s.rate)} of active users{usual}</span>}
+          {app?.posthogProject ? <a href={signalLink(app.posthogProject, s)} target="_blank" rel="noopener noreferrer" title="Open these failures in PostHog" className="inline-flex items-center gap-1 hover:text-foreground">PostHog<ExternalLink className="size-3" /></a> : null}
+        </div>
+        {s.version && s.newer && (
+          <p className="mt-1 text-xs tabular-nums text-muted-foreground">
+            Over 90 days it hit {percent(s.version.rate)} of {s.version.attempts ? "people who tried" : "users"} on {s.version.version} and {percent(s.newer.rate)} on the newer {s.newer.version}.
+          </p>
+        )}
+      </article>
     </Row>
   )
 }
@@ -382,18 +454,19 @@ function CustomerRow({ c, data, app, perApp, last }: { c: CustomerEvent; data: A
   )
 }
 
-function EntryRow({ entry, data, perApp, last }: { entry: Entry; data: AppsData; perApp: boolean; last: boolean }) {
+function EntryRow({ entry, data, perApp, last, analytics }: { entry: Entry; data: AppsData; perApp: boolean; last: boolean; analytics?: Analytics }) {
   const appOf = (id: number) => data.apps.find((a) => a.id === id)
   switch (entry.kind) {
     case "change": return <ChangeRow change={entry.item} app={appOf(entry.item.appId)} perApp={perApp} last={last} />
     case "minor": return <MinorRow items={entry.items} apps={entry.appIds.map(appOf).filter((a): a is App => !!a)} perApp={perApp} last={last} />
-    case "milestone": return <MilestoneRow e={entry.item} app={appOf(entry.item.appId)} perApp={perApp} last={last} />
+    case "milestone": return <MilestoneRow e={entry.item} app={appOf(entry.item.appId)} perApp={perApp} last={last} data={data} analytics={analytics} />
     case "progress": return <ProgressRow steps={entry.steps} app={appOf(entry.appId)} perApp={perApp} last={last} />
     case "customer": return <CustomerRow c={entry.item} data={data} app={appOf(entry.item.appId)} perApp={perApp} last={last} />
+    case "signal": return <SignalRow s={entry.item} app={appOf(entry.item.appId)} perApp={perApp} last={last} />
   }
 }
 
-const entryKey = (e: Entry) => e.kind === "change" ? `c${e.item.id}` : e.kind === "minor" ? `m${e.items[0].id}` : e.kind === "milestone" ? `r${e.item.id}` : e.kind === "progress" ? `p${e.steps[0].id}` : `u${e.item.id}`
+const entryKey = (e: Entry) => e.kind === "change" ? `c${e.item.id}` : e.kind === "minor" ? `m${e.items[0].id}` : e.kind === "milestone" ? `r${e.item.id}` : e.kind === "progress" ? `p${e.steps[0].id}` : e.kind === "signal" ? `s${e.item.appId}-${e.item.event}-${e.item.day}` : `u${e.item.id}`
 
 /* ---------- Day header ---------- */
 
@@ -451,7 +524,7 @@ export function LogToolbar({ platforms, platform, view, onPlatform, onView }: { 
 const PAGE = 21
 
 /** The day-by-day timeline: each day newest first, with what it added up to and every event at its time. */
-export function DailyLog({ items, data, perApp, view, platform, appIds }: { items: LogItem[]; data: AppsData; perApp: boolean; view: LogView; platform: string; appIds: Set<number> }) {
+export function DailyLog({ items, data, perApp, view, platform, appIds, analytics }: { items: LogItem[]; data: AppsData; perApp: boolean; view: LogView; platform: string; appIds: Set<number>; analytics?: Analytics }) {
   const [shown, setShown] = useState(PAGE)
   const purchases = platform === "all" && (view === "all" || view === "purchases") ? purchasesByDay(data, appIds) : new Map<string, Purchase[]>()
   const days = byDay(items)
@@ -476,7 +549,7 @@ export function DailyLog({ items, data, perApp, view, platform, appIds }: { item
               <h3 id={`day-${day}`} className="text-sm font-semibold">{dayLabel(day)}</h3>
               <DaySummary items={list} purchases={purchases.get(day) ?? []} perApp={perApp} data={data} />
             </header>
-            {rows.length > 0 ? <ol className="timeline mb-4">{rows.map((e, i) => <EntryRow key={entryKey(e)} entry={e} data={data} perApp={perApp} last={i === rows.length - 1} />)}</ol>
+            {rows.length > 0 ? <ol className="timeline mb-4">{rows.map((e, i) => <EntryRow key={entryKey(e)} entry={e} data={data} perApp={perApp} last={i === rows.length - 1} analytics={analytics} />)}</ol>
               : <p className="mb-4 pl-1 text-sm text-muted-foreground">Only daily totals were recorded.</p>}
           </section>
         )
