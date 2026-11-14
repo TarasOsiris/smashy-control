@@ -35,6 +35,14 @@ describe("app health", () => {
     expect(releaseHealth(undefined, 1, ["android"], "0.1.17")).toBeNull()
   })
 
+  it("measures exceptions against everyone on the version, not against themselves", () => {
+    const row = (version: string, users: number, events: Record<string, [number, number]>) => ({ appId: 1, platform: "ios", version, firstSeen: 1, lastSeen: 2, users, weekUsers: users, events })
+    const a = { versions: [row("", 500, {}), row("1.1", 200, { $exception: [40, 30] }), row("1.2", 300, { $exception: [50, 35] })], days: [] } as unknown as Analytics
+    const line = releaseHealth(a, 1, ["ios"], "1.2")!.lines.find((l) => l.event === "$exception")!
+    expect(line).toMatchObject({ attempts: false, tries: null, now: { failed: 35, of: 300 }, before: { failed: 30, of: 200 } })
+    expect(percent(line.now.rate)).toBe("12%")
+  })
+
   it("flags a day when a failure hit many more people than usual", () => {
     const found = signals(usage(), new Set([1]), "all")
     expect(found).toHaveLength(1)

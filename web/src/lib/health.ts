@@ -63,7 +63,8 @@ function share(t: Totals, event: string, attempts: boolean): Share {
   const failed = t.events[event]?.[1] ?? 0, of = attempts ? t.events[attemptOf(event)]?.[1] ?? 0 : t.users
   return { failed, of, rate: of ? Math.min(1, failed / of) : 0 }
 }
-const hasAttempts = (event: string, ...totals: (Totals | null)[]) => totals.some((t) => !!t?.events[attemptOf(event)])
+/** Whether a failure is measured against attempts: `$exception` has no `_started` event, so it never is (it would count itself). */
+const hasAttempts = (event: string, ...totals: (Totals | null)[]) => attemptOf(event) !== event && totals.some((t) => !!t?.events[attemptOf(event)])
 
 export type HealthLine = { event: string; label: string; attempts: boolean; now: Share; events: number; tries: number | null; before: Share | null; tone: "better" | "worse" | null }
 /** Sentry's view of a release: the share of its people who never crashed, next to the version before it, and the issues it introduced. */
