@@ -69,6 +69,12 @@ object Health {
         val previous = mine.map { it.str("version") }.filter { it.isNotEmpty() && older(it, v) }.distinct().sortedWith(newestFirst)
             .firstOrNull { p -> combine(mine.filter { it.str("version") == p }).users >= MIN_PEOPLE }
         val before = previous?.let { p -> combine(mine.filter { it.str("version") == p }) }
+        // Of the people who saw the paywall ($paywall), those who started a trial or bought ($purchase): higher is better.
+        fun bought(t: Totals) = Share(t.events["\$purchase"]?.get(1) ?: 0, t.events["\$paywall"]?.get(1) ?: 0)
+        val sold = bought(now); val soldBefore = before?.let(::bought)?.takeIf { it.of >= MIN_PEOPLE }
+        val conversion = if (sold.of < MIN_PEOPLE) null else o("people" to sold.failed, "sawPaywall" to sold.of, "ratePct" to pct(sold.rate),
+            "previous" to soldBefore?.let { o("people" to it.failed, "sawPaywall" to it.of, "ratePct" to pct(it.rate)) },
+            "verdict" to soldBefore?.let { verdict(sold, it) }?.let { if (it == "worse") "better" else "worse" })
         val lines = (now.events.keys + before?.events?.keys.orEmpty()).filter { failure.containsMatchIn(it) }.mapNotNull { event ->
             val attempts = hasAttempts(event, now, before); val s = share(now, event, attempts)
             if (s.of < MIN_PEOPLE) return@mapNotNull null
@@ -82,7 +88,7 @@ object Health {
         return o("platform" to platform, "version" to v, "firstSeen" to iso(current.minOfOrNull { it.long("firstSeen") } ?: 0), "lastSeen" to iso(current.maxOfOrNull { it.long("lastSeen") } ?: 0),
             "people" to if (current.isNotEmpty()) now.users else null, "peopleThisWeek" to if (current.isNotEmpty()) now.weekUsers else null,
             "shareOfPlatformThisWeekPct" to if (current.isNotEmpty() && all.weekUsers > 0) pct(minOf(1.0, now.weekUsers.toDouble() / all.weekUsers)) else null,
-            "tooFewPeople" to (current.isNotEmpty() && now.users < MIN_PEOPLE).takeIf { it }, "previousVersion" to previous, "failures" to lines, "crashes" to crashes,
+            "tooFewPeople" to (current.isNotEmpty() && now.users < MIN_PEOPLE).takeIf { it }, "previousVersion" to previous, "paywallToPurchase" to conversion, "failures" to lines, "crashes" to crashes,
             "newIssues" to issues.filter { it.str("platform") == platform && plainVersion(it.str("version")) == v }.sortedByDescending { it.long("users") }.take(5).map { issueBrief(it, null) })
     }
 

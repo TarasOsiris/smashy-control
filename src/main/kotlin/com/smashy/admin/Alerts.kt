@@ -33,8 +33,8 @@ class Alerts(private val db: Store, private val log: AppLog, private val bot: Bo
         /** At most this many alerts a run; the rest wait for the next run rather than flooding the chat. */
         private const val PER_RUN = 10
         /** How long each host import may stay away before it counts as stopped, as the Apps page warns. */
-        val importLimits = linkedMapOf("commits" to 30L, "releases" to 45L, "purchases" to 180L, "analytics" to 180L, "sentry" to 180L, "portraits" to 180L).mapValues { it.value * 60_000 }
-        private val importNames = mapOf("commits" to "GitHub commits", "releases" to "Store releases", "purchases" to "RevenueCat purchases", "analytics" to "PostHog analytics", "sentry" to "Sentry issues", "portraits" to "Customer portraits")
+        val importLimits = linkedMapOf("commits" to 30L, "releases" to 45L, "purchases" to 180L, "analytics" to 180L, "sentry" to 180L, "portraits" to 180L, "reviews" to 840L, "uptime" to 30L).mapValues { it.value * 60_000 }
+        private val importNames = mapOf("commits" to "GitHub commits", "releases" to "Store releases", "purchases" to "RevenueCat purchases", "analytics" to "PostHog analytics", "sentry" to "Sentry issues", "portraits" to "Customer portraits", "reviews" to "Store reviews", "uptime" to "Uptime checks")
         private val platforms = mapOf("ios" to "iOS", "mac" to "Mac", "android" to "Android", "windows" to "Windows", "linux" to "Linux", "web" to "Web")
         /** Change types as the app log labels them. */
         private val types = mapOf("feature" to "Feature", "fix" to "Fix", "perf" to "Performance", "ui" to "Design", "l10n" to "Localization", "aso" to "ASO", "monetization" to "Monetization",
@@ -58,7 +58,7 @@ class Alerts(private val db: Store, private val log: AppLog, private val bot: Bo
     private val logger = org.slf4j.LoggerFactory.getLogger("Alerts")
     val detectors = mutableListOf(
         Detector("issues") { issues(it) }, Detector("unusual days") { unusualDays(it) }, Detector("store releases") { releases(it) },
-        Detector("imports") { imports(it) }, Detector("refunds") { refunds(it) },
+        Detector("imports") { imports(it) }, Detector("refunds") { refunds(it) }, Detector("reviews") { lowReviews(it) },
     )
 
     init { db.execute("CREATE TABLE IF NOT EXISTS app_alerts(key TEXT PRIMARY KEY, at INTEGER NOT NULL, sent INTEGER NOT NULL DEFAULT 1)") }
@@ -133,6 +133,13 @@ class Alerts(private val db: Store, private val log: AppLog, private val bot: Bo
             if (at > stopped) out += Alert("import-back:$kind:$stopped", "Smashy Control: $name are arriving again, after ${ago(at - stopped)}.")
         }
         return out
+    }
+
+    /** One- and two-star store reviews from the last week, each once. */
+    private fun lowReviews(now: Long): List<Alert> = db.rows("SELECT r.app_id, r.store, r.review_id, r.rating, r.title, r.body, r.territory, r.language, r.version, a.name, a.slug FROM app_reviews r JOIN apps a ON a.id=r.app_id WHERE r.rating<=2 AND r.at>=?", now - 7 * DAY).map { r ->
+        val where = listOf(if (r.str("store") == "play") "Google Play" else "App Store", r.str("territory").ifEmpty { r.str("language") }, r.str("version").takeIf { it.isNotEmpty() }?.let { "version $it" }).filter { !it.isNullOrEmpty() }.joinToString(", ")
+        Alert("review:${r.long("app_id")}:${r.str("store")}:${r.str("review_id")}", "${r.str("name")}: ${"★".repeat(r.long("rating").toInt())}${"☆".repeat(5 - r.long("rating").toInt())} review ($where)" +
+            "${r.str("title").takeIf { it.isNotEmpty() }?.let { "\n$it" } ?: ""}\n${r.str("body").take(600)}\n$site/#apps?app=${r.str("slug")}&tab=reviews")
     }
 
     /** RevenueCat refunds, as the customer import finds them (dated by the purchase, so found by when they were imported). */

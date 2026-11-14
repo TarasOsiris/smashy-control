@@ -147,9 +147,20 @@ class McpTest {
             val changes = http.toolJson(access, "get_changes", obj("app" to "captions", "include_details" to true))["changes"]!!.jsonArray.map { it.jsonObject }
             val fix = changes.single(); assertEquals("fix", fix.str("type")); assertEquals("Taras", fix.str("author")); assertEquals(listOf("Claude"), fix["aiCoauthors"]!!.jsonArray.map { it.jsonPrimitive.content })
             assertContains(fix.str("details"), "How to test:")
+            log.importPurchases(obj("app" to captions, "currency" to "USD", "days" to listOf(
+                obj("day" to today.minusDays(1).toString(), "revenue" to 0, "mrr" to 120.5, "actives" to 40, "activeTrials" to 3, "trialConversions" to 2, "completedTrials" to 4, "newCustomers" to 30),
+                obj("day" to today.minusDays(2).toString(), "revenue" to 0, "mrr" to 118, "actives" to 39, "activeTrials" to 5, "trialConversions" to 1, "completedTrials" to 4, "newCustomers" to 20))))
+            Insights(db).importReviews(obj("app" to captions, "reviews" to listOf(
+                obj("store" to "app_store", "id" to "r1", "at" to System.currentTimeMillis() - 3_600_000, "rating" to 1, "title" to "Broken", "body" to "Export fails", "territory" to "USA"),
+                obj("store" to "play", "id" to "r2", "at" to System.currentTimeMillis() - 7_200_000, "rating" to 5, "body" to "Great", "language" to "de", "version" to "0.1.18"))))
+            val unhappy = http.toolJson(access, "get_reviews", obj("app" to "captions", "max_rating" to 2))
+            assertEquals(1, unhappy.long("count")); assertEquals("Export fails", unhappy["reviews"]!!.jsonArray[0].jsonObject.str("text"))
             val revenue = http.toolJson(access, "get_revenue", obj("app" to "captions-bro", "days" to 7))
             assertEquals(10.5, revenue["total"]!!.jsonObject.num("revenue")); assertEquals(4.0, revenue["previousPeriod"]!!.jsonObject.num("revenue"))
-            assertEquals(1, revenue["series"]!!.jsonArray.size)
+            val total = revenue["total"]!!.jsonObject
+            assertEquals(120.5, total.num("mrr")); assertEquals(40, total.long("activeSubscriptions")); assertEquals(3, total.long("activeTrials"))
+            assertEquals(37.5, total.num("trialConversionPct")); assertEquals(50, total.long("newCustomers"))
+            assertEquals(3, revenue["series"]!!.jsonArray.size)
             val marked = http.toolJson(access, "mark_change", obj("change_id" to fix.long("id")))
             assertEquals(true, marked["marked"]?.jsonPrimitive?.boolean)
 
@@ -312,8 +323,8 @@ class McpTest {
                 listOf(obj("day" to today.toString(), "platform" to "ios", "version" to "1.2", "event" to "export_failed", "count" to 20, "users" to 12), obj("day" to today.toString(), "platform" to "ios", "version" to "", "event" to "\$active", "count" to 100, "users" to 100))
             log.importAnalytics(obj("app" to app, "project" to 1, "days" to days, "versions" to listOf(
                 version("", 600, 400, emptyMap()),
-                version("1.1", 200, 50, mapOf("export_failed" to listOf(10, 6), "export_started" to listOf(500, 150), "\$exception" to listOf(40, 30))),
-                version("1.2", 300, 280, mapOf("export_failed" to listOf(60, 40), "export_started" to listOf(600, 160), "\$exception" to listOf(50, 35))))))
+                version("1.1", 200, 50, mapOf("export_failed" to listOf(10, 6), "export_started" to listOf(500, 150), "\$exception" to listOf(40, 30), "\$paywall" to listOf(150, 120), "\$purchase" to listOf(4, 3))),
+                version("1.2", 300, 280, mapOf("export_failed" to listOf(60, 40), "export_started" to listOf(600, 160), "\$exception" to listOf(50, 35), "\$paywall" to listOf(200, 150), "\$purchase" to listOf(20, 18))))))
             val mcp = Mcp(log, db, Projects(), Bot(), null, emptyList())
             val grant = Grant(1, null, OAuth.scopes.keys, "test")
             suspend fun call(name: String, args: JsonObject): JsonObject {
@@ -326,6 +337,10 @@ class McpTest {
             assertEquals(25.0, failures["export_failed"]!!.num("ratePct")); assertEquals("worse", failures["export_failed"]!!.str("verdict"))
             // Exceptions have no attempt event: they count against everyone on the version, never 100% of themselves.
             assertEquals(11.67, failures["\$exception"]!!.num("ratePct")); assertEquals("people on the version", failures["\$exception"]!!.str("outOf"))
+            // Paywall to purchase: 18 of 150 against 3 of 120 before; higher is better.
+            val sold = release["paywallToPurchase"]!!.jsonObject
+            assertEquals(12.0, sold.num("ratePct")); assertEquals(2.5, sold["previous"]!!.jsonObject.num("ratePct")); assertEquals("better", sold.str("verdict"))
+            assertTrue(failures.keys.none { it.startsWith("\$p") })
             val usage = call("get_usage", obj("app" to "captions-bro", "days" to 7))
             val spike = usage["unusualDays"]!!.jsonArray.single().jsonObject
             assertEquals(today.toString(), spike.str("day")); assertEquals(12, spike.long("people")); assertEquals(1, spike.long("usualPeople"))
