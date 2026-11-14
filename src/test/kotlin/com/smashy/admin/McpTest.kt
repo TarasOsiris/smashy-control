@@ -265,5 +265,5 @@ class McpTest {
         }
     }
 
-    private fun JsonObject.num(key: String) = (this[key] as JsonPrimitive).double
+
 }

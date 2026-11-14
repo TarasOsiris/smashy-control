@@ -24,36 +24,6 @@ class RpcError(val code: Int, override val message: String) : RuntimeException(m
 class McpTool(val name: String, val title: String, val scope: String, val description: String, val schema: JsonObject, val readOnly: Boolean = true, val run: suspend (JsonObject, Grant) -> JsonElement)
 class McpPrompt(val name: String, val title: String, val scope: String, val description: String, val arguments: List<Triple<String, String, Boolean>>, val text: (JsonObject) -> String)
 
-private const val DAY = 86_400_000L
-private val failure = Regex("(_failed|_timed_out)$|^\\\$exception$")
-/** Fewer people than this behind a rate and it says little; the panel uses the same bar. */
-private const val MIN_PEOPLE = 20
-
-private fun iso(ms: Long): String? = if (ms <= 0) null else Instant.ofEpochMilli(ms).truncatedTo(ChronoUnit.SECONDS).toString()
-private fun utcDay(ms: Long) = Instant.ofEpochMilli(ms).atOffset(ZoneOffset.UTC).toLocalDate().toString()
-private fun today() = LocalDate.now(ZoneOffset.UTC)
-private fun money(x: Double) = (x * 100).roundToLong() / 100.0
-private fun round1(x: Double) = (x * 10).roundToLong() / 10.0
-private fun pct(rate: Double?) = rate?.let { (it * 10000).roundToLong() / 100.0 }
-private fun split(v: String) = v.split(',').map { it.trim() }.filter { it.isNotEmpty() }
-private fun JsonObject.num(key: String): Double = (this[key] as? JsonPrimitive)?.doubleOrNull ?: 0.0
-private fun JsonObject.child(key: String) = this[key] as? JsonObject
-private fun JsonObject.list(key: String) = (this[key] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
-private fun JsonObject.text(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() && it != "null" }
-private fun JsonObject.int(key: String, default: Int, range: IntRange): Int {
-    val p = this[key] as? JsonPrimitive
-    return (p?.intOrNull ?: p?.doubleOrNull?.toInt() ?: p?.contentOrNull?.toIntOrNull() ?: default).coerceIn(range)
-}
-private fun JsonObject.flag(key: String, default: Boolean) = (this[key] as? JsonPrimitive)?.let { it.booleanOrNull ?: it.contentOrNull?.toBooleanStrictOrNull() } ?: default
-private fun JsonObject.texts(key: String): List<String> = when (val v = this[key]) {
-    is JsonArray -> v.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-    is JsonPrimitive -> v.contentOrNull?.split(',').orEmpty()
-    else -> emptyList()
-}.map { it.trim() }.filter { it.isNotEmpty() }
-/** An object without its null and empty values: tool results go to a model, every key costs tokens. */
-private fun o(vararg pairs: Pair<String, Any?>): JsonObject = obj(*pairs.filter { (_, v) -> v != null && v != "" && !(v is Collection<*> && v.isEmpty()) && !(v is Map<*, *> && v.isEmpty()) && v !is JsonNull }
-    .map { (k, v) -> k to if (v is Map<*, *>) JsonObject(v.entries.associate { (mk, mv) -> mk.toString() to element(mv) }) else v }.toTypedArray())
-
 /** Log lines without the panel's credentials, Telegram bot tokens or bearer tokens. */
 fun redactLogs(text: String, secrets: List<String>): String {
     var logs = text
@@ -314,95 +284,15 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
             })
     }
 
-    // ---- Release health: the panel's rules (web/src/lib/health.ts) ----
-
-    private class Totals(val users: Long, val weekUsers: Long, val events: Map<String, LongArray>)
-    private class Share(val failed: Long, val of: Long) { val rate get() = if (of > 0) minOf(1.0, failed.toDouble() / of) else 0.0 }
-    private fun combine(rows: List<JsonObject>): Totals {
-        val events = mutableMapOf<String, LongArray>()
-        for (r in rows) for ((name, pair) in r.child("events").orEmpty()) {
-            val n = (pair as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.longOrNull } ?: continue
-            if (n.size == 2) events.getOrPut(name) { LongArray(2) }.let { it[0] += n[0]; it[1] += n[1] }
-        }
-        return Totals(rows.sumOf { it.long("users") }, rows.sumOf { it.long("weekUsers") }, events)
-    }
-    /** export_failed counts attempts in export_started; `$exception` has no attempt event. */
-    private fun attemptOf(event: String) = event.replace(Regex("(_failed|_timed_out)$"), "_started").takeIf { it != event }
-    private fun hasAttempts(event: String, vararg totals: Totals?) = attemptOf(event)?.let { attempt -> totals.any { it?.events?.containsKey(attempt) == true } } ?: false
-    private fun share(t: Totals, event: String, attempts: Boolean) = Share(t.events[event]?.get(1) ?: 0, if (attempts) t.events[attemptOf(event)]?.get(1) ?: 0 else t.users)
-    /** Better or worse only when the change is large (three points and half again, or down by 40%) and a two-proportion z-test reaches 2, with three people affected. */
-    private fun verdict(now: Share, before: Share?): String? {
-        if (before == null || maxOf(now.failed, before.failed) < 3) return null
-        val pooled = (now.failed + before.failed).toDouble() / (now.of + before.of)
-        val error = sqrt(pooled * (1 - pooled) * (1.0 / now.of + 1.0 / before.of)); val diff = now.rate - before.rate
-        if (error == 0.0 || error.isNaN() || abs(diff / error) < 2) return null
-        return if (diff >= 0.03 && now.rate >= before.rate * 1.5) "worse" else if (-diff >= 0.03 && now.rate <= before.rate * 0.6) "better" else null
-    }
-    private fun plainVersion(v: String) = Regex("\\(([\\d.]+)\\)\\s*$").find(v)?.groupValues?.get(1) ?: v.trim()
-    private val newestFirst = Comparator<String> { x, y ->
-        val a = x.split(Regex("\\D+")).filter { it.isNotEmpty() }.map { it.toLongOrNull() ?: 0 }; val b = y.split(Regex("\\D+")).filter { it.isNotEmpty() }.map { it.toLongOrNull() ?: 0 }
-        (0 until maxOf(a.size, b.size)).map { (b.getOrElse(it) { 0 }).compareTo(a.getOrElse(it) { 0 }) }.firstOrNull { it != 0 } ?: 0
-    }
-    private fun older(version: String, than: String) = newestFirst.compare(version, than) > 0
-
-    private class CrashTotals(val users: Long, val rate: Double?, val newIssues: Long, val url: String)
-    private fun crashTotals(rows: List<JsonObject>): CrashTotals {
-        val rated = rows.filter { (it["crashFreeUsers"] as? JsonPrimitive)?.doubleOrNull != null && it.long("users") > 0 }; val weight = rated.sumOf { it.long("users") }
-        return CrashTotals(rows.sumOf { it.long("users") }, if (weight > 0) rated.sumOf { it.num("crashFreeUsers") * it.long("users") } / weight else null,
-            rows.sumOf { it.long("newIssues") }, rows.maxByOrNull { it.long("users") }?.str("url").orEmpty())
-    }
-    private fun crashLine(rows: List<JsonObject>, v: String): JsonObject? {
-        val current = rows.filter { plainVersion(it.str("version")) == v }
-        if (current.isEmpty()) return null
-        val now = crashTotals(current)
-        val previous = rows.map { plainVersion(it.str("version")) }.filter { older(it, v) }.distinct().sortedWith(newestFirst)
-            .map { version -> version to crashTotals(rows.filter { plainVersion(it.str("version")) == version }) }.firstOrNull { (_, t) -> t.users >= MIN_PEOPLE && t.rate != null }
-        val rate = if (now.users >= MIN_PEOPLE) now.rate else null
-        fun crashed(t: CrashTotals) = Share(Math.round(t.users * (1 - (t.rate ?: 1.0))), t.users)
-        return o("people" to now.users, "crashFreeUsersPct" to pct(rate), "tooFewPeople" to (now.users < MIN_PEOPLE).takeIf { it },
-            "previous" to if (rate != null && previous != null) o("version" to previous.first, "crashFreeUsersPct" to pct(previous.second.rate), "people" to previous.second.users) else null,
-            "verdict" to if (rate != null && previous != null) verdict(crashed(now), crashed(previous.second)) else null, "newIssues" to now.newIssues, "url" to now.url)
-    }
-
-    private fun issueBrief(i: JsonObject, app: String?) = o("app" to app, "id" to i.str("shortId").ifEmpty { i.str("id") }, "title" to i.str("title"), "culprit" to i.str("culprit"), "level" to i.str("level"),
-        "unhandled" to (i.long("unhandled") == 1L).takeIf { it }, "status" to listOf(i.str("status"), i.str("substatus")).filter { it.isNotEmpty() }.joinToString("/"), "platform" to i.str("platform"),
-        "version" to i.str("version"), "firstSeen" to iso(i.long("firstSeen")), "lastSeen" to iso(i.long("lastSeen")), "people" to i.long("users"), "events" to i.long("events"), "url" to i.str("url"))
-
-    private fun health(versions: List<JsonObject>, crash: List<JsonObject>, issues: List<JsonObject>, platform: String, version: String): JsonObject? {
-        val v = plainVersion(version)
-        val mine = versions.filter { it.str("platform") == platform }; val current = mine.filter { it.str("version") == v }
-        val crashes = crashLine(crash.filter { it.str("platform") == platform }, v)
-        if (v.isEmpty() || (current.isEmpty() && crashes == null)) return null
-        val now = combine(current); val all = combine(mine.filter { it.str("version") == "" })
-        val previous = mine.map { it.str("version") }.filter { it.isNotEmpty() && older(it, v) }.distinct().sortedWith(newestFirst)
-            .firstOrNull { p -> combine(mine.filter { it.str("version") == p }).users >= MIN_PEOPLE }
-        val before = previous?.let { p -> combine(mine.filter { it.str("version") == p }) }
-        val lines = (now.events.keys + before?.events?.keys.orEmpty()).filter { failure.containsMatchIn(it) }.mapNotNull { event ->
-            val attempts = hasAttempts(event, now, before); val s = share(now, event, attempts)
-            if (s.of < MIN_PEOPLE) return@mapNotNull null
-            val was = before?.let { share(it, event, attempts) }?.takeIf { it.of >= MIN_PEOPLE }
-            if (s.failed == 0L && (was?.failed ?: 0L) == 0L) return@mapNotNull null
-            val attempt = attemptOf(event)
-            o("event" to event, "outOf" to if (attempts) "people who sent $attempt" else "people on the version", "people" to s.failed, "of" to s.of, "ratePct" to pct(s.rate),
-                "events" to (now.events[event]?.get(0) ?: 0L), "attempts" to if (attempts) now.events[attempt]?.get(0) else null,
-                "previous" to was?.let { o("people" to it.failed, "of" to it.of, "ratePct" to pct(it.rate)) }, "verdict" to verdict(s, was))
-        }.sortedWith(compareByDescending<JsonObject> { it.str("verdict") == "worse" }.thenByDescending { it.num("ratePct") })
-        return o("platform" to platform, "version" to v, "firstSeen" to iso(current.minOfOrNull { it.long("firstSeen") } ?: 0), "lastSeen" to iso(current.maxOfOrNull { it.long("lastSeen") } ?: 0),
-            "people" to if (current.isNotEmpty()) now.users else null, "peopleThisWeek" to if (current.isNotEmpty()) now.weekUsers else null,
-            "shareOfPlatformThisWeekPct" to if (current.isNotEmpty() && all.weekUsers > 0) pct(minOf(1.0, now.weekUsers.toDouble() / all.weekUsers)) else null,
-            "tooFewPeople" to (current.isNotEmpty() && now.users < MIN_PEOPLE).takeIf { it }, "previousVersion" to previous, "failures" to lines, "crashes" to crashes,
-            "newIssues" to issues.filter { it.str("platform") == platform && plainVersion(it.str("version")) == v }.sortedByDescending { it.long("users") }.take(5).map { issueBrief(it, null) })
-    }
-
     private fun releaseHealth(a: JsonObject): JsonElement {
         val app = requireApp(a); val id = app.long("id"); val platform = platform(a); val version = a.text("version"); val count = a.int("versions", 3, 1..10)
         val versions = log.versionStats(id); val crash = log.crashFree(id); val issues = log.issues(id, System.currentTimeMillis() - 120 * DAY)
         val platforms = (platform?.let(::listOf) ?: (versions.map { it.str("platform") } + crash.map { it.str("platform") }).distinct()).sortedBy(AppLog.platformKeys::indexOf)
         val releases = platforms.flatMap { p ->
-            val candidates = version?.let { listOf(plainVersion(it)) }
-                ?: (versions.filter { it.str("platform") == p && it.str("version").isNotEmpty() }.map { it.str("version") } + crash.filter { it.str("platform") == p }.map { plainVersion(it.str("version")) })
-                    .distinct().sortedWith(newestFirst).take(count)
-            candidates.mapNotNull { health(versions, crash, issues, p, it) }
+            val candidates = version?.let { listOf(Health.plainVersion(it)) }
+                ?: (versions.filter { it.str("platform") == p && it.str("version").isNotEmpty() }.map { it.str("version") } + crash.filter { it.str("platform") == p }.map { Health.plainVersion(it.str("version")) })
+                    .distinct().sortedWith(Health.newestFirst).take(count)
+            candidates.mapNotNull { Health.release(versions, crash, issues, p, it) }
         }
         return o("app" to app.str("slug"), "releases" to releases,
             "note" to if (releases.isEmpty()) "No PostHog or Sentry figures for ${version ?: "this app"}${platform?.let { " on $it" } ?: ""}." else "Rates are people, not events; rows need $MIN_PEOPLE people. Verdicts compare with the newest older version $MIN_PEOPLE people used.")
@@ -414,36 +304,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         val since = System.currentTimeMillis() - days * DAY
         val list = log.issues(app?.long("id"), since).filter { it.long("users") >= min && (platform == null || it.str("platform") == platform) && (status == null || it.str("status") == status) }
             .sortedByDescending { it.long("users") }
-        return o("since" to utcDay(since), "total" to list.size, "issues" to list.take(limit).map { issueBrief(it, names[it.long("appId")]) })
-    }
-
-    private class DayFailures { var people = 0L; var events = 0L; val by = mutableMapOf<String, Long>() }
-    /** Unusual days, as the app log finds them: at least 5 people, 2.5 times the 14-day median and twice the usual share of active people, after a week of history. */
-    private fun unusualDays(rows: List<JsonObject>, from: String): List<JsonObject> {
-        val active = mutableMapOf<String, Long>(); val failures = mutableMapOf<String, MutableMap<String, DayFailures>>()
-        for (r in rows) {
-            val event = r.str("event"); val people = r.long("users")
-            if (event == "\$active") { active.merge(r.str("day"), people, Long::plus); continue }
-            if (!failure.containsMatchIn(event)) continue
-            val d = failures.getOrPut(event) { mutableMapOf() }.getOrPut(r.str("day")) { DayFailures() }
-            d.people += people; d.events += r.long("count"); d.by.merge("${r.str("platform")} ${r.str("version")}".trim(), people, Long::plus)
-        }
-        val covered = active.keys.sorted(); val out = mutableListOf<JsonObject>()
-        for ((event, days) in failures) for (day in covered) {
-            if (day < from) continue
-            val today = days[day] ?: continue
-            if (today.people < 5) continue
-            val start = LocalDate.parse(day).minusDays(14).toString(); val prior = covered.filter { it >= start && it < day }
-            if (prior.size < 7) continue
-            val series = prior.map { days[it]?.people ?: 0L }.sorted(); val usual = if (series.size % 2 == 1) series[series.size / 2].toDouble() else (series[series.size / 2 - 1] + series[series.size / 2]) / 2.0
-            if (today.people < 2.5 * maxOf(usual, 1.0)) continue
-            val act = active[day] ?: 0L; val priorActive = prior.sumOf { active[it] ?: 0L }
-            val rate = if (act > 0) today.people.toDouble() / act else null; val usualRate = if (priorActive > 0) series.sum().toDouble() / priorActive else null
-            if (rate != null && usualRate != null && usualRate > 0 && rate < 2 * usualRate) continue
-            out += o("day" to day, "event" to event, "people" to today.people, "usualPeople" to Math.round(usual), "events" to today.events, "shareOfActivePct" to pct(rate), "usualSharePct" to pct(usualRate),
-                "mostlyOn" to today.by.entries.sortedByDescending { it.value }.take(2).map { o("platformVersion" to it.key, "people" to it.value) })
-        }
-        return out.sortedWith(compareByDescending<JsonObject> { it.str("day") }.thenByDescending { it.long("people") })
+        return o("since" to utcDay(since), "total" to list.size, "issues" to list.take(limit).map { Health.issueBrief(it, names[it.long("appId")]) })
     }
 
     private fun usage(a: JsonObject): JsonElement {
@@ -460,7 +321,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
                     .entries.sortedByDescending { it.value }.take(5).associate { it.key to it.value })
             },
             "failureTotals" to failures.groupBy { it.str("event") }.map { (e, l) -> o("event" to e, "events" to l.sumOf { it.long("count") }, "peopleDays" to l.sumOf { it.long("users") }) }.sortedByDescending { it.long("peopleDays") },
-            "unusualDays" to unusualDays(rows, from),
+            "unusualDays" to Health.unusualDays(rows, from),
             "about" to "activePeople: people active that day. failurePeople: per failure event, the people it hit that day, summed over versions (one person on two versions counts twice). Shows the top five events per day.")
     }
 
