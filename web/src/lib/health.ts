@@ -69,7 +69,9 @@ const hasAttempts = (event: string, ...totals: (Totals | null)[]) => attemptOf(e
 export type HealthLine = { event: string; label: string; attempts: boolean; now: Share; events: number; tries: number | null; before: Share | null; tone: "better" | "worse" | null }
 /** Sentry's view of a release: the share of its people who never crashed, next to the version before it, and the issues it introduced. */
 export type CrashLine = { users: number; rate: number | null; before: { version: string; rate: number; users: number } | null; tone: HealthLine["tone"]; newIssues: number; url: string }
-export type ReleaseHealth = { version: string; platforms: string[]; posthog: boolean; users: number; weekUsers: number; share: number | null; previous: string | null; lines: HealthLine[]; early: boolean; crash: CrashLine | null }
+/** Of the people who saw the paywall on a version (`$paywall`), the share who started a trial or bought (`$purchase`), next to the version before it. */
+export type ConversionLine = { now: Share; before: Share | null; tone: HealthLine["tone"] }
+export type ReleaseHealth = { version: string; platforms: string[]; posthog: boolean; users: number; weekUsers: number; share: number | null; previous: string | null; lines: HealthLine[]; early: boolean; crash: CrashLine | null; conversion?: ConversionLine | null }
 
 /**
  * Better or worse only when the change is large (three points and half again, or down by 40%) and unlikely to be chance:
@@ -108,7 +110,12 @@ export function releaseHealth(a: Analytics | undefined, appId: number, platforms
   }
   lines.sort((x, y) => Number(y.tone === "worse") - Number(x.tone === "worse") || y.now.rate - x.now.rate)
   const posthog = current.length > 0
-  return { version: v, platforms, posthog, users: now.users, weekUsers: now.weekUsers, share: posthog && all.weekUsers ? Math.min(1, now.weekUsers / all.weekUsers) : null, previous, lines: lines.slice(0, 4), early: posthog && now.users < MIN_PEOPLE, crash }
+  // Conversion rises when things go well, so the failure verdict reads the other way round.
+  const bought = (t: Totals): Share => { const failed = t.events.$purchase?.[1] ?? 0, of = t.events.$paywall?.[1] ?? 0; return { failed, of, rate: of ? Math.min(1, failed / of) : 0 } }
+  const sold = bought(now), soldBefore = before ? bought(before) : null
+  const flipped = (t: HealthLine["tone"]): HealthLine["tone"] => (t === "worse" ? "better" : t === "better" ? "worse" : null)
+  const conversion = sold.of >= MIN_PEOPLE ? { now: sold, before: soldBefore && soldBefore.of >= MIN_PEOPLE ? soldBefore : null, tone: soldBefore && soldBefore.of >= MIN_PEOPLE ? flipped(tone(sold, soldBefore)) : null } : null
+  return { version: v, platforms, posthog, users: now.users, weekUsers: now.weekUsers, share: posthog && all.weekUsers ? Math.min(1, now.weekUsers / all.weekUsers) : null, previous, lines: lines.slice(0, 4), early: posthog && now.users < MIN_PEOPLE, crash, conversion }
 }
 
 /** A release's Sentry figures over some platforms: people add up, the crash-free rate is weighted by them. */

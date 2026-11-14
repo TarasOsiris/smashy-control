@@ -8,6 +8,7 @@ import {
   acquisition, activitySeries, breakdown, currentPlan, customerHref, customerState, deviceName, eventLabel, firstSeen, isPaying, journey, lastActive, overview, platformName, posthogCustomerLink, sentryCustomerLink, sentryIssueLink, shortDate, utcDay,
   type Customer, type CustomerIssue, type CustomerLinks, type JourneyItem, type Session, atRisk } from "@/lib/customers"
 import { clock, dayLabel, money, number, plural, relative, time } from "@/lib/format"
+import { AdsSection } from "./reviews"
 import { isFailure } from "@/lib/health"
 import { useCustomer, useCustomers } from "@/lib/queries"
 import { useRoute } from "@/lib/router"
@@ -276,6 +277,7 @@ export function CustomersTab({ app }: { app: App }) {
     <div className="customers-tab">
       <LinkNote links={links} app={app} />
       <Overview list={customers} />
+      <AdsSection app={app} />
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <ToggleGroup type="single" variant="outline" size="sm" value={filter} onValueChange={(v) => v && setFilter(v as Filter)} aria-label="Show">
           <ToggleGroupItem value="paying">Paying {count("paying")}</ToggleGroupItem>

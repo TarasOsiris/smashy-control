@@ -1,0 +1,124 @@
+import { useState } from "react"
+import { MessageSquareReply, Star } from "lucide-react"
+import type { App } from "@/lib/applog"
+import { money, number, time } from "@/lib/format"
+import { stars, type AdsData, type Review } from "@/lib/insights"
+import { useAds, useReviews } from "@/lib/queries"
+import { cn } from "@/lib/utils"
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
+import { Skeleton } from "@/components/ui/skeleton"
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
+import { countryName, flag } from "./log"
+
+const STORE: Record<string, string> = { app_store: "App Store", play: "Google Play" }
+const PLATFORM: Record<string, string> = { ios: "App Store (iPhone and iPad)", mac: "Mac App Store" }
+type Filter = "all" | "low" | "mid" | "high"
+const FILTERS: Record<Filter, [string, (r: Review) => boolean]> = {
+  all: ["All", () => true], low: ["1–2 ★", (r) => r.rating <= 2], mid: ["3 ★", (r) => r.rating === 3], high: ["4–5 ★", (r) => r.rating >= 4],
+}
+
+/** Recent store reviews with low ratings counted, for the tab's label. */
+export function useLowReviews(app: App) {
+  const since = Date.now() - 30 * 86400000
+  return (useReviews(app.id).data?.reviews ?? []).filter((r) => r.appId === app.id && r.rating <= 2 && r.at >= since).length
+}
+
+/** Store ratings per platform and every review of the last six months, newest first. */
+export function ReviewsTab({ app }: { app: App }) {
+  const query = useReviews(app.id), [filter, setFilter] = useState<Filter>("all")
+  if (!query.data) return query.error ? <p role="alert" className="text-sm text-destructive">{query.error.message}</p> : <Skeleton className="h-48 rounded-lg" />
+  const summary = (query.data.summary ?? []).filter((s) => s.appId === app.id), reviews = (query.data.reviews ?? []).filter((r) => r.appId === app.id)
+  if (!summary.length && !reviews.length) return (
+    <Empty className="border"><EmptyHeader><EmptyTitle>No reviews yet</EmptyTitle>
+      <EmptyDescription>Ratings come from the public App Store listing and reviews from App Store Connect and Google Play, every six hours. Add the App Store ID or Play package in the app’s settings.</EmptyDescription></EmptyHeader></Empty>
+  )
+  const shown = reviews.filter(FILTERS[filter][1])
+  return (
+    <div className="reviews-tab grid gap-4">
+      {summary.length > 0 && (
+        <div className="grid gap-2 sm:grid-cols-2">
+          {summary.map((s) => (
+            <div key={s.platform} data-rating={s.platform} className="rating-card rounded-lg border bg-card px-4 py-3">
+              <div className="text-xs text-muted-foreground">{PLATFORM[s.platform] ?? s.platform} · {s.countries.length > 1 ? `${s.countries.length} storefronts` : s.countries.map(countryName).join("")}</div>
+              <div className="mt-1 flex items-baseline gap-2"><span className="text-2xl font-semibold tabular-nums">{s.rating !== null ? s.rating.toFixed(2) : "—"}</span>
+                <span className="text-amber-500" aria-hidden>{s.rating !== null && stars(s.rating)}</span><span className="text-sm text-muted-foreground">{number(s.count)} ratings</span></div>
+              {s.version && s.versionCount > 0 && <div className="mt-1 text-xs text-muted-foreground">Version {s.version}: {s.versionRating !== null ? `${s.versionRating.toFixed(2)} ★` : "—"} from {number(s.versionCount)} ratings</div>}
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <ToggleGroup type="single" variant="outline" size="sm" value={filter} onValueChange={(v) => v && setFilter(v as Filter)} aria-label="Ratings">
+          {(Object.keys(FILTERS) as Filter[]).map((f) => <ToggleGroupItem key={f} value={f}>{FILTERS[f][0]} {reviews.filter(FILTERS[f][1]).length}</ToggleGroupItem>)}
+        </ToggleGroup>
+      </div>
+      {shown.length ? (
+        <ul className="grid gap-2">
+          {shown.slice(0, 200).map((r) => (
+            <li key={`${r.store}-${r.id}`} data-review={r.id} className="review-item rounded-lg border bg-card px-4 py-3">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+                <span className={cn("tracking-tight", r.rating <= 2 ? "text-destructive" : "text-amber-500")} aria-label={`${r.rating} of 5 stars`}>{stars(r.rating)}</span>
+                {r.title && <strong className="font-medium">{r.title}</strong>}
+                {r.responded && <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><MessageSquareReply className="size-3.5" />Replied</span>}
+              </div>
+              {r.body && <p className="mt-1 text-sm whitespace-pre-line">{r.body}</p>}
+              <div className="mt-1 flex flex-wrap gap-x-3 text-xs text-muted-foreground">
+                <span>{time(r.at)}</span><span>{STORE[r.store] ?? r.store}</span>
+                {r.territory && <span>{flag(r.territory.slice(0, 2))} {countryName(r.territory.slice(0, 2))}</span>}
+                {!r.territory && r.language && <span>{r.language}</span>}
+                {r.version && <span>Version {r.version}</span>}
+              </div>
+            </li>
+          ))}
+        </ul>
+      ) : <p className="rounded-lg border px-4 py-6 text-center text-sm text-muted-foreground">No reviews match.</p>}
+      <p className="text-xs text-muted-foreground">App Store reviews don’t say which version they were written for; Google Play only lists text reviews from the last week.</p>
+    </div>
+  )
+}
+
+function AdRows({ rows, label, currency }: { rows: { key: string; name: string; sub?: string; spend: number; taps: number; installs: number; trials: number; paying: number; revenue: number; costPerTrial: number | null; costPerPaying: number | null }[]; label: string; currency: string }) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full min-w-[40rem] text-sm">
+        <thead className="text-left text-xs text-muted-foreground">
+          <tr><th className="py-1.5 pr-3 font-medium">{label}</th><th className="px-2 text-right font-medium">Spend</th><th className="px-2 text-right font-medium">Taps</th><th className="px-2 text-right font-medium">Installs</th>
+            <th className="px-2 text-right font-medium">Trials</th><th className="px-2 text-right font-medium">Paying</th><th className="px-2 text-right font-medium">Revenue</th><th className="px-2 text-right font-medium">Per trial</th><th className="pl-2 text-right font-medium">Per payer</th></tr>
+        </thead>
+        <tbody className="divide-y">
+          {rows.map((r) => (
+            <tr key={r.key} className="ad-row tabular-nums">
+              <td className="py-1.5 pr-3"><span className="font-medium">{r.name}</span>{r.sub && <span className="block text-xs text-muted-foreground">{r.sub}</span>}</td>
+              <td className="px-2 text-right">{money(r.spend, currency)}</td><td className="px-2 text-right">{number(r.taps)}</td><td className="px-2 text-right">{number(r.installs)}</td>
+              <td className="px-2 text-right">{number(r.trials)}</td><td className="px-2 text-right">{number(r.paying)}</td><td className="px-2 text-right">{money(r.revenue, "USD")}</td>
+              <td className="px-2 text-right">{r.costPerTrial !== null ? money(r.costPerTrial, currency) : "—"}</td><td className="pl-2 text-right">{r.costPerPaying !== null ? money(r.costPerPaying, currency) : "—"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+/** Apple Ads spend by campaign and keyword next to the trials, payers and revenue they brought (owner only). */
+export function AdsSection({ app }: { app: App }) {
+  const ads = useAds(app.id).data as AdsData | undefined, [level, setLevel] = useState<"campaigns" | "keywords">("campaigns")
+  if (!ads?.since || !ads.campaigns?.length) return null
+  const spend = ads.campaigns.reduce((n, c) => n + c.spend, 0), revenue = ads.campaigns.reduce((n, c) => n + c.revenue, 0)
+  const rows = level === "campaigns"
+    ? ads.campaigns.map((c) => ({ key: String(c.campaignId), name: c.campaign, sub: `${c.firstDay} – ${c.lastDay}`, ...c }))
+    : [...ads.keywords].sort((x, y) => y.spend - x.spend).slice(0, 40).map((k) => ({ key: `${k.campaignId}-${k.adGroupId}-${k.keywordId}`, name: k.keyword, sub: `${k.campaign} › ${k.adGroup}${k.matchType ? ` · ${k.matchType.toLowerCase()}` : ""}`, ...k }))
+  return (
+    <section className="ads-section mb-4 rounded-lg border bg-card p-4">
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <h3 className="flex items-center gap-1.5 font-semibold"><Star className="size-4 text-muted-foreground" />Apple Ads</h3>
+        <span className="text-sm text-muted-foreground">since {ads.since}: {money(spend, ads.currency)} spent, {money(revenue, "USD")} from the customers it brought</span>
+        <ToggleGroup type="single" variant="outline" size="sm" value={level} onValueChange={(v) => v && setLevel(v as typeof level)} aria-label="Group by" className="ml-auto">
+          <ToggleGroupItem value="campaigns">Campaigns</ToggleGroupItem><ToggleGroupItem value="keywords">Keywords</ToggleGroupItem>
+        </ToggleGroup>
+      </div>
+      <AdRows rows={rows} label={level === "campaigns" ? "Campaign" : "Keyword"} currency={ads.currency} />
+      <p className="mt-2 text-xs text-muted-foreground">Customers are matched by their Apple Search Ads attribution ({number(ads.customers.matched)} of {number(ads.customers.attributed)} attributed customers since the first ad day). Revenue is what they paid so far, before store fees.</p>
+    </section>
+  )
+}

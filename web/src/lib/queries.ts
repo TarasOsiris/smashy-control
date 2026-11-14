@@ -3,6 +3,7 @@ import { api } from "./api"
 import type { App, AppsData, Change, CustomerEvent, Purchase, Release, ReleaseEvent } from "./applog"
 import type { CustomerData, CustomersData } from "./customers"
 import type { Analytics } from "./health"
+import type { AdsData, ReviewsData } from "./insights"
 import { useSession } from "./session"
 
 export type Container = { uuid: string; name: string }
@@ -47,6 +48,15 @@ export function useCustomers(app: number, enabled = true) {
 }
 export function useCustomer(app: number, id: string | null) {
   return useQuery({ queryKey: ["customer", app, id], enabled: !!id, queryFn: () => api<CustomerData>(`/api/customer?app=${app}&id=${encodeURIComponent(id ?? "")}`) })
+}
+
+/** Store reviews and ratings (every app, or one); they change every few hours. */
+export function useReviews(app?: number) {
+  return useQuery({ queryKey: ["reviews", app ?? "all"], refetchInterval: 600000, queryFn: () => api<ReviewsData>(`/api/reviews${app ? `?app=${app}` : ""}`) })
+}
+/** Apple Ads spend of an app, joined with the customers it brought (owner only). */
+export function useAds(app: number, enabled = true) {
+  return useQuery({ queryKey: ["ads", app], enabled, refetchInterval: 600000, queryFn: () => api<AdsData>(`/api/ads?app=${app}`) })
 }
 
 export function useProjects(refetchInterval: number | false = false, enabled = true) {

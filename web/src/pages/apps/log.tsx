@@ -297,6 +297,15 @@ export function HealthDetails({ h, app }: { h: ReleaseHealth; app: App }) {
       </div>}
       {h.crash && <CrashRow crash={h.crash} version={h.version} />}
       {h.lines.length > 0 && <ul className="grid gap-1" aria-label={`Failures on ${h.version}`}>{h.lines.map((l) => <HealthRow key={l.event} line={l} health={h} />)}</ul>}
+      {h.conversion && (
+        <div className="conversion-line flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+          <Hint tip={`Of the ${number(h.conversion.now.of)} people who saw the paywall on ${h.version}, the share who started a trial or bought (PostHog).`}><span className="font-medium">Paywall to purchase</span></Hint>
+          <span className="tabular-nums">{percent(h.conversion.now.rate)} <span className="text-xs text-muted-foreground">· {number(h.conversion.now.failed)} of {number(h.conversion.now.of)} who saw it</span></span>
+          {h.conversion.before && h.previous && <span className="text-xs tabular-nums text-muted-foreground">{h.previous}: {percent(h.conversion.before.rate)}</span>}
+          {h.conversion.tone === "better" && <span className="inline-flex items-center gap-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-300"><ArrowUp className="size-3.5" />better</span>}
+          {h.conversion.tone === "worse" && <span className="inline-flex items-center gap-0.5 text-xs font-medium text-destructive"><ArrowDown className="size-3.5" />worse</span>}
+        </div>
+      )}
       {h.early && <p className="text-xs text-muted-foreground">Failure rates show once {MIN_PEOPLE} people use this version.</p>}
     </div>
   )

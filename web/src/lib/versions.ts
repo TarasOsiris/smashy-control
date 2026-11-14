@@ -90,7 +90,7 @@ export type Kpi = { key: string; label: string; value: number | null; format: "m
 const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10)
 /** Subscription snapshots the purchases import may carry (MRR, active subscriptions and trials), newest day that has them. */
 type Snapshot = Purchase & { mrr?: number | null; actives?: number | null; activeTrials?: number | null }
-export type Rating = { store: string; average: number | null; count: number | null }
+export type Rating = { label: string; average: number | null; count: number | null }
 
 /**
  * How an app is doing at a glance: revenue and new subscribers over the last seven days against the seven before,
@@ -114,7 +114,7 @@ export function appKpis(data: AppsData, app: App, analytics?: Analytics, ratings
     kpis.push({ key: "subscriptions", label: "New subscribers, 7 days", value: sum(week, "subscriptions"), format: "number", note: `${sum(week, "trials")} trials started` })
   }
   const rated = ratings.filter((r) => r.average != null && (r.count ?? 0) > 0).sort((x, y) => (y.count ?? 0) - (x.count ?? 0))[0]
-  if (rated) kpis.push({ key: "rating", label: `Rating, ${STORES[rated.store] ?? rated.store}`, value: rated.average, format: "rating", note: `${rated.count} ratings` })
+  if (rated) kpis.push({ key: "rating", label: `Rating, ${rated.label}`, value: rated.average, format: "rating", note: `${rated.count} ratings` })
   for (const p of app.platformKeys) {
     const live = liveVersion(data, app, p)
     const crash = live ? releaseHealth(analytics, app.id, [p], live.version)?.crash : null

@@ -61,7 +61,7 @@ describe("versions", () => {
     const day = (ago: number) => new Date(now - ago * D).toISOString().slice(0, 10)
     const p = (ago: number, revenue: number, extra: Record<string, unknown> = {}) => ({ appId: 1, day: day(ago), currency: "USD", revenue, transactions: 1, subscriptions: 1, trials: 2, refunds: 0, expired: 0, cancellations: null, incomplete: 0, ...extra })
     const d = data({ purchases: [p(0, 30, { mrr: 150, actives: 40, activeTrials: 3 }), p(3, 20), p(8, 25), p(30, 5, { mrr: 100, actives: 30 })] as AppsData["purchases"] })
-    const kpis = Object.fromEntries(appKpis(d, app, undefined, [{ store: "app_store", average: 4.6, count: 120 }], now).map((k) => [k.key, k]))
+    const kpis = Object.fromEntries(appKpis(d, app, undefined, [{ label: "App Store", average: 4.6, count: 120 }], now).map((k) => [k.key, k]))
     expect(kpis.mrr).toMatchObject({ value: 150, change: 0.5 })
     expect(kpis.actives).toMatchObject({ value: 40, note: "and 3 in a trial" })
     expect(kpis.revenue).toMatchObject({ value: 50, change: 1 })
@@ -106,5 +106,55 @@ describe("app page tabs", () => {
     expect(document.querySelector('[data-version="ios-1.11"]')).toHaveTextContent(/1\.11.*Live/)
     // Headline figures sit above the tabs: last week's revenue from the purchases import.
     expect(document.querySelector('[data-kpi="revenue"]')).toHaveTextContent(/Revenue, last 7 days\$50\.94/)
+  })
+})
+
+describe("reviews, ads, uptime and conversion", () => {
+  const review = (id: string, rating: number, extra: Record<string, unknown> = {}) => ({ appId: 1, store: "app_store", id, at: Date.now() - 86400000, rating, title: `Title ${id}`, body: `Body ${id}`, territory: "USA", language: "", version: "", responded: false, ...extra })
+  const reviews = { reviews: [review("a", 5), review("b", 1, { responded: true }), review("c", 2, { store: "play", territory: "", language: "de", version: "0.1.18", title: "" })], ratings: [],
+    summary: [{ appId: 1, platform: "ios", day: "2026-11-14", count: 120, rating: 4.62, version: "1.11", versionCount: 30, versionRating: 4.4, countries: ["US", "UA"] }] }
+  const ads = { since: "2026-10-15", currency: "USD", revenueCurrency: "USD", customers: { attributed: 9, sinceFirstAdDay: 8, matched: 6 },
+    campaigns: [{ campaignId: 1, campaign: "Captions Bro US", firstDay: "2026-10-15", lastDay: "2026-11-13", spend: 120, currency: "USD", impressions: 9000, taps: 400, installs: 80, totalInstalls: 90, customers: 6, trials: 6, paying: 3, revenue: 119.94, costPerTrial: 20, costPerPaying: 40 }],
+    adGroups: [], keywords: [{ campaignId: 1, campaign: "Captions Bro US", adGroupId: 2, adGroup: "Exact", keywordId: 3, keyword: "subtitles", matchType: "EXACT", spend: 80, currency: "USD", impressions: 5000, taps: 250, installs: 50, totalInstalls: 55, customers: 4, trials: 4, paying: 2, revenue: 79.96, costPerTrial: 20, costPerPaying: 40 }] }
+
+  it("shows ratings, low-rated reviews and the rating in the headline figures", async () => {
+    mockApi((path) => path.startsWith("/api/reviews") ? reviews : routes()(path))
+    await renderApp("#apps?app=captions-bro&tab=reviews")
+    const user = userEvent.setup()
+    expect(await screen.findByRole("tab", { name: /Reviews\s*2/ })).toHaveAttribute("aria-selected", "true")
+    expect(await waitFor(() => { const c = document.querySelector('[data-rating="ios"]'); expect(c).not.toBeNull(); return c })).toHaveTextContent(/App Store.*2 storefronts.*4\.62.*120 ratings.*Version 1\.11: 4\.40 ★ from 30 ratings/)
+    expect(document.querySelector('[data-kpi="rating"]')).toHaveTextContent(/Rating, App Store4\.6 ★120 ratings/)
+    await user.click(screen.getByRole("radio", { name: /1–2 ★ 2/ }))
+    const shown = [...document.querySelectorAll(".review-item")].map((r) => r.textContent)
+    expect(shown).toHaveLength(2)
+    expect(shown[0]).toMatch(/★☆☆☆☆.*Title b.*Replied.*Body b.*App Store.*United States/)
+    expect(shown[1]).toMatch(/★★☆☆☆.*Body c.*Google Play.*de.*Version 0\.1\.18/)
+  })
+
+  it("puts Apple Ads spend next to the customers it brought, by campaign and keyword", async () => {
+    mockApi((path) => path.startsWith("/api/ads") ? ads : routes()(path))
+    await renderApp("#apps?app=captions-bro&tab=customers")
+    const section = await waitFor(() => { const s = document.querySelector(".ads-section"); expect(s).not.toBeNull(); return s as HTMLElement })
+    expect(section).toHaveTextContent(/since 2026-10-15: \$120\.00 spent, \$119\.94 from the customers it brought/)
+    expect(section.querySelector(".ad-row")).toHaveTextContent(/Captions Bro US.*\$120\.00.*400.*80.*6.*3.*\$119\.94.*\$20\.00.*\$40\.00/)
+    await userEvent.setup().click(within(section).getByRole("radio", { name: "Keywords" }))
+    expect(section.querySelector(".ad-row")).toHaveTextContent(/subtitles.*Captions Bro US › Exact · exact.*\$80\.00/)
+  })
+
+  it("lists website uptime with failures first and certificates about to expire", async () => {
+    mockApi((path) => path === "/api/monitoring" ? { metrics: [], incidents: [], alerts: true, appAlerts: true, weeklyDigest: true, health: [], errors: [],
+      uptime: [{ uuid: "site", url: "https://captionsbro.app/", lastCheck: Date.now(), ok: true, status: 200, error: "", certDays: 9, checks: 720, succeeded: 720, successPct: 100, medianMs: 180 },
+        { uuid: "bot", url: "https://bot.example/", lastCheck: Date.now(), ok: false, status: 502, error: "HTTP 502", certDays: 60, checks: 720, succeeded: 700, successPct: 97.2, medianMs: 300 }] } : routes()(path))
+    await renderApp("#monitoring")
+    const rows = await waitFor(() => { const r = [...document.querySelectorAll(".uptime-row")]; expect(r).toHaveLength(2); return r.map((x) => x.textContent) })
+    expect(rows[0]).toMatch(/bot\.example.*HTTP 502.*97\.2% up.*300 ms.*certificate 60 days/)
+    expect(rows[1]).toMatch(/captionsbro\.app.*HTTP 200.*100% up.*180 ms.*certificate 9 days/)
+  })
+
+  it("compares paywall-to-purchase conversion with the version before, higher being better", async () => {
+    const { releaseHealth } = await import("@/lib/health")
+    const row = (version: string, users: number, paywall: [number, number], purchase: [number, number]) => ({ appId: 1, platform: "ios", version, firstSeen: 1, lastSeen: 2, users, weekUsers: users, events: { $paywall: paywall, $purchase: purchase } })
+    const a = { versions: [row("", 2000, [0, 0], [0, 0]), row("1.1", 900, [600, 400], [10, 8]), row("1.2", 1000, [700, 420], [40, 34])], days: [] } as unknown as Analytics
+    expect(releaseHealth(a, 1, ["ios"], "1.2")!.conversion).toMatchObject({ now: { failed: 34, of: 420 }, before: { failed: 8, of: 400 }, tone: "better" })
   })
 })

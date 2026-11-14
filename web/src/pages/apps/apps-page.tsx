@@ -20,6 +20,9 @@ import { CustomersTab } from "./customers"
 import { DailyLog, LogToolbar } from "./log"
 import { KpiStrip, TestingTab, VersionsTab } from "./versions"
 import { testingQueue } from "@/lib/versions"
+import { ratingsFor } from "@/lib/insights"
+import { useReviews } from "@/lib/queries"
+import { ReviewsTab, useLowReviews } from "./reviews"
 import { useState } from "react"
 
 function RefreshButton() {
@@ -126,8 +129,8 @@ function AppDetail({ app, data }: { app: App; data: AppsData }) {
   const { platform, view, set } = useLogParams(app.platformKeys), ids = new Set([app.id]), analytics = useAnalytics().data
   // Everyone sees the log, versions and the testing queue; only the owner sees the app's customers.
   const asked = params.get("tab") ?? "log"
-  const tab = asked === "versions" || asked === "testing" || (isOwner && asked === "customers") ? asked : "log"
-  const waiting = testingQueue(data, app).length
+  const tab = asked === "versions" || asked === "testing" || asked === "reviews" || (isOwner && asked === "customers") ? asked : "log"
+  const waiting = testingQueue(data, app).length, low = useLowReviews(app), ratings = ratingsFor(useReviews(app.id).data, app.id)
   const customers = useCustomers(app.id, isOwner).data?.customers
   const paying = customers?.filter(isPaying).length
   const actions = (
@@ -149,17 +152,19 @@ function AppDetail({ app, data }: { app: App; data: AppsData }) {
   return (
     <>
       <PageHeader title={app.name} icon={<AppIcon app={app} className="size-11" />} actions={actions} />
-      <KpiStrip app={app} data={data} analytics={analytics} />
+      <KpiStrip app={app} data={data} analytics={analytics} ratings={ratings} />
       <Tabs value={tab} onValueChange={(t) => navigate(href("apps", { app: app.slug, tab: t === "log" ? undefined : t }))} className="gap-4">
         <TabsList variant="line" aria-label={`${app.name} sections`}>
           <TabsTrigger value="log">Log</TabsTrigger>
           <TabsTrigger value="versions">Versions</TabsTrigger>
           <TabsTrigger value="testing">Testing{waiting > 0 && <span className="text-xs tabular-nums text-muted-foreground">{waiting}</span>}</TabsTrigger>
+          <TabsTrigger value="reviews">Reviews{low > 0 && <span className="text-xs tabular-nums text-destructive" title="1–2 star reviews in the last 30 days">{low}</span>}</TabsTrigger>
           {isOwner && <TabsTrigger value="customers">Customers{paying !== undefined && <span className="text-xs tabular-nums text-muted-foreground">{paying}</span>}</TabsTrigger>}
         </TabsList>
         <TabsContent value="log">{log}</TabsContent>
         <TabsContent value="versions"><VersionsTab app={app} data={data} analytics={analytics} /></TabsContent>
         <TabsContent value="testing"><TestingTab app={app} data={data} /></TabsContent>
+        <TabsContent value="reviews"><ReviewsTab app={app} /></TabsContent>
         {isOwner && <TabsContent value="customers"><CustomersTab app={app} /></TabsContent>}
       </Tabs>
     </>

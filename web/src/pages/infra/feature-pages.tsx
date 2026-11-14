@@ -1,3 +1,4 @@
+import type { Uptime } from "@/lib/insights"
 import { useState, type FormEvent } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { CircleAlert, Download, ShieldCheck } from "lucide-react"
@@ -38,7 +39,9 @@ export function OperationsPage() {
 }
 
 type Sample = { at: number; cpu: number; memory: number; disk: number }
-type Monitoring = { metrics: Sample[]; incidents: { detail: string; at: number; resolved: number | null }[]; alerts: boolean; appAlerts: boolean; weeklyDigest: boolean; health: { uuid: string; healthy: number; samples: number }[]; errors: { uuid: string; count: number }[] }
+type Monitoring = { uptime?: Uptime[]; metrics: Sample[]; incidents: { detail: string; at: number; resolved: number | null }[]; alerts: boolean; appAlerts: boolean; weeklyDigest: boolean; health: { uuid: string; healthy: number; samples: number }[]; errors: { uuid: string; count: number }[] }
+
+const host = (url: string) => { try { return new URL(url).host } catch { return url } }
 
 function Sparkline({ samples, metric }: { samples: Sample[]; metric: keyof Omit<Sample, "at"> }) {
   if (!samples.length) return <p className="text-sm text-muted-foreground">Waiting for the host collector.</p>
@@ -86,8 +89,24 @@ export function MonitoringPage() {
           {d.incidents.length ? d.incidents.map((i, n) => <div key={n} className="flex flex-wrap justify-between gap-2 border-b pb-2 text-sm last:border-0"><span>{i.detail}</span><span className="text-muted-foreground">{i.resolved ? `Recovered ${time(i.resolved)}` : `Open since ${time(i.at)}`}</span></div>) : <p className="text-sm text-muted-foreground">No incidents.</p>}
         </CardContent>
       </Card>
+      <Card className="mb-6">
+        <CardHeader><CardTitle>Website uptime · 24 hours</CardTitle><CardDescription>Every public URL fetched from this server every two minutes: the answer, how fast, and when its certificate expires. Three failures in a row open an incident.</CardDescription></CardHeader>
+        <CardContent className="grid gap-2">
+          {d.uptime?.length ? [...d.uptime].sort((x, y) => Number(x.ok) - Number(y.ok) || x.successPct - y.successPct).map((u) => (
+            <div key={u.uuid} data-uptime={u.uuid} className="uptime-row flex flex-wrap items-center justify-between gap-2 border-b pb-2 text-sm last:border-0">
+              <span className="min-w-0"><span className="font-medium">{names(u.uuid)}</span> <a href={u.url} target="_blank" rel="noopener noreferrer" className="text-muted-foreground hover:underline">{host(u.url)}</a></span>
+              <span className="flex flex-wrap items-center gap-x-3 text-muted-foreground tabular-nums">
+                <span className={u.ok ? "text-emerald-700 dark:text-emerald-300" : "font-medium text-destructive"}>{u.ok ? `HTTP ${u.status}` : u.error || `HTTP ${u.status}`}</span>
+                <span>{u.successPct.toFixed(u.successPct >= 99.95 ? 0 : 1)}% up</span>
+                {u.medianMs !== null && <span>{number(u.medianMs)} ms</span>}
+                {u.certDays !== null && <span className={u.certDays < 14 ? "font-medium text-destructive" : ""}>certificate {u.certDays} days</span>}
+              </span>
+            </div>
+          )) : <p className="text-sm text-muted-foreground">Waiting for the host’s first uptime checks.</p>}
+        </CardContent>
+      </Card>
       <Card>
-        <CardHeader><CardTitle>Runtime health · 24 hours</CardTitle><CardDescription>Sampled from Coolify every minute; not external uptime.</CardDescription></CardHeader>
+        <CardHeader><CardTitle>Runtime health · 24 hours</CardTitle><CardDescription>Sampled from Coolify every minute: whether each container runs and is healthy.</CardDescription></CardHeader>
         <CardContent className="grid gap-2">
           {d.health.length ? d.health.map((h) => (
             <div key={h.uuid} className="flex flex-wrap justify-between gap-2 border-b pb-2 text-sm last:border-0">
