@@ -24,7 +24,10 @@ class AppLog(private val db: Store) {
         val stores = setOf("app_store", "testflight", "play", "direct")
         /** Customer events from RevenueCat: what happened to one subscriber or buyer. */
         val customerKinds = setOf("trial", "new", "conversion", "renewal", "purchase", "cancel", "resume", "billing", "expire", "trial_end", "refund")
-        private val imports = listOf("commits", "releases", "purchases", "analytics", "sentry", "portraits")
+        private val imports = listOf("commits", "releases", "purchases", "analytics", "sentry", "portraits", "reviews", "uptime", "ads")
+        /** RevenueCat subscription metrics per day: import field → column and type. */
+        private val subscriptionColumns = linkedMapOf("mrr" to ("mrr" to "REAL"), "actives" to ("actives" to "INTEGER"), "activeTrials" to ("active_trials" to "INTEGER"),
+            "trialConversions" to ("trial_conversions" to "INTEGER"), "completedTrials" to ("completed_trials" to "INTEGER"), "newCustomers" to ("new_customers" to "INTEGER"))
         /** RevenueCat customer states of portrayed customers; "purchase" is a one-time buyer without a subscription. */
         private val portraitStatuses = setOf("active", "trialing", "in_grace_period", "in_billing_retry", "expired", "purchase")
         private val customerId = Regex("[A-Za-z0-9$:._@+-]{1,200}")
@@ -138,6 +141,9 @@ class AppLog(private val db: Store) {
         val purchaseColumns = db.rows("PRAGMA table_info(app_purchases)").map { it.str("name") }
         if ("expired" !in purchaseColumns) db.execute("ALTER TABLE app_purchases ADD COLUMN expired INTEGER NOT NULL DEFAULT 0")
         if ("set_to_cancel" !in purchaseColumns) db.execute("ALTER TABLE app_purchases ADD COLUMN set_to_cancel INTEGER")
+        // Subscription metrics, NULL until an import carries them: MRR, active paid subscriptions and active trials are each day's
+        // snapshot; trial conversions and completed trials belong to the day the trials started; new customers are first seen that day.
+        for ((column, type) in subscriptionColumns.values) if (column !in purchaseColumns) db.execute("ALTER TABLE app_purchases ADD COLUMN $column $type")
         // PostHog usage: per app version (people, and failure and attempt events with the people they happened to) and per day.
         db.execute("CREATE TABLE IF NOT EXISTS app_versions(app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, platform TEXT NOT NULL, version TEXT NOT NULL, first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL, users INTEGER NOT NULL, week_users INTEGER NOT NULL, events TEXT NOT NULL DEFAULT '{}', updated INTEGER NOT NULL, PRIMARY KEY(app_id, platform, version))")
         db.execute("CREATE TABLE IF NOT EXISTS app_usage_days(app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, day TEXT NOT NULL, platform TEXT NOT NULL, version TEXT NOT NULL, event TEXT NOT NULL, count INTEGER NOT NULL, users INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(app_id, day, platform, version, event))")
@@ -318,7 +324,10 @@ class AppLog(private val db: Store) {
     fun storeIds(): List<JsonObject> = db.rows("SELECT id, slug, asc_id, play_package, appcast, repos, sentry FROM apps")
         .map { obj("id" to it.long("id"), "slug" to it.str("slug"), "ascId" to it.str("asc_id"), "playPackage" to it.str("play_package"), "appcast" to it.str("appcast"), "repos" to split(it.str("repos")), "sentry" to split(it.str("sentry"))) }
 
-    /** Daily purchase figures from RevenueCat; days are re-imported while they are incomplete. */
+    /**
+     * Daily purchase figures from RevenueCat; days are re-imported while they are incomplete. Subscription metrics (MRR, active
+     * subscriptions and trials, trial conversions, new customers) are optional: a day keeps its stored ones when an import has none.
+     */
     fun importPurchases(value: JsonObject): Int {
         val appId = value.long("app")
         if (db.rows("SELECT id FROM apps WHERE id=?", appId).isEmpty()) throw NoSuchElementException("App not found.")
@@ -326,6 +335,13 @@ class AppLog(private val db: Store) {
         val days = (value["days"] as? JsonArray).orEmpty().map { it.jsonObject }
         require(days.size <= 400) { "Too many days in one import." }
         fun count(d: JsonObject, key: String) = ((d[key] as? JsonPrimitive)?.doubleOrNull ?: 0.0).also { require(it.isFinite() && it >= 0) { "Invalid $key." } }
+        fun metric(d: JsonObject, key: String): Any? {
+            val v = d[key]; if (v == null || v is JsonNull) return null
+            val n = (v as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull
+            require(n != null && n.isFinite() && n in 0.0..1_000_000_000.0) { "Invalid $key." }
+            return if (key == "mrr") n else n.toLong()
+        }
+        val metrics = subscriptionColumns.entries.toList()
         val now = System.currentTimeMillis()
         stamp("purchases")
         return db.atomic {
@@ -333,11 +349,13 @@ class AppLog(private val db: Store) {
                 val date = d.str("day"); require(day.matches(date)) { "Invalid day." }
                 val setToCancel = (d["setToCancel"] as? JsonPrimitive)?.longOrNull?.also { require(it >= 0) { "Invalid setToCancel." } }
                 // A day's "set to cancel" snapshot survives later imports that do not carry one.
-                db.execute("INSERT INTO app_purchases(app_id,day,currency,revenue,transactions,subscriptions,trials,refunds,incomplete,updated,expired,set_to_cancel) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) " +
+                val columns = metrics.map { it.value.first }
+                db.execute("INSERT INTO app_purchases(app_id,day,currency,revenue,transactions,subscriptions,trials,refunds,incomplete,updated,expired,set_to_cancel,${columns.joinToString(",")}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?${",?".repeat(columns.size)}) " +
                     "ON CONFLICT(app_id,day) DO UPDATE SET currency=excluded.currency, revenue=excluded.revenue, transactions=excluded.transactions, subscriptions=excluded.subscriptions, trials=excluded.trials, refunds=excluded.refunds, " +
-                    "incomplete=excluded.incomplete, updated=excluded.updated, expired=excluded.expired, set_to_cancel=COALESCE(excluded.set_to_cancel, app_purchases.set_to_cancel)",
+                    "incomplete=excluded.incomplete, updated=excluded.updated, expired=excluded.expired, set_to_cancel=COALESCE(excluded.set_to_cancel, app_purchases.set_to_cancel)" +
+                    columns.joinToString("") { ", $it=COALESCE(excluded.$it, app_purchases.$it)" },
                     appId, date, currency, count(d, "revenue"), count(d, "transactions").toLong(), count(d, "subscriptions").toLong(), count(d, "trials").toLong(), count(d, "refunds").toLong(),
-                    if ((d["incomplete"] as? JsonPrimitive)?.booleanOrNull == true) 1 else 0, now, count(d, "expired").toLong(), setToCancel)
+                    if ((d["incomplete"] as? JsonPrimitive)?.booleanOrNull == true) 1 else 0, now, count(d, "expired").toLong(), setToCancel, *metrics.map { metric(d, it.key) }.toTypedArray())
             }
         }
     }
@@ -380,9 +398,12 @@ class AppLog(private val db: Store) {
     /**
      * Daily purchase figures. RevenueCat has no daily cancellation chart, so cancellations (auto-renew turned off) are
      * estimated from consecutive days' "set to cancel" snapshots: the change in that count plus the subscriptions that expired.
+     * `mrr`, `actives` (active paid subscriptions) and `activeTrials` are that day's snapshot, so a period takes its last day's
+     * value rather than a sum; `trialConversions` and `completedTrials` count the trials that started that day; null when not imported.
      */
     fun purchases(app: Long?): List<JsonObject> {
-        val sql = "SELECT app_id appId, day, currency, revenue, transactions, subscriptions, trials, refunds, expired, set_to_cancel setToCancel, incomplete FROM app_purchases ${if (app == null) "" else "WHERE app_id=?"} ORDER BY app_id, day LIMIT 5000"
+        val sql = "SELECT app_id appId, day, currency, revenue, transactions, subscriptions, trials, refunds, expired, set_to_cancel setToCancel, incomplete, " +
+            "mrr, actives, active_trials activeTrials, trial_conversions trialConversions, completed_trials completedTrials, new_customers newCustomers FROM app_purchases ${if (app == null) "" else "WHERE app_id=?"} ORDER BY app_id, day LIMIT 5000"
         val rows = if (app == null) db.rows(sql) else db.rows(sql, app)
         val previous = mutableMapOf<Long, JsonObject>()
         return rows.map { row ->
@@ -438,9 +459,11 @@ class AppLog(private val db: Store) {
 
     /**
      * PostHog usage collected by the host for one app: every version seen on each platform in the last 90 days (people
-     * using it, people this week, and per failure or attempt event its count and the people it happened to), with
-     * platform totals under an empty version, and per day each failure event by platform and version (events and people)
-     * with the people active per platform (event `$active`, empty version).
+     * using it, people this week, and per failure, attempt or conversion event its count and the people it happened to), with
+     * platform totals under an empty version, and per day each failure and conversion event by platform and version (events
+     * and people) with the people active per platform (event `$active`, empty version). Conversion events are the apps' own
+     * paywall and purchase events plus `$paywall` (people who saw a paywall) and `$purchase` (people who started a trial or
+     * bought), counted once per person across the apps' differently named events.
      * Versions upsert; days are refreshed in place, so days the host no longer re-reads keep their figures.
      */
     fun importAnalytics(value: JsonObject): Int {

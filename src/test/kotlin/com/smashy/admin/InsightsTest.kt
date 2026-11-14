@@ -1,0 +1,207 @@
+package com.smashy.admin
+
+import io.ktor.client.request.*
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.*
+import io.ktor.server.testing.testApplication
+import kotlinx.serialization.json.*
+import org.junit.jupiter.api.Test
+import kotlin.test.*
+
+class InsightsTest {
+    private val ownerPassword = "owner password for test only"
+    private val memberPassword = "partner password for tests"
+    private class Projects : ProjectControl {
+        override suspend fun projects(force: Boolean) = obj("resources" to emptyList<String>(), "groups" to emptyList<String>())
+        override suspend fun action(uuid: String, action: String) {}
+        override suspend fun logs(uuid: String, container: String) = ""
+    }
+    private class Bot : BotControl {
+        var alerts = mutableListOf<String>()
+        override suspend fun overview() = obj(); override suspend fun decide(id: Long, decision: String) = obj()
+        override suspend fun backup() = byteArrayOf(); override suspend fun operatorAlert(text: String) { alerts += text }
+    }
+    private fun captions(log: AppLog) = log.apps().first { it.str("name") == "Captions Bro" }.long("id")
+    private val today get() = java.time.LocalDate.now(java.time.ZoneOffset.UTC).toString()
+    private fun review(store: String, id: String, at: Long, rating: Int, vararg extra: Pair<String, Any?>) = obj("store" to store, "id" to id, "at" to at, "rating" to rating, *extra)
+
+    @Test fun `reviews upsert by store and id and ratings keep a daily snapshot per storefront`() {
+        Store(":memory:").use { db ->
+            val log = AppLog(db); val insights = Insights(db); val app = captions(log); val now = System.currentTimeMillis()
+            db.setting("import_reviews_at", "1")
+            val first = insights.importReviews(obj("app" to app, "reviews" to listOf(
+                review("app_store", "00000193-9512-c803", now - 86_400_000, 5, "title" to " Great ", "body" to "Love the captions", "territory" to "ukr", "responded" to false),
+                review("play", "gp:AOqpTOE", now - 3_600_000, 2, "body" to "Export crashes", "language" to "uk", "version" to "0.1.18", "responded" to true),
+                // Rejected rows: unknown store, no stars, a date far in the future, an ID with spaces, an old review outside the read window.
+                review("amazon", "x1", now, 5), review("play", "x2", now, 0), review("play", "x3", now + 3 * 86_400_000, 4), review("play", "bad id", now, 4),
+                review("play", "old", now - 200L * 86_400_000, 3, "body" to "Long ago"),
+            ), "ratings" to listOf(
+                obj("platform" to "ios", "country" to "us", "day" to today, "rating" to 4.5, "count" to 10, "version" to "1.11", "versionRating" to 4.0, "versionCount" to 2),
+                obj("platform" to "ios", "country" to "ua", "day" to today, "rating" to 5, "count" to 30, "version" to "1.11", "versionRating" to 5, "versionCount" to 6),
+                obj("platform" to "mac", "country" to "us", "day" to today, "rating" to 0, "count" to 0, "version" to "1.11", "versionRating" to 0, "versionCount" to 0),
+                obj("platform" to "android", "country" to "us", "day" to today, "rating" to 4, "count" to 1),
+            )))
+            assertEquals(6, first)
+            assertTrue(log.importTimes().long("reviews") > now - 60_000)
+            // An edited review and a new developer response update in place; the version survives an import that lacks it.
+            insights.importReviews(obj("app" to app, "reviews" to listOf(review("play", "gp:AOqpTOE", now - 1_000, 3, "body" to "Export works now", "responded" to true)),
+                "ratings" to listOf(obj("platform" to "ios", "country" to "us", "day" to today, "rating" to 4.6, "count" to 11, "version" to "1.12", "versionRating" to 5, "versionCount" to 1))))
+            val data = insights.reviews(app)
+            val reviews = data["reviews"]!!.jsonArray.map { it.jsonObject }
+            assertEquals(listOf("gp:AOqpTOE", "00000193-9512-c803"), reviews.map { it.str("id") })
+            val play = reviews.first()
+            assertEquals(listOf(3L, "Export works now", "0.1.18", "uk", JsonPrimitive(true)), listOf(play.long("rating"), play.str("body"), play.str("version"), play.str("language"), play["responded"]))
+            val apple = reviews.last()
+            assertEquals(listOf("Great", "UKR", "app_store", JsonPrimitive(false)), listOf(apple.str("title"), apple.str("territory"), apple.str("store"), apple["responded"]))
+            assertEquals(1, db.rows("SELECT * FROM app_reviews WHERE review_id='old'").size)
+            val ratings = data["ratings"]!!.jsonArray.map { it.jsonObject }
+            assertEquals(3, ratings.size)
+            assertEquals(JsonNull, ratings.first { it.str("platform") == "mac" }["rating"])
+            val ios = data["summary"]!!.jsonArray.map { it.jsonObject }.first { it.str("platform") == "ios" }
+            assertEquals(41L, ios.long("count")); assertEquals((4.6 * 11 + 5 * 30) / 41, ios["rating"]!!.jsonPrimitive.double, 1e-9)
+            assertEquals(7L, ios.long("versionCount")); assertEquals("1.11", ios.str("version")); assertEquals(today, ios.str("day"))
+            assertEquals(JsonNull, data["summary"]!!.jsonArray.map { it.jsonObject }.first { it.str("platform") == "mac" }["rating"])
+            assertEquals(0, insights.reviews(app + 1000)["reviews"]!!.jsonArray.size)
+            assertFailsWith<NoSuchElementException> { insights.importReviews(obj("app" to 9999, "reviews" to emptyList<String>())) }
+            assertFailsWith<IllegalArgumentException> { insights.importReviews(obj("app" to app, "ratings" to listOf(obj("platform" to "ios", "country" to "us", "day" to "today")))) }
+            assertFailsWith<IllegalArgumentException> { insights.importReviews(obj("app" to app, "ratings" to listOf(obj("platform" to "ios", "country" to "us", "day" to today, "rating" to 7, "count" to 1)))) }
+            // Deleting an app removes its reviews and ratings.
+            log.delete(app); assertTrue(db.rows("SELECT * FROM app_reviews").isEmpty()); assertTrue(db.rows("SELECT * FROM app_ratings").isEmpty())
+        }
+    }
+
+    @Test fun `uptime checks open an incident after three failures, resolve it on success and warn once about certificates`() = kotlinx.coroutines.runBlocking {
+        val dir = java.nio.file.Files.createTempDirectory("uptime-test")
+        try { Store(":memory:").use { db ->
+            val bot = Bot(); val features = Features(db, Projects(), bot, Backups(db, Vault(ByteArray(32) { 2 }), dir)); val insights = features.insights
+            var at = System.currentTimeMillis() - 60 * 60_000L
+            fun check(ok: Boolean, status: Int = if (ok) 200 else 502, ms: Int = 120, certDays: Int? = 60, error: String = if (ok) "" else "HTTP 502", uuid: String = "y8xo61qmapsr0i8q0cc755z3") =
+                obj("uuid" to uuid, "name" to "captions-bro-site", "url" to "https://captionsbro.app", "at" to (at++), "ok" to ok, "status" to status, "ms" to ms, "certDays" to certDays, "error" to error)
+            fun open() = db.rows("SELECT uuid, detail FROM incidents WHERE resolved=0").associate { it.str("uuid") to it.str("detail") }
+            db.setting("import_uptime_at", "1")
+            assertEquals(1, insights.importUptime(obj("checks" to listOf(check(true, ms = 100)))))
+            assertTrue(AppLog(db).importTimes().long("uptime") > System.currentTimeMillis() - 60_000)
+            insights.importUptime(obj("checks" to listOf(check(false)))); insights.importUptime(obj("checks" to listOf(check(false, status = 0, error = "No answer within 10 s"))))
+            assertTrue(open().isEmpty())
+            insights.importUptime(obj("checks" to listOf(check(false))))
+            assertEquals(mapOf("url:y8xo61qmapsr0i8q0cc755z3" to "captions-bro-site (https://captionsbro.app) is not answering (HTTP 502) after 3 checks in a row"), open())
+            // Still down: no second incident. The monitoring loop alerts once.
+            insights.importUptime(obj("checks" to listOf(check(false))))
+            features.sample(); features.sample()
+            assertEquals(1, db.rows("SELECT * FROM incidents").size); assertEquals(1, bot.alerts.size); assertContains(bot.alerts.single(), "(https://captionsbro.app) is not answering")
+            insights.importUptime(obj("checks" to listOf(check(true, ms = 300))))
+            assertTrue(open().isEmpty())
+            // A certificate with less than 14 days left opens one incident until it is renewed; the site being up does not resolve it.
+            insights.importUptime(obj("checks" to listOf(check(true, certDays = 9)))); insights.importUptime(obj("checks" to listOf(check(true, certDays = 8))))
+            assertEquals(mapOf("cert:y8xo61qmapsr0i8q0cc755z3" to "captions-bro-site (https://captionsbro.app) TLS certificate expires in 9 days"), open())
+            insights.importUptime(obj("checks" to listOf(check(true, certDays = 89))))
+            assertTrue(open().isEmpty())
+            // Rows that are not a resource's https URL, or from long ago, are skipped; impossible figures are refused.
+            assertEquals(0, insights.importUptime(obj("checks" to listOf(check(true, uuid = "../x"), JsonObject(check(true) + ("url" to JsonPrimitive("http://captionsbro.app"))), JsonObject(check(true) + ("at" to JsonPrimitive(1L)))))))
+            assertFailsWith<IllegalArgumentException> { insights.importUptime(obj("checks" to listOf(check(true, status = 1000)))) }
+            assertFailsWith<IllegalArgumentException> { insights.importUptime(obj("checks" to listOf(check(true, ms = -1)))) }
+            // Checks older than seven days are pruned.
+            db.execute("INSERT INTO uptime_checks(uuid,at,url,ok,status,ms) VALUES('old',1,'https://old.example',1,200,1)"); insights.importUptime(obj("checks" to listOf(check(true))))
+            assertTrue(db.rows("SELECT * FROM uptime_checks WHERE uuid='old'").isEmpty())
+            val uptime = features.monitoring()["uptime"]!!.jsonArray.single().jsonObject
+            assertEquals("https://captionsbro.app", uptime.str("url")); assertEquals(JsonPrimitive(true), uptime["ok"]); assertEquals(200L, uptime.long("status")); assertEquals(60L, uptime.long("certDays"))
+            assertEquals(10L, uptime.long("checks")); assertEquals(6L, uptime.long("succeeded")); assertEquals(60.0, uptime["successPct"]!!.jsonPrimitive.double, 1e-9)
+            assertEquals(120L, uptime.long("medianMs")); assertTrue(uptime.long("lastCheck") > 0)
+        } } finally { dir.toFile().deleteRecursively() }
+    }
+
+    private fun ad(day: String, level: String, spend: Double, campaign: Long = 111, adGroup: Long = 0, keyword: Long = 0) = obj(
+        "day" to day, "level" to level, "campaignId" to campaign, "campaign" to if (campaign == 111L) "Captions Bro Ukraine" else "Other", "adGroupId" to adGroup, "adGroup" to if (adGroup == 222L) "Video editors" else "",
+        "keywordId" to keyword, "keyword" to mapOf(333L to "captions", 334L to "subtitles")[keyword].orEmpty(), "matchType" to if (keyword > 0) "EXACT" else "", "spend" to spend, "currency" to "USD",
+        "impressions" to 1000, "taps" to 50, "installs" to 10, "totalInstalls" to 12)
+
+    @Test fun `apple ads replace their report window and are joined with the customers they brought`() {
+        Store(":memory:").use { db ->
+            val log = AppLog(db); val insights = Insights(db); val app = captions(log); val now = System.currentTimeMillis()
+            val day1 = java.time.LocalDate.now(java.time.ZoneOffset.UTC).minusDays(3).toString(); val day2 = java.time.LocalDate.now(java.time.ZoneOffset.UTC).minusDays(2).toString()
+            db.setting("import_ads_at", "1")
+            assertEquals(8, insights.importAds(obj("app" to app, "from" to day1, "to" to day2, "rows" to listOf(
+                ad(day1, "campaign", 10.0), ad(day2, "campaign", 20.0), ad(day2, "campaign", 7.0, campaign = 999),
+                ad(day1, "adgroup", 8.0, adGroup = 222), ad(day2, "adgroup", 15.0, adGroup = 222),
+                ad(day1, "keyword", 5.0, adGroup = 222, keyword = 333), ad(day2, "keyword", 10.0, adGroup = 222, keyword = 333), ad(day2, "keyword", 2.0, adGroup = 222, keyword = 334),
+                // Skipped: a keyword row without its keyword, a day outside the window, an unknown level.
+                ad(day2, "keyword", 1.0, adGroup = 222), ad("2020-01-01", "campaign", 1.0), ad(day2, "ad", 1.0),
+            ))))
+            assertTrue(log.importTimes().long("ads") > now - 60_000)
+            // Customers: two from the campaign (one by RevenueCat names, one by PostHog IDs), one first seen before the first ad day,
+            // one from another campaign, one without attribution.
+            fun portrait(id: String, status: String, spent: Double, firstSeen: Long, attributes: Map<String, String> = emptyMap(), properties: Map<String, String> = emptyMap()) =
+                obj("id" to id, "status" to status, "spent" to spent, "revenuecat" to obj("firstSeen" to firstSeen, "attributes" to JsonObject(attributes.mapValues { JsonPrimitive(it.value) })),
+                    "posthog" to if (properties.isEmpty()) null else obj("firstSeen" to firstSeen, "properties" to JsonObject(properties.mapValues { JsonPrimitive(it.value) })))
+            log.importPortraits(obj("app" to app, "project" to "projf6cc2c24", "customers" to listOf(
+                portrait("a", "trialing", 0.0, now, mapOf("\$mediaSource" to "Apple Search Ads", "\$campaign" to "Captions Bro Ukraine", "\$adGroup" to "Video editors", "\$keyword" to "Captions")),
+                portrait("b", "active", 19.99, now, properties = mapOf("asa_campaign_id" to "111", "asa_ad_group_id" to "222", "asa_keyword_id" to "333")),
+                portrait("c", "active", 9.99, now - 400L * 86_400_000, properties = mapOf("asa_campaign_id" to "111", "asa_ad_group_id" to "222", "asa_keyword_id" to "334")),
+                portrait("e", "active", 4.99, now, mapOf("\$campaign" to "Other")),
+                portrait("d", "active", 50.0, now))))
+            log.importCustomers(obj("app" to app, "project" to "projf6cc2c24", "events" to listOf(obj("key" to "txn:sub1:t1", "kind" to "trial", "at" to now - 1000, "customer" to "b"))))
+            val ads = insights.ads(app)
+            assertEquals(day1, ads.str("since")); assertEquals("USD", ads.str("currency")); assertEquals("USD", ads.str("revenueCurrency"))
+            assertEquals(obj("attributed" to 4, "sinceFirstAdDay" to 3, "matched" to 3), ads["customers"])
+            val days = ads["days"]!!.jsonArray.map { it.jsonObject }
+            assertEquals(listOf(day2, day2, day1), days.map { it.str("day") }); assertFalse(days.first().containsKey("keyword"))
+            val campaigns = ads["campaigns"]!!.jsonArray.map { it.jsonObject }
+            assertEquals(listOf(111L, 999L), campaigns.map { it.long("campaignId") })
+            val ukraine = campaigns.first()
+            assertEquals(listOf(30.0, 2000L, 100L, 20L, 24L), listOf(ukraine["spend"]!!.jsonPrimitive.double, ukraine.long("impressions"), ukraine.long("taps"), ukraine.long("installs"), ukraine.long("totalInstalls")))
+            assertEquals(listOf(2L, 2L, 1L), listOf(ukraine.long("customers"), ukraine.long("trials"), ukraine.long("paying")))
+            assertEquals(19.99, ukraine["revenue"]!!.jsonPrimitive.double); assertEquals(15.0, ukraine["costPerTrial"]!!.jsonPrimitive.double); assertEquals(30.0, ukraine["costPerPaying"]!!.jsonPrimitive.double)
+            assertEquals(listOf(day1, day2), listOf(ukraine.str("firstDay"), ukraine.str("lastDay")))
+            val other = campaigns.last()
+            assertEquals(JsonNull, other["costPerTrial"]); assertEquals(7.0, other["costPerPaying"]!!.jsonPrimitive.double); assertEquals(4.99, other["revenue"]!!.jsonPrimitive.double)
+            val group = ads["adGroups"]!!.jsonArray.single().jsonObject
+            assertEquals(listOf("Video editors", "Captions Bro Ukraine"), listOf(group.str("adGroup"), group.str("campaign"))); assertEquals(23.0, group["spend"]!!.jsonPrimitive.double); assertEquals(2L, group.long("customers"))
+            val keywords = ads["keywords"]!!.jsonArray.map { it.jsonObject }.associateBy { it.str("keyword") }
+            assertEquals(2L, keywords.getValue("captions").long("customers")); assertEquals(7.5, keywords.getValue("captions")["costPerTrial"]!!.jsonPrimitive.double)
+            assertEquals(0L, keywords.getValue("subtitles").long("customers")); assertEquals("EXACT", keywords.getValue("subtitles").str("matchType"))
+            // A later report replaces its window: the other campaign stopped and the keywords had no spend that day.
+            insights.importAds(obj("app" to app, "from" to day2, "to" to day2, "rows" to listOf(ad(day2, "campaign", 25.0))))
+            val again = insights.ads(app)
+            assertEquals(listOf(35.0), again["campaigns"]!!.jsonArray.map { it.jsonObject["spend"]!!.jsonPrimitive.double })
+            assertEquals(listOf(5.0), again["keywords"]!!.jsonArray.map { it.jsonObject["spend"]!!.jsonPrimitive.double })
+            for (bad in listOf(obj("from" to day2, "to" to day1), obj("from" to "2026-01-01", "to" to "2026-06-01"), obj("from" to "yesterday", "to" to day2)))
+                assertFailsWith<IllegalArgumentException> { insights.importAds(JsonObject(obj("app" to app, "rows" to emptyList<String>()) + bad)) }
+            assertFailsWith<IllegalArgumentException> { insights.importAds(obj("app" to app, "from" to day1, "to" to day2, "rows" to listOf(ad(day1, "campaign", -1.0)))) }
+            assertFailsWith<IllegalArgumentException> { insights.importAds(obj("app" to app, "from" to day1, "to" to day2, "rows" to listOf(JsonObject(ad(day1, "campaign", 1.0) + ("currency" to JsonPrimitive("dollars")))))) }
+            assertEquals(35.0, insights.ads(app)["campaigns"]!!.jsonArray.single().jsonObject["spend"]!!.jsonPrimitive.double)
+            assertFailsWith<NoSuchElementException> { insights.ads(9999) }
+            assertEquals(obj("since" to null, "currency" to null, "revenueCurrency" to "USD", "days" to emptyList<String>(), "campaigns" to emptyList<String>(), "adGroups" to emptyList<String>(), "keywords" to emptyList<String>(),
+                "customers" to obj("attributed" to 0, "sinceFirstAdDay" to 0, "matched" to 0)), insights.ads(log.apps().first { it.str("name") == "Tennis Tracker" }.long("id")))
+        }
+    }
+
+    /** Signs in a member and returns their cookie, with an owner session for comparison. */
+    private suspend fun io.ktor.server.testing.ApplicationTestBuilder.member(db: Store): Pair<String, String> {
+        val invite = db.inviteMember("partner@example.com", "apps")
+        fun HttpRequestBuilder.write() { header("Origin", "https://admin.test"); header("X-Admin-Request", "1"); contentType(ContentType.Application.Json) }
+        client.post("/api/invite") { write(); setBody(obj("token" to invite, "password" to memberPassword).toString()) }
+        val login = client.post("/api/login") { write(); setBody(obj("username" to "partner@example.com", "password" to memberPassword).toString()) }
+        val token = Regex("admin_session=([^;]+)").find(login.headers.getAll(HttpHeaders.SetCookie)!!.joinToString())!!.groupValues[1]
+        return "admin_session=$token" to "admin_session=${db.newSession()}"
+    }
+
+    @Test fun `members read reviews as part of the app log but not ads`() = testApplication {
+        Store(":memory:").use { db ->
+            val t = randomToken(); db.prepareSetup(t); check(db.setup(t, "owner", ownerPassword))
+            application { adminModule(db, Projects(), Bot(), "https://admin.test") }
+            val (member, owner) = member(db)
+            val app = captions(AppLog(db))
+            Insights(db).importReviews(obj("app" to app, "reviews" to listOf(review("app_store", "r1", System.currentTimeMillis(), 4, "body" to "Nice"))))
+            for (cookie in listOf(member, owner)) {
+                val response = client.get("/api/reviews?app=$app") { header(HttpHeaders.Cookie, cookie) }
+                assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+                assertEquals("Nice", Json.parseToJsonElement(response.bodyAsText()).jsonObject["reviews"]!!.jsonArray.single().jsonObject.str("body"))
+            }
+            assertEquals(HttpStatusCode.BadRequest, client.get("/api/reviews?app=x") { header(HttpHeaders.Cookie, owner) }.status)
+            assertEquals(HttpStatusCode.Forbidden, client.get("/api/ads?app=$app") { header(HttpHeaders.Cookie, member) }.status)
+            val ads = client.get("/api/ads?app=$app") { header(HttpHeaders.Cookie, owner) }
+            assertEquals(HttpStatusCode.OK, ads.status, ads.bodyAsText()); assertTrue(Json.parseToJsonElement(ads.bodyAsText()).jsonObject["campaigns"] is JsonArray)
+            assertEquals(HttpStatusCode.BadRequest, client.get("/api/ads") { header(HttpHeaders.Cookie, owner) }.status)
+        }
+    }
+}

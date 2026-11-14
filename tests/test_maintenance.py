@@ -4,8 +4,10 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -152,13 +154,16 @@ class PurchaseTest(unittest.TestCase):
             if path=='/projects':return {'items':[{'id':'proj1'}]}
             if path.endswith('/subscription_status'):return {'measures':[{'display_name':'Total Active Subscriptions'},{'display_name':'Active Subscriptions Set to Cancel'}],'values':[{'measure':0,'value':46.0},{'measure':1,'value':12.0}]}
             chart=path.split('/charts/')[1].split('?')[0]
-            measures={'revenue':['Revenue','Transactions'],'trials_new':['New Trials'],'actives_new':['Trial Conversions','Total Paid Subscriptions'],'refund_rate':['Transactions','Refunded Transactions'],'churn':['Actives','Churned Actives']}[chart]
-            return {'yaxis_currency':'USD','measures':[{'display_name':m} for m in measures],'values':[{'cohort':1794528000,'measure':i,'value':float(i+1),'incomplete':chart=='revenue'} for i in range(len(measures))]}
+            measures={'revenue':['Revenue','Transactions'],'trials_new':['New Trials'],'actives_new':['Trial Conversions','Total Paid Subscriptions'],'refund_rate':['Transactions','Refunded Transactions'],'churn':['Actives','Churned Actives','Churn Rate'],
+                      'mrr':['MRR'],'actives':['Actives'],'trials':['Active Trials'],'trial_conversion_rate':['Trial Starts','Conversions','Expirations','Pending','Completed Trials','Conversion Rate'],'customers_new':['New Customers']}[chart]
+            return {'yaxis_currency':'USD','measures':[{'display_name':m} for m in measures],'values':[{'cohort':1794528000,'measure':i,'value':float(i+1)*(141.24 if chart=='mrr' else 1),'incomplete':chart=='revenue'} for i in range(len(measures))]}
         with tempfile.TemporaryDirectory() as directory:
             (Path(directory)/'revenuecat-captions-bro.secret').write_text('sk_test\n')
             with patch.object(maintenance,'RC_KEYS',Path(directory)),patch.object(maintenance,'cli',side_effect=cli),patch.object(maintenance,'rc_get',side_effect=rc):
                 state={};maintenance.purchases(state,now=1794550000)
-                self.assertEqual(sent,[{'app':1,'currency':'USD','days':[{'day':'2026-11-13','incomplete':True,'revenue':1.0,'transactions':2.0,'trials':1.0,'subscriptions':2.0,'refunds':2.0,'expired':2.0,'setToCancel':12}]}])
+                # The churn chart's own Actives (the start of the period) is not today's active subscriptions; the actives chart is.
+                self.assertEqual(sent,[{'app':1,'currency':'USD','days':[{'day':'2026-11-13','incomplete':True,'revenue':1.0,'transactions':2.0,'trials':1.0,'subscriptions':2.0,'refunds':2.0,'expired':2.0,
+                    'mrr':141.24,'actives':1.0,'activeTrials':1.0,'trialConversions':2.0,'completedTrials':5.0,'newCustomers':1.0,'setToCancel':12}]}])
                 self.assertEqual(state['rc_projects'],{'captions-bro':'proj1'})
                 maintenance.purchases(state,now=1794550100);self.assertEqual(len(sent),1)
 
@@ -288,11 +293,12 @@ class AnalyticsImportTest(unittest.TestCase):
             self.assertEqual((key,project),('phx_test',483956));queries.append(sql)
             if 'GROUP BY platform, version, event' in sql:
                 return [['android','0.1.15','export_failed',22,2],['android','0.1.15','export_started',56,25],['android','0.1.15','onboarding_started',9,9],
-                        ['android','0.1.15',"x_failed') OR (1=1",1,1],['android','0.1.9','export_failed',1,1]]
-            if 'GROUP BY platform, version HAVING' in sql:return [['android','0.1.15','2026-11-08T07:22:09.696000Z','2026-11-14T10:00:00Z',126,126]]
-            if 'GROUP BY platform HAVING' in sql:return [['android','2026-08-17T00:00:00Z','2026-11-14T10:00:00Z',518,300]]
-            if 'GROUP BY day, platform, version, event' in sql:return [['2026-11-12','android','0.1.15','export_failed',19,1]]
-            if 'GROUP BY day, platform HAVING' in sql:return [['2026-11-12','android',900,135]]
+                        ['android','0.1.15',"x_failed') OR (1=1",1,1],['android','0.1.9','export_failed',1,1],
+                        ['android','0.1.15','paywall_viewed',80,40],['android','0.1.15','purchase_completed',3,3],['android','0.1.15','paywall_closed',70,38]]
+            if 'GROUP BY platform, version HAVING' in sql:return [['android','0.1.15','2026-11-08T07:22:09.696000Z','2026-11-14T10:00:00Z',126,126,80,40,3,3]]
+            if 'GROUP BY platform HAVING' in sql:return [['android','2026-08-17T00:00:00Z','2026-11-14T10:00:00Z',518,300,0,0,0,0]]
+            if 'GROUP BY day, platform, version, event' in sql:return [['2026-11-12','android','0.1.15','export_failed',19,1],['2026-11-12','android','0.1.15','paywall_viewed',9,6]]
+            if 'GROUP BY day, platform HAVING' in sql:return [['2026-11-12','android',900,135,9,6,0,0]]
             raise AssertionError(sql)
         with tempfile.TemporaryDirectory() as directory:
             if key:(Path(directory)/'posthog-personal-api-key.secret').write_text('phx_test\n')
@@ -305,18 +311,37 @@ class AnalyticsImportTest(unittest.TestCase):
         sent,queries=self.run_import(state,now=1794550000)
         self.assertEqual(state['ph_projects'],{'captions-bro':483956,'some-other-app':7})
         self.assertEqual(sent,[{'app':1,'project':483956,
-            'versions':[{'platform':'android','version':'0.1.15','firstSeen':1794122529696,'lastSeen':1794650400000,'users':126,'weekUsers':126,'events':{'export_failed':[22,2],'export_started':[56,25]}},
+            'versions':[{'platform':'android','version':'0.1.15','firstSeen':1794122529696,'lastSeen':1794650400000,'users':126,'weekUsers':126,
+                         'events':{'$paywall':[80,40],'$purchase':[3,3],'export_failed':[22,2],'export_started':[56,25],'paywall_viewed':[80,40],'purchase_completed':[3,3]}},
                         {'platform':'android','version':'','firstSeen':1786924800000,'lastSeen':1794650400000,'users':518,'weekUsers':300,'events':{}}],
             'days':[{'day':'2026-11-12','platform':'android','version':'0.1.15','event':'export_failed','count':19,'users':1},
-                    {'day':'2026-11-12','platform':'android','version':'','event':'$active','count':900,'users':135}]}])
-        # Only failures are counted per day, and a name that is not a plain event name never reaches a query.
+                    {'day':'2026-11-12','platform':'android','version':'0.1.15','event':'paywall_viewed','count':9,'users':6},
+                    {'day':'2026-11-12','platform':'android','version':'','event':'$active','count':900,'users':135},
+                    {'day':'2026-11-12','platform':'android','version':'','event':'$paywall','count':9,'users':6}]}])
+        # Failures and the conversion events the apps send are counted per day, and a name that is not a plain event name never reaches a query.
         daily=next(q for q in queries if 'GROUP BY day, platform, version, event' in q)
-        self.assertIn("event IN ('export_failed')",daily);self.assertIn('INTERVAL 89 DAY',daily)
+        self.assertIn("event IN ('export_failed', 'paywall_viewed', 'purchase_completed')",daily);self.assertIn('INTERVAL 89 DAY',daily)
+        versions=next(q for q in queries if 'GROUP BY platform, version HAVING' in q)
+        self.assertIn("uniqIf(person_id, event IN ('paywall_shown', 'paywall_viewed'))",versions);self.assertIn("uniqIf(person_id, event IN ('paywall_purchased', 'pro_purchased', 'purchase_completed'))",versions)
         self.assertFalse(any('1=1' in q for q in queries))
         # Within the hour nothing runs; later runs refresh only the last three days.
         self.assertEqual(self.run_import(state,now=1794550100),([],[]))
         sent,queries=self.run_import(state,now=1794553700)
         self.assertEqual(len(sent),1);self.assertTrue(any('INTERVAL 2 DAY' in q for q in queries))
+
+    def test_an_app_without_failures_still_counts_paywalls_and_purchases_per_day(self):
+        def ph(key,project,sql):
+            if 'GROUP BY platform, version, event' in sql:return [['ios','1.0.0','paywall_shown',28,15],['ios','1.0.0','pro_purchased',3,3]]
+            if 'GROUP BY platform, version HAVING' in sql:return [['ios','1.0.0','2026-11-01T00:00:00Z','2026-11-14T00:00:00Z',21,9,28,15,3,3]]
+            if 'GROUP BY platform HAVING' in sql:return [['ios','2026-11-01T00:00:00Z','2026-11-14T00:00:00Z',21,9,28,15,3,3]]
+            if 'GROUP BY day, platform, version, event' in sql:
+                self.assertIn("event IN ('paywall_shown', 'pro_purchased')",sql);return [['2026-11-13','ios','1.0.0','pro_purchased',1,1]]
+            if 'GROUP BY day, platform HAVING' in sql:return [['2026-11-13','ios',40,6,2,2,1,1]]
+            raise AssertionError(sql)
+        with patch.object(maintenance,'ph_query',side_effect=ph):
+            result=maintenance.usage('phx_test',656879,3)
+        self.assertEqual(result['versions'][1]['events'],{'$paywall':[28,15],'$purchase':[3,3]})
+        self.assertEqual([(d['event'],d['users']) for d in result['days']],[('pro_purchased',1),('$active',6),('$paywall',2),('$purchase',1)])
 
     def test_nothing_runs_without_a_posthog_key(self):
         state={};self.assertEqual(self.run_import(state,now=1794550000,key=False),([],[]));self.assertEqual(state,{})
@@ -461,3 +486,222 @@ class PortraitImportTest(unittest.TestCase):
         self.assertEqual(self.rc_reads,['/projects/projf6cc2c24/customers/%24RCAnonymousID%3Abbb'])
         self.run_import(state,now=1794550000+6*3600+10,known=cache)
         self.assertEqual(self.rc_reads,['/projects/projf6cc2c24/customers/%24RCAnonymousID%3Aaaa'])
+
+
+class ReviewImportTest(unittest.TestCase):
+    def http_json(self,url,headers,data=None,method=None,timeout=30):
+        self.urls.append(url)
+        if url.startswith('https://api.appstoreconnect.apple.com/v1/apps/123/customerReviews'):
+            self.assertEqual(headers['Authorization'],'Bearer asc-token')
+            if 'cursor=2' in url:return {'data':[{'id':'r2','attributes':{'rating':3,'title':'Fine','body':'Slow export','reviewerNickname':'Someone','createdDate':'2026-11-01T10:00:00-07:00','territory':'USA'},'relationships':{'response':{'data':None}}}],'links':{}}
+            return {'data':[{'id':'r1','attributes':{'rating':5,'title':'Great','body':'Love it','reviewerNickname':'Nick Name','createdDate':'2026-11-10T01:19:24-07:00','territory':'UKR'},'relationships':{'response':{'data':{'type':'customerReviewResponses','id':'x'}}}}],
+                    'links':{'next':'https://api.appstoreconnect.apple.com/v1/apps/123/customerReviews?cursor=2'}}
+        if url.startswith('https://androidpublisher.googleapis.com/androidpublisher/v3/applications/com.example.app/reviews'):
+            self.assertEqual(headers['Authorization'],'Bearer play-token')
+            if '&token=' in url:return {'reviews':[{'reviewId':'gp2','authorName':'Other Person','comments':[{'userComment':{'text':'Crashes','starRating':1,'lastModified':{'seconds':'1794000000'},'reviewerLanguage':'uk','appVersionName':'0.1.18'}}]}]}
+            return {'reviews':[{'reviewId':'gp1','authorName':'Some Person','comments':[{'userComment':{'text':'\tNice app ','starRating':4,'lastModified':{'seconds':'1794100000','nanos':5},'reviewerLanguage':'en','appVersionName':'0.1.17','device':'a52'}},{'developerComment':{'text':'Thanks!'}}]},
+                                {'reviewId':'gp-empty','comments':[]}],'tokenPagination':{'nextPageToken':'next page'}}
+        raise AssertionError(url)
+    def download(self,url,limit=0):
+        self.urls.append(url)
+        if 'entity=desktopSoftware' in url:return json.dumps({'results':[]}).encode()
+        counts={'us':(4.5,10,4.0,2),'ua':(0,0,0,0)}.get(url.split('country=')[1],None)
+        if counts is None:return json.dumps({'results':[]}).encode()
+        return json.dumps({'results':[{'trackId':123,'version':'1.11','averageUserRating':counts[0],'userRatingCount':counts[1],'averageUserRatingForCurrentVersion':counts[2],'userRatingCountForCurrentVersion':counts[3]}]}).encode()
+    def run_import(self,state,now):
+        self.sent=sent=[];self.urls=[]
+        def cli(*args,data=None):
+            if args==('--app-stores',):return json.dumps({'apps':[{'id':1,'ascId':'123','playPackage':'com.example.app'},{'id':2,'ascId':'','playPackage':''}]})
+            self.assertEqual(args,('--reviews-import',));sent.append(json.loads(data));return ''
+        with tempfile.TemporaryDirectory() as directory:
+            stores=Path(directory)/'stores.json';stores.write_text(json.dumps({'asc':{},'play':{}}))
+            with patch.object(maintenance,'STORES',stores),patch.object(maintenance,'cli',side_effect=cli),patch.object(maintenance,'http_json',side_effect=self.http_json),patch.object(maintenance,'download',side_effect=self.download), \
+                 patch.object(maintenance,'asc_token',return_value='asc-token'),patch.object(maintenance,'play_token',return_value='play-token') as play,patch.object(maintenance.time,'sleep'):
+                maintenance.reviews(state,now=now)
+                self.play_tokens=play.call_count
+        return sent
+
+    def test_reviews_and_ratings_are_imported_every_six_hours_without_reviewer_names(self):
+        state={}
+        sent=self.run_import(state,now=1794550000)
+        self.assertEqual(len(sent),1);s=sent[0]
+        self.assertEqual(s['app'],1)
+        self.assertEqual(s['reviews'],[
+            {'store':'app_store','id':'r1','at':maintenance.epoch_ms('2026-11-10T01:19:24-07:00'),'rating':5,'title':'Great','body':'Love it','territory':'UKR','language':'','version':'','responded':True},
+            {'store':'app_store','id':'r2','at':maintenance.epoch_ms('2026-11-01T10:00:00-07:00'),'rating':3,'title':'Fine','body':'Slow export','territory':'USA','language':'','version':'','responded':False},
+            {'store':'play','id':'gp1','at':1794100000000,'rating':4,'title':'','body':'Nice app','territory':'','language':'en','version':'0.1.17','responded':True},
+            {'store':'play','id':'gp2','at':1794000000000,'rating':1,'title':'','body':'Crashes','territory':'','language':'uk','version':'0.1.18','responded':False}])
+        self.assertNotIn('Name',json.dumps(s));self.assertNotIn('Person',json.dumps(s))
+        self.assertIn('https://androidpublisher.googleapis.com/androidpublisher/v3/applications/com.example.app/reviews?maxResults=100&token=next%20page',self.urls)
+        # Storefronts without the app are skipped, and an average with no ratings behind it is no rating.
+        self.assertEqual(s['ratings'],[{'platform':'ios','country':'us','day':'2026-11-13','rating':4.5,'count':10,'version':'1.11','versionRating':4.0,'versionCount':2},
+                                       {'platform':'ios','country':'ua','day':'2026-11-13','rating':None,'count':0,'version':'1.11','versionRating':None,'versionCount':0}])
+        self.assertEqual(self.play_tokens,1)
+        # Within six hours nothing runs.
+        self.assertEqual(self.run_import(state,now=1794550000+6*3600-10),[]);self.assertEqual(self.urls,[])
+        self.assertEqual(len(self.run_import(state,now=1794550000+6*3600)),1)
+
+    def test_a_failing_store_is_reported_after_the_others_import(self):
+        working=self.http_json
+        def broken(url,headers,data=None,method=None,timeout=30):
+            if 'appstoreconnect' in url:raise maintenance.urllib.error.URLError('down')
+            return working(url,headers,data,method,timeout)
+        self.http_json=broken
+        with self.assertRaisesRegex(RuntimeError,'App Store 123'):self.run_import({},now=1794550000)
+        self.assertEqual([r['id'] for r in self.sent[0]['reviews']],['gp1','gp2']);self.assertEqual(len(self.sent[0]['ratings']),2)
+
+
+class UptimeTest(unittest.TestCase):
+    def test_public_urls_take_the_first_https_address_of_running_resources(self):
+        def get(path):
+            if path=='/services':return [{'uuid':'svc1','applications':[{'name':'qbit','fqdn':None},{'name':'panel','fqdn':'http://internal,https://admin.example.com'}]}]
+            return [{'uuid':'app1','name':'Site','status':'running:healthy','fqdn':'http://site.example.com,https://site.example.com,https://www.site.example.com'},
+                    {'uuid':'svc1','name':'Panel','status':'running:healthy','fqdn':None},
+                    {'uuid':'app2','name':'Stopped','status':'exited:unhealthy','fqdn':'https://stopped.example.com'},
+                    {'uuid':'app3','name':'Local','status':'running:healthy','fqdn':'http://only.on.localhost'},
+                    {'uuid':'../x','name':'Odd','status':'running','fqdn':'https://odd.example.com'}]
+        with patch.object(maintenance,'coolify_get',side_effect=get):
+            self.assertEqual(maintenance.public_urls(),[{'uuid':'app1','name':'Site','url':'https://site.example.com'},{'uuid':'svc1','name':'Panel','url':'https://admin.example.com'}])
+
+    def connection(self,status=200,error=None,cert='Dec 13 12:00:00 2026 GMT'):
+        test=self
+        class Response:
+            def __init__(self):self.status=status;self.chunks=[b'x'*10,b'']
+            def read(self,n):return self.chunks.pop(0)
+        class Socket:
+            def getpeercert(self):return {'notAfter':cert}
+        class Connection:
+            def __init__(self,host,port,timeout,context):test.opened=(host,port,timeout);self.sock=Socket()
+            def request(self,method,path,headers):
+                test.requested=(method,path)
+                if error:raise error
+            def getresponse(self):return Response()
+            def close(self):pass
+        return Connection
+
+    def test_a_check_records_status_time_and_certificate_days(self):
+        now=maintenance.ssl.cert_time_to_seconds('Nov 14 12:00:00 2026 GMT')
+        with patch.object(maintenance.http.client,'HTTPSConnection',self.connection()):
+            result=maintenance.check_url('https://site.example.com/health?x=1',now)
+        self.assertEqual(self.opened,('site.example.com',443,10));self.assertEqual(self.requested,('GET','/health?x=1'))
+        self.assertEqual({k:result[k] for k in ('at','ok','status','certDays','error')},{'at':int(now*1000),'ok':True,'status':200,'certDays':29,'error':''})
+        with patch.object(maintenance.http.client,'HTTPSConnection',self.connection(status=503)):
+            result=maintenance.check_url('https://site.example.com',now)
+        self.assertEqual((result['ok'],result['status'],result['error'],self.requested),(False,503,'HTTP 503',('GET','/')))
+        with patch.object(maintenance.http.client,'HTTPSConnection',self.connection(status=301)):
+            self.assertTrue(maintenance.check_url('https://site.example.com',now)['ok'])
+
+    def test_failures_say_why(self):
+        now=maintenance.ssl.cert_time_to_seconds('Nov 14 12:00:00 2026 GMT')
+        for error,expected in ((TimeoutError('timed out'),'No answer within 10 s'),(ConnectionRefusedError(),'Connection refused'),(maintenance.socket.gaierror(-2,'Name or service not known'),'DNS lookup failed')):
+            with patch.object(maintenance.http.client,'HTTPSConnection',self.connection(error=error)):
+                result=maintenance.check_url('https://site.example.com',now)
+            self.assertEqual((result['ok'],result['status'],result['error'],result['certDays']),(False,0,expected,None))
+        expired=maintenance.ssl.SSLCertVerificationError(1,'certificate verify failed');expired.verify_message='certificate has expired'
+        with patch.object(maintenance.http.client,'HTTPSConnection',self.connection(error=expired)),patch.object(maintenance,'certificate_expiry',return_value=now-3*86400):
+            result=maintenance.check_url('https://site.example.com',now)
+        self.assertEqual((result['ok'],result['error'],result['certDays']),(False,'Certificate: certificate has expired',-3))
+        self.assertEqual(maintenance.days_left(now-9000*86400,now),-3650)
+
+    def test_every_run_checks_every_url_and_hands_the_results_over(self):
+        sent=[]
+        resources=[{'uuid':'app1','name':'Site','url':'https://site.example.com'},{'uuid':'app2','name':'Down','url':'https://down.example.com'}]
+        def check(url,now):return {'at':int(now*1000),'ok':'down' not in url,'status':200 if 'down' not in url else 0,'ms':12,'certDays':30,'error':'' if 'down' not in url else 'Connection refused'}
+        with patch.object(maintenance,'public_urls',return_value=resources),patch.object(maintenance,'check_url',side_effect=check),patch.object(maintenance,'cli',side_effect=lambda *a,data=None:sent.append((a,json.loads(data)))):
+            maintenance.uptime(now=1794550000);maintenance.uptime(now=1794550120)
+        self.assertEqual(len(sent),2);self.assertEqual(sent[0][0],('--uptime-import',))
+        self.assertEqual(sent[0][1]['checks'],[{'uuid':'app1','name':'Site','url':'https://site.example.com','at':1794550000000,'ok':True,'status':200,'ms':12,'certDays':30,'error':''},
+                                              {'uuid':'app2','name':'Down','url':'https://down.example.com','at':1794550000000,'ok':False,'status':0,'ms':12,'certDays':30,'error':'Connection refused'}])
+        with patch.object(maintenance,'public_urls',return_value=[]),patch.object(maintenance,'cli') as cli:
+            maintenance.uptime(now=1794550240);cli.assert_not_called()
+
+
+class AppleAdsTest(unittest.TestCase):
+    """Apple Ads has no credentials on this host yet: the token and report calls are mocked to Apple's documented shapes."""
+    config={'client_id':'SEARCHADS.client','team_id':'SEARCHADS.team','key_id':'key-1','org_id':'40669820'}
+
+    def write_config(self,directory,mode=0o600):
+        key=Path(directory)/'apple-ads.pem';key.write_text('-----BEGIN EC PRIVATE KEY-----\nnot a key\n-----END EC PRIVATE KEY-----\n')
+        path=Path(directory)/'apple-ads.json';path.write_text(json.dumps({**self.config,'private_key_path':str(key)}));path.chmod(mode)
+        return path
+
+    def test_the_token_is_requested_with_an_es256_client_secret(self):
+        calls={}
+        fake=type(sys)('jwt')
+        def encode(claims,key,algorithm,headers):calls['jwt']=(claims,key,algorithm,headers);return 'signed.client.secret'
+        fake.encode=encode
+        def http(url,headers,data=None,method=None,timeout=30):calls['token']=(url,headers,dict(maintenance.urllib.parse.parse_qsl(data.decode())),method);return {'access_token':'access','token_type':'Bearer','expires_in':3600}
+        with tempfile.TemporaryDirectory() as directory,patch.dict(sys.modules,{'jwt':fake}),patch.object(maintenance,'http_json',side_effect=http):
+            config=json.loads(self.write_config(directory).read_text())
+            self.assertEqual(maintenance.ads_token(config,1794550000.5),'access')
+        claims,key,algorithm,headers=calls['jwt']
+        self.assertEqual((claims,algorithm,headers),({'iss':'SEARCHADS.team','sub':'SEARCHADS.client','aud':'https://appleid.apple.com','iat':1794550000,'exp':1794553600},'ES256',{'kid':'key-1'}))
+        self.assertIn('BEGIN EC PRIVATE KEY',key)
+        self.assertEqual(calls['token'],('https://appleid.apple.com/auth/oauth2/token',{'Content-Type':'application/x-www-form-urlencoded'},
+                                         {'grant_type':'client_credentials','client_id':'SEARCHADS.client','client_secret':'signed.client.secret','scope':'searchadsorg'},'POST'))
+
+    @unittest.skipUnless(importlib.util.find_spec('jwt') and importlib.util.find_spec('cryptography'),'PyJWT and cryptography are not installed')
+    def test_the_client_secret_verifies_with_the_public_key(self):
+        import jwt
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        private=ec.generate_private_key(ec.SECP256R1())
+        sent={}
+        with tempfile.TemporaryDirectory() as directory:
+            key=Path(directory)/'key.pem';key.write_bytes(private.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
+            with patch.object(maintenance,'http_json',side_effect=lambda url,headers,data=None,method=None,timeout=30:sent.update(dict(maintenance.urllib.parse.parse_qsl(data.decode()))) or {'access_token':'access'}):
+                maintenance.ads_token({**self.config,'private_key_path':str(key)},time.time())
+        claims=jwt.decode(sent['client_secret'],private.public_key(),algorithms=['ES256'],audience='https://appleid.apple.com')
+        self.assertEqual((claims['iss'],claims['sub'],jwt.get_unverified_header(sent['client_secret'])['kid']),('SEARCHADS.team','SEARCHADS.client','key-1'))
+
+    def reports(self,url,headers,data=None,method=None,timeout=30):
+        self.assertEqual((method,headers['Authorization'],headers['X-AP-Context']),('POST','Bearer access','orgId=40669820'))
+        body=json.loads(data);self.bodies.append((url,body))
+        metrics=lambda date,amount,impressions:{'date':date,'impressions':impressions,'taps':impressions//20,'tapInstalls':impressions//100,'totalInstalls':impressions//90,'localSpend':{'amount':amount,'currency':'USD'}}
+        if url.endswith('/reports/campaigns'):
+            rows=[{'metadata':{'campaignId':111,'campaignName':'Captions Bro Ukraine','adamId':6770987720},'granularity':[metrics('2026-11-12','12.50',1000),metrics('2026-11-13','7.25',500)]},
+                  {'metadata':{'campaignId':555,'campaignName':'Someone else','adamId':999},'granularity':[metrics('2026-11-13','3.00',100)]}]
+            page=rows[body['selector']['pagination']['offset']:][:1]
+            return {'data':{'reportingDataResponse':{'row':page}},'pagination':{'totalResults':2,'startIndex':body['selector']['pagination']['offset'],'itemsPerPage':1}}
+        if url.endswith('/reports/campaigns/111/adgroups'):return {'data':{'reportingDataResponse':{'row':[{'metadata':{'adGroupId':222,'adGroupName':'Video editors'},'granularity':[metrics('2026-11-12','10.00',800)]}]}},'pagination':{'totalResults':1}}
+        if url.endswith('/reports/campaigns/111/keywords'):return {'data':{'reportingDataResponse':{'row':[{'metadata':{'keywordId':333,'keyword':'captions','matchType':'EXACT','adGroupId':222,'adGroupName':'Video editors'},'granularity':[metrics('2026-11-12','6.00',400)]}]}},'pagination':{'totalResults':1}}
+        raise AssertionError(url)
+
+    def run_import(self,state,now,directory,mode=0o600,config=True):
+        sent=[];self.bodies=[]
+        def cli(*args,data=None):
+            if args==('--app-stores',):return json.dumps({'apps':[{'id':1,'slug':'captions-bro','ascId':'6770987720'},{'id':2,'slug':'tennis-tracker','ascId':'6821315884'},{'id':3,'slug':'web-only','ascId':''}]})
+            self.assertEqual(args,('--ads-import',));sent.append(json.loads(data));return ''
+        path=self.write_config(directory,mode) if config else Path(directory)/'missing.json'
+        with patch.object(maintenance,'ADS_CONFIG',path),patch.object(maintenance,'cli',side_effect=cli),patch.object(maintenance,'ads_token',return_value='access') as token,patch.object(maintenance,'http_json',side_effect=self.reports):
+            maintenance.ads(state,now=now)
+            self.tokens=token.call_count
+        return sent
+
+    def test_reports_are_read_per_campaign_and_handed_over_per_app(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state={}
+            sent=self.run_import(state,now=1794550000,directory=directory)
+            self.assertEqual(self.tokens,1)
+            # The first import reads 30 days, page by page, ad groups and keywords only for campaigns of known apps.
+            self.assertEqual([url.rsplit('/v5',1)[1] for url,_ in self.bodies],['/reports/campaigns','/reports/campaigns','/reports/campaigns/111/adgroups','/reports/campaigns/111/keywords'])
+            body=self.bodies[0][1]
+            self.assertEqual((body['startTime'],body['endTime'],body['granularity'],body['timeZone'],body['returnRowTotals']),('2026-10-14','2026-11-13','DAILY','UTC',False))
+            self.assertEqual(self.bodies[3][1]['selector']['orderBy'],[{'field':'keywordId','sortOrder':'ASCENDING'}])
+            self.assertEqual([s['app'] for s in sent],[1,2]);self.assertEqual(sent[1]['rows'],[])
+            self.assertEqual((sent[0]['from'],sent[0]['to']),('2026-10-14','2026-11-13'))
+            rows=sent[0]['rows']
+            self.assertEqual(rows[0],{'level':'campaign','campaignId':111,'campaign':'Captions Bro Ukraine','adGroupId':0,'adGroup':'','keywordId':0,'keyword':'','matchType':'','day':'2026-11-12','spend':12.5,'currency':'USD','impressions':1000,'taps':50,'installs':10,'totalInstalls':11})
+            self.assertEqual([(r['level'],r['day'],r['spend']) for r in rows],[('campaign','2026-11-12',12.5),('campaign','2026-11-13',7.25),('adgroup','2026-11-12',10.0),('keyword','2026-11-12',6.0)])
+            self.assertEqual({k:rows[3][k] for k in ('campaignId','campaign','adGroupId','adGroup','keywordId','keyword','matchType')},{'campaignId':111,'campaign':'Captions Bro Ukraine','adGroupId':222,'adGroup':'Video editors','keywordId':333,'keyword':'captions','matchType':'EXACT'})
+            # Within six hours nothing runs; after that only the last seven days are read again.
+            self.assertEqual(self.run_import(state,now=1794550000+3600,directory=directory),[])
+            sent=self.run_import(state,now=1794550000+6*3600,directory=directory)
+            self.assertEqual(sent[0]['from'],'2026-11-06')
+
+    def test_nothing_runs_without_the_config_and_a_shared_config_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state={}
+            self.assertEqual(self.run_import(state,now=1794550000,directory=directory,config=False),[]);self.assertEqual(state,{})
+            with self.assertRaisesRegex(RuntimeError,'chmod 600'):self.run_import(state,now=1794550000,directory=directory,mode=0o644)
+            self.assertEqual(self.tokens,0)

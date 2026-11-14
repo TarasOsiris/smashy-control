@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Operator-side release deployer, metrics collector, encrypted backup uploader and app log importer (GitHub commits, App Store Connect, Google Play, Sparkle appcasts, RevenueCat, PostHog, Sentry). No credentials enter the image."""
-import base64,datetime,fcntl,hashlib,json,os,pathlib,re,shutil,subprocess,tarfile,tempfile,time,urllib.error,urllib.parse,urllib.request
+"""Operator-side release deployer, metrics collector, encrypted backup uploader and app log importer (GitHub commits, App Store Connect, Google Play, Sparkle appcasts, RevenueCat, PostHog, Sentry, store reviews and ratings, Apple Ads) and website uptime checker. No credentials enter the image."""
+import base64,concurrent.futures,datetime,fcntl,hashlib,http.client,json,os,pathlib,re,shutil,socket,ssl,subprocess,tarfile,tempfile,time,urllib.error,urllib.parse,urllib.request
 ROOT=pathlib.Path(__file__).resolve().parent.parent
 DEPLOY=json.loads((ROOT/'deployment.json').read_text())
 REPO='TarasOsiris/smashy-control'
@@ -10,9 +10,10 @@ STATE.mkdir(mode=0o700,parents=True,exist_ok=True)
 def run(args,**kwargs):return subprocess.run(args,check=True,capture_output=True,timeout=600,**kwargs).stdout
 def gh(*args):return run(['gh',*args],text=True)
 def api(path):return json.loads(gh('api','repos/'+REPO+'/'+path))
+COOLIFY_API='http://localhost:8000/api/v1'
+def coolify_token():return (pathlib.Path.home()/'.secrets/app-stores/coolify-api-token.txt').read_text().strip()
 def coolify(action):
- token=(pathlib.Path.home()/'.secrets/app-stores/coolify-api-token.txt').read_text().strip()
- request=urllib.request.Request('http://localhost:8000/api/v1/services/'+DEPLOY['service_uuid']+'/'+action,method='POST',headers={'Authorization':'Bearer '+token,'Accept':'application/json'})
+ request=urllib.request.Request(COOLIFY_API+'/services/'+DEPLOY['service_uuid']+'/'+action,method='POST',headers={'Authorization':'Bearer '+coolify_token(),'Accept':'application/json'})
  with urllib.request.urlopen(request,timeout=60) as response:response.read()
 def cli(*args,data=None):return run(['docker','exec',*(['-i'] if data is not None else []),CONTAINER,'/app/bin/project-admin',*args],input=data,text=True)
 def healthy(image,timeout=120):
@@ -37,6 +38,61 @@ def metrics():
  mem={line.split(':')[0]:int(line.split()[1]) for line in pathlib.Path('/proc/meminfo').read_text().splitlines()}
  usage=shutil.disk_usage('/');value={'cpu':round(cpu_percent,2),'memory':round(100*(1-mem['MemAvailable']/mem['MemTotal']),2),'disk':round(100*usage.used/usage.total,2)}
  cli('--metric',data=json.dumps(value))
+UPTIME_TIMEOUT=10
+def coolify_get(path):return http_json(COOLIFY_API+path,{'Authorization':'Bearer '+coolify_token()},timeout=60)
+def public_urls():
+ """The first public https URL of every Coolify resource that has one (an fqdn may list several, comma-separated; a service's are on its applications). Resources Coolify reports stopped are left to the panel's runtime monitoring."""
+ services={s.get('uuid'):s for s in coolify_get('/services')};found=[]
+ for r in coolify_get('/resources'):
+  uuid=str(r.get('uuid') or '')
+  if not re.fullmatch(r'[a-zA-Z0-9]{1,64}',uuid) or str(r.get('status') or '').startswith(('exited','stopped')):continue
+  fqdns=[r.get('fqdn') or '']+[a.get('fqdn') or '' for a in (services.get(uuid) or {}).get('applications') or []]
+  url=next((u.strip() for f in fqdns for u in str(f).split(',') if u.strip().startswith('https://') and len(u.strip())<=300),None)
+  if url:found.append({'uuid':uuid,'name':str(r.get('name') or '')[:100],'url':url})
+ return found
+def certificate_expiry(host,port):
+ """When a server's certificate expires, read without trusting it: used when verification fails, to tell an expired certificate from another problem."""
+ from cryptography import x509
+ context=ssl.create_default_context();context.check_hostname=False;context.verify_mode=ssl.CERT_NONE
+ with socket.create_connection((host,port),timeout=UPTIME_TIMEOUT) as raw,context.wrap_socket(raw,server_hostname=host) as tls:cert=x509.load_der_x509_certificate(tls.getpeercert(binary_form=True))
+ return (getattr(cert,'not_valid_after_utc',None) or cert.not_valid_after.replace(tzinfo=datetime.timezone.utc)).timestamp()
+def days_left(expires,now):return max(-3650,min(3650,int((expires-now)//86400)))
+def check_url(url,now=None):
+ """GET one public URL with a 10-second timeout: whether it answered below HTTP 400 (a redirect counts as up), the status, the response time in ms (headers and up to 1 MB of body), the days until its TLS certificate expires and why it failed."""
+ now=time.time() if now is None else now
+ parts=urllib.parse.urlsplit(url);host=parts.hostname or '';port=parts.port or 443
+ result={'at':int(now*1000),'ok':False,'status':0,'ms':0,'certDays':None,'error':''}
+ started=time.monotonic();connection=http.client.HTTPSConnection(host,port,timeout=UPTIME_TIMEOUT,context=ssl.create_default_context())
+ try:
+  connection.request('GET',(parts.path or '/')+('?'+parts.query if parts.query else ''),headers={'User-Agent':'SmashyControl-Uptime/1.0','Accept':'*/*'})
+  expires=(connection.sock.getpeercert() or {}).get('notAfter')
+  if expires:result['certDays']=days_left(ssl.cert_time_to_seconds(expires),now)
+  response=connection.getresponse();size=0
+  while size<1_000_000:
+   chunk=response.read(65536)
+   if not chunk:break
+   size+=len(chunk)
+   if time.monotonic()-started>UPTIME_TIMEOUT:raise TimeoutError('slow body')
+  result.update(ok=response.status<400,status=response.status)
+  if response.status>=400:result['error']='HTTP '+str(response.status)
+ except ssl.SSLCertVerificationError as error:
+  result['error']='Certificate: '+str(error.verify_message or 'not trusted')
+  try:result['certDays']=days_left(certificate_expiry(host,port),now)
+  except (OSError,ValueError,ImportError):pass
+ except TimeoutError:result['error']='No answer within '+str(UPTIME_TIMEOUT)+' s'
+ except ssl.SSLError as error:result['error']='TLS: '+str(error.reason or type(error).__name__)
+ except socket.gaierror:result['error']='DNS lookup failed'
+ except ConnectionRefusedError:result['error']='Connection refused'
+ except (OSError,http.client.HTTPException) as error:result['error']=(type(error).__name__+': '+str(error)).strip(': ')
+ finally:connection.close()
+ result['ms']=round((time.monotonic()-started)*1000);result['error']=result['error'][:200]
+ return result
+def uptime(now=None):
+ """Check every public Coolify URL on each run (every two minutes), eight at a time, and hand the results to the panel, which keeps them seven days and opens incidents."""
+ now=time.time() if now is None else now
+ resources=public_urls()
+ with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:checks=list(pool.map(lambda r:{**r,**check_url(r['url'],now)},resources))
+ if checks:cli('--uptime-import',data=json.dumps({'checks':checks}))
 def deploy(state):
  head=api('commits/main')['sha'];tag='build-'+head
  if state.get('deployed')==head or state.get('blocked')==head:return
@@ -148,11 +204,14 @@ def store_release_dates(asc):
    kind='mac' if result.get('kind')=='mac-software' else platform
    dates.setdefault((kind,result['version']),epoch_ms(result['currentVersionReleaseDate']))
  return dates
-def asc_releases(config,asc):
- """App Store versions (with their review state) and recent TestFlight builds of one App Store Connect app."""
+def asc_token(config):
+ """A 20-minute App Store Connect API token signed with the team key (ES256)."""
  import jwt
  now=int(time.time())
- token=jwt.encode({'iss':config['issuer_id'],'iat':now,'exp':now+1200,'aud':'appstoreconnect-v1'},pathlib.Path(config['key_path']).expanduser().read_text(),algorithm='ES256',headers={'kid':config['key_id'],'typ':'JWT'})
+ return jwt.encode({'iss':config['issuer_id'],'iat':now,'exp':now+1200,'aud':'appstoreconnect-v1'},pathlib.Path(config['key_path']).expanduser().read_text(),algorithm='ES256',headers={'kid':config['key_id'],'typ':'JWT'})
+def asc_releases(config,asc):
+ """App Store versions (with their review state) and recent TestFlight builds of one App Store Connect app."""
+ token=asc_token(config)
  get=lambda path:http_json('https://api.appstoreconnect.apple.com'+path,{'Authorization':'Bearer '+token})
  items=[]
  for version in get('/v1/apps/'+asc+'/appStoreVersions?limit=50&fields[appStoreVersions]=platform,versionString,appStoreState,appVersionState,createdDate')['data']:
@@ -294,12 +353,126 @@ def icons(state,now=None):
   except (urllib.error.URLError,ValueError,KeyError,OSError,subprocess.CalledProcessError):failed.append(str(app.get('id')))
  state['icons_at']=now
  if failed:raise RuntimeError('Icon refresh failed for apps '+', '.join(failed))
+REVIEWS_EVERY=6*3600
+# Ratings are per storefront; these are where the apps' ratings and reviews come from.
+RATING_STOREFRONTS=('us','ua','gb','de')
+REVIEW_PAGES=5
+def asc_reviews(config,asc):
+ """An App Store app's customer reviews, newest first (up to 1000): stars, title, text, territory and whether a developer response exists. The reviewer's nickname stays out; App Store reviews carry no app version."""
+ token=asc_token(config);url='https://api.appstoreconnect.apple.com/v1/apps/'+asc+'/customerReviews?sort=-createdDate&limit=200&include=response';items=[]
+ for _ in range(REVIEW_PAGES):
+  data=http_json(url,{'Authorization':'Bearer '+token})
+  for r in data.get('data',[]):
+   a=r.get('attributes') or {};answer=((r.get('relationships') or {}).get('response') or {}).get('data')
+   items.append({'store':'app_store','id':str(r.get('id') or ''),'at':epoch_ms(a.get('createdDate')),'rating':int(a.get('rating') or 0),'title':(a.get('title') or '')[:300],'body':(a.get('body') or '')[:6000],
+                 'territory':(a.get('territory') or '')[:3],'language':'','version':'','responded':bool(answer)})
+  url=(data.get('links') or {}).get('next') or ''
+  if not url.startswith('https://api.appstoreconnect.apple.com/'):break
+ return items
+def play_reviews(token,package):
+ """Google Play reviews with text from the last week, which is all the API lists: stars, text, app version, language and whether a developer reply exists. The author's name stays out."""
+ base='https://androidpublisher.googleapis.com/androidpublisher/v3/applications/'+package+'/reviews?maxResults=100';items=[];page=''
+ for _ in range(REVIEW_PAGES):
+  data=http_json(base+('&token='+urllib.parse.quote(page,safe='') if page else ''),{'Authorization':'Bearer '+token})
+  for r in data.get('reviews',[]):
+   comments=r.get('comments') or [];user=next((c['userComment'] for c in comments if c.get('userComment')),None)
+   if not user or not r.get('reviewId'):continue
+   items.append({'store':'play','id':str(r['reviewId']),'at':int((user.get('lastModified') or {}).get('seconds') or 0)*1000,'rating':int(user.get('starRating') or 0),'title':'','body':(user.get('text') or '').strip()[:6000],
+                 'territory':'','language':(user.get('reviewerLanguage') or '')[:20],'version':(user.get('appVersionName') or '')[:60],'responded':any(c.get('developerComment') for c in comments)})
+  page=(data.get('tokenPagination') or {}).get('nextPageToken') or ''
+  if not page:break
+ return items
+def app_store_ratings(asc,day):
+ """Today's App Store ratings of one app per platform (iPhone and iPad, Mac) and storefront, from the public lookup: average and count overall and for the current version."""
+ items=[]
+ for query,platform in (('','ios'),('&entity=desktopSoftware','mac')):
+  for country in RATING_STOREFRONTS:
+   r=next((r for r in json.loads(download('https://itunes.apple.com/lookup?id='+asc+query+'&country='+country)).get('results',[]) if str(r.get('trackId'))==asc),None)
+   time.sleep(0.2)
+   if r is None or 'userRatingCount' not in r:continue
+   count=int(r.get('userRatingCount') or 0);current=int(r.get('userRatingCountForCurrentVersion') or 0)
+   items.append({'platform':platform,'country':country,'day':day,'rating':float(r.get('averageUserRating') or 0) if count else None,'count':count,'version':str(r.get('version') or '')[:60],
+                 'versionRating':float(r.get('averageUserRatingForCurrentVersion') or 0) if current else None,'versionCount':current})
+ return items
+def reviews(state,now=None):
+ """Import App Store and Google Play reviews and App Store rating snapshots every 6 hours for every app with store IDs. Ratings come from the public lookup; reviews need stores.json."""
+ now=time.time() if now is None else now
+ if now-state.get('reviews_at',0)<REVIEWS_EVERY:return
+ state['reviews_at']=now
+ config=json.loads(STORES.read_text()) if STORES.exists() else {};failed=[];token=None;day=time.strftime('%Y-%m-%d',time.gmtime(now))
+ for app in json.loads(cli('--app-stores'))['apps']:
+  items=[];ratings=[];asc=app.get('ascId') or '';package=app.get('playPackage') or ''
+  if re.fullmatch(r'[0-9]{1,15}',asc):
+   try:ratings=app_store_ratings(asc,day)
+   except (urllib.error.URLError,ValueError,OSError):failed.append('ratings of '+asc)
+   if 'asc' in config:
+    try:items+=asc_reviews(config['asc'],asc)
+    except (urllib.error.URLError,ValueError,KeyError,TypeError,OSError):failed.append('App Store '+asc)
+  if package and 'play' in config and re.fullmatch(r'[A-Za-z0-9_.]{1,150}',package):
+   try:token=token or play_token(config['play']);items+=play_reviews(token,package)
+   except (urllib.error.URLError,ValueError,KeyError,TypeError,OSError):failed.append('Google Play '+package)
+  if items or ratings:cli('--reviews-import',data=json.dumps({'app':app['id'],'reviews':items,'ratings':ratings}))
+ if failed:raise RuntimeError('Review import failed for '+', '.join(failed))
+ADS_EVERY=6*3600
+ADS_CONFIG=pathlib.Path.home()/'.config/smashy-control/apple-ads.json'
+ADS_API='https://api.searchads.apple.com/api/v5'
+# Per campaign, the ad group and keyword reports, each sorted by its own ID so pages stay stable.
+ADS_LEVELS=(('adgroup','/adgroups','adGroupId'),('keyword','/keywords','keywordId'))
+def ads_token(config,now):
+ """An Apple Ads API access token (one hour): OAuth client credentials whose client secret is an ES256 JWT signed with the API private key."""
+ import jwt
+ secret=jwt.encode({'iss':config['team_id'],'sub':config['client_id'],'aud':'https://appleid.apple.com','iat':int(now),'exp':int(now)+3600},pathlib.Path(config['private_key_path']).expanduser().read_text(),algorithm='ES256',headers={'kid':config['key_id']})
+ body=urllib.parse.urlencode({'grant_type':'client_credentials','client_id':config['client_id'],'client_secret':secret,'scope':'searchadsorg'}).encode()
+ return http_json('https://appleid.apple.com/auth/oauth2/token',{'Content-Type':'application/x-www-form-urlencoded'},data=body,method='POST')['access_token']
+def ads_report(token,org,path,start,end,order):
+ """Every row of one daily Apple Ads report (Campaign Management API v5), 1000 per page."""
+ rows=[];offset=0
+ while True:
+  body={'startTime':start,'endTime':end,'granularity':'DAILY','timeZone':'UTC','returnRecordsWithNoMetrics':False,'returnRowTotals':False,'returnGrandTotals':False,
+        'selector':{'orderBy':[{'field':order,'sortOrder':'ASCENDING'}],'pagination':{'offset':offset,'limit':1000}}}
+  data=http_json(ADS_API+path,{'Authorization':'Bearer '+token,'X-AP-Context':'orgId='+str(org),'Content-Type':'application/json'},data=json.dumps(body).encode(),method='POST',timeout=60)
+  page=((data.get('data') or {}).get('reportingDataResponse') or {}).get('row') or []
+  rows+=page;offset+=len(page)
+  if not page or offset>=int((data.get('pagination') or {}).get('totalResults') or 0) or offset>=20000:return rows
+def ads_rows(report,level,campaign=None):
+ """Daily rows of an Apple Ads report: spend in the campaign's currency, impressions, taps, tap-through installs (installs) and all installs (totalInstalls). Ad group and keyword rows take their campaign from the campaign report."""
+ campaign=campaign or {};out=[]
+ for row in report:
+  meta=row.get('metadata') or {};app=meta.get('app') or {}
+  base={'level':level,'campaignId':int(meta.get('campaignId') or campaign.get('campaignId') or 0),'campaign':str(meta.get('campaignName') or campaign.get('campaign') or '')[:200],
+        'adamId':str(meta.get('adamId') or app.get('adamId') or campaign.get('adamId') or ''),
+        'adGroupId':int(meta.get('adGroupId') or 0) if level!='campaign' else 0,'adGroup':str(meta.get('adGroupName') or '')[:200] if level!='campaign' else '',
+        'keywordId':int(meta.get('keywordId') or 0) if level=='keyword' else 0,'keyword':str(meta.get('keyword') or '')[:200] if level=='keyword' else '','matchType':str(meta.get('matchType') or '')[:20] if level=='keyword' else ''}
+  for g in row.get('granularity') or []:
+   spend=g.get('localSpend') or {};taps=g.get('tapInstalls',g.get('installs'))
+   out.append({**base,'day':str(g.get('date') or '')[:10],'spend':round(float(spend.get('amount') or 0),2),'currency':str(spend.get('currency') or '')[:3],'impressions':int(g.get('impressions') or 0),'taps':int(g.get('taps') or 0),
+               'installs':int(taps or 0),'totalInstalls':int(g.get('totalInstalls',taps) or 0)})
+ return out
+def ads(state,now=None):
+ """Import Apple Ads spend every 6 hours once ~/.config/smashy-control/apple-ads.json exists: daily campaign, ad group and keyword reports, the last 30 days on the first import and the last 7 after that. Campaigns belong to the app whose App Store ID is their adamId."""
+ now=time.time() if now is None else now
+ if not ADS_CONFIG.exists() or now-state.get('ads_at',0)<ADS_EVERY:return
+ state['ads_at']=now
+ if ADS_CONFIG.stat().st_mode&0o077:raise RuntimeError('apple-ads.json must be readable only by its owner (chmod 600)')
+ config=json.loads(ADS_CONFIG.read_text())
+ apps={str(a['ascId']):a['id'] for a in json.loads(cli('--app-stores'))['apps'] if re.fullmatch(r'[0-9]{1,15}',str(a.get('ascId') or ''))}
+ start=time.strftime('%Y-%m-%d',time.gmtime(now-(7 if state.get('ads_ready') else 30)*86400));end=time.strftime('%Y-%m-%d',time.gmtime(now))
+ token=ads_token(config,now);org=int(config['org_id'])
+ rows=ads_rows(ads_report(token,org,'/reports/campaigns',start,end,'campaignId'),'campaign')
+ for campaign in list({r['campaignId']:r for r in rows if r['adamId'] in apps and r['campaignId']>0}.values()):
+  for level,path,order in ADS_LEVELS:rows+=ads_rows(ads_report(token,org,'/reports/campaigns/'+str(campaign['campaignId'])+path,start,end,order),level,campaign)
+ # Every app with an App Store ID gets its window, so days a campaign stopped spending are cleared too.
+ for adam,app in apps.items():cli('--ads-import',data=json.dumps({'app':app,'from':start,'to':end,'rows':[{k:v for k,v in r.items() if k!='adamId'} for r in rows if r['adamId']==adam]}))
+ state['ads_ready']=True
 PURCHASES_EVERY=3600
 RC_KEYS=pathlib.Path.home()/'.secrets/project-admin'
-RC_CHARTS={'revenue':{'Revenue':'revenue','Transactions':'transactions'},'trials_new':{'New Trials':'trials'},'actives_new':{'Total Paid Subscriptions':'subscriptions'},'refund_rate':{'Refunded Transactions':'refunds'},'churn':{'Churned Actives':'expired'}}
+# Chart → measure display name → field. MRR, actives and active trials are each day's snapshot, not a sum; trial conversions
+# and completed trials belong to the day the trials started (RevenueCat's trial conversion chart is a cohort chart).
+RC_CHARTS={'revenue':{'Revenue':'revenue','Transactions':'transactions'},'trials_new':{'New Trials':'trials'},'actives_new':{'Total Paid Subscriptions':'subscriptions'},'refund_rate':{'Refunded Transactions':'refunds'},'churn':{'Churned Actives':'expired'},
+           'mrr':{'MRR':'mrr'},'actives':{'Actives':'actives'},'trials':{'Active Trials':'activeTrials'},'trial_conversion_rate':{'Conversions':'trialConversions','Completed Trials':'completedTrials'},'customers_new':{'New Customers':'newCustomers'}}
 def rc_get(key,path):return http_json('https://api.revenuecat.com/v2'+path,{'Authorization':'Bearer '+key})
 def purchase_days(key,project,start,end):
- """Daily revenue, transactions, new paid subscriptions, trials and refunds from RevenueCat charts."""
+ """Daily revenue, transactions, new paid subscriptions, trials, refunds and expirations, MRR, active subscriptions and trials, trial conversions and new customers from RevenueCat charts."""
  days={};currency='USD'
  for chart,measures in RC_CHARTS.items():
   data=rc_get(key,'/projects/'+project+'/charts/'+chart+'?resolution=day&start_date='+start+'&end_date='+end)
@@ -463,6 +636,13 @@ POSTHOG_KEY=RC_KEYS/'posthog-personal-api-key.secret'
 # The apps name failures X_failed or X_timed_out (export_failed, entitlement_resolve_timed_out); X_started counts the attempts of X.
 FAILURE=re.compile(r'(_failed|_timed_out)$|^\$exception$')
 EVENT_NAME=re.compile(r'\$?[A-Za-z0-9_.:-]{1,80}')
+# Paywall and purchase events the apps send (PostHog, November 2026): Captions Bro paywall_viewed and purchase_completed
+# (is_trial marks trial starts), Screenshot Bro paywall_shown and purchase_completed, Checklist Routines paywall_shown and
+# paywall_purchased, Tennis Tracker paywall_shown and pro_purchased. "$paywall" counts the people who saw any paywall and
+# "$purchase" the people who started a trial or bought; people are counted once however many of the events they sent.
+PAYWALL_EVENTS=('paywall_viewed','paywall_shown')
+PURCHASE_EVENTS=('purchase_completed','paywall_purchased','pro_purchased')
+CONVERSION_EVENTS=PAYWALL_EVENTS+PURCHASE_EVENTS
 PH_PLATFORM="multiIf(properties.$os IN ('iOS', 'iPadOS'), 'ios', properties.$os = 'macOS', 'mac', properties.$os = 'Android', 'android', properties.$os = 'Windows', 'windows', properties.$os = 'Linux', 'linux', '')"
 PH_VERSION="ifNull(toString(properties.$app_version), '')"
 def ph_query(key,project,sql):return http_json(POSTHOG+'/api/projects/'+str(int(project))+'/query/',{'Authorization':'Bearer '+key,'Content-Type':'application/json'},data=json.dumps({'query':{'kind':'HogQLQuery','query':sql}}).encode(),method='POST',timeout=120)['results']
@@ -475,25 +655,31 @@ def failure_events(names):
  failures={n for n in names if FAILURE.search(n) and EVENT_NAME.fullmatch(n)}
  bases={re.sub(r'(_failed|_timed_out)$','',n) for n in failures}
  return failures,{n for n in names if n.endswith('_started') and n[:-len('_started')] in bases and EVENT_NAME.fullmatch(n)}
+def sql_list(names):return ', '.join("'"+n+"'" for n in sorted(names))
 def usage(key,project,days):
- """One app's PostHog usage over 90 days: people per platform and version (all versions under ''), each version's failure and attempt events, and for the last `days` days the daily failures and active people."""
+ """One app's PostHog usage over 90 days: people per platform and version (all versions under ''), each version's failure, attempt and conversion events with the people who saw a paywall ($paywall) or started a trial or bought ($purchase), and for the last `days` days the daily failures and conversions, and active, paywall and purchase people per platform."""
  q=lambda sql:ph_query(key,project,sql)
  window="FROM events WHERE timestamp >= now() - INTERVAL 90 DAY"
- people="min(timestamp), max(timestamp), uniq(person_id), uniqIf(person_id, timestamp >= now() - INTERVAL 7 DAY)"
+ paywall="event IN ("+sql_list(PAYWALL_EVENTS)+")";purchase="event IN ("+sql_list(PURCHASE_EVENTS)+")"
+ funnel="countIf("+paywall+"), uniqIf(person_id, "+paywall+"), countIf("+purchase+"), uniqIf(person_id, "+purchase+")"
+ people="min(timestamp), max(timestamp), uniq(person_id), uniqIf(person_id, timestamp >= now() - INTERVAL 7 DAY), "+funnel
  versions={}
- for platform,version,first,last,users,week in q("SELECT "+PH_PLATFORM+" AS platform, "+PH_VERSION+" AS version, "+people+" "+window+" GROUP BY platform, version HAVING platform != '' AND version != '' ORDER BY count() DESC LIMIT 1000")+[[p,'',*rest] for p,*rest in q("SELECT "+PH_PLATFORM+" AS platform, "+people+" "+window+" GROUP BY platform HAVING platform != ''")]:
-  versions[(platform,version)]={'platform':platform,'version':version,'firstSeen':epoch_ms(first),'lastSeen':epoch_ms(last),'users':users,'weekUsers':week,'events':{}}
- counts=q("SELECT "+PH_PLATFORM+" AS platform, "+PH_VERSION+" AS version, event, count(), uniq(person_id) "+window+" AND (match(event, '(_failed|_timed_out|_started)$') OR event = '$exception') GROUP BY platform, version, event HAVING platform != '' LIMIT 10000")
+ for platform,version,first,last,users,week,seen,seen_by,bought,bought_by in q("SELECT "+PH_PLATFORM+" AS platform, "+PH_VERSION+" AS version, "+people+" "+window+" GROUP BY platform, version HAVING platform != '' AND version != '' ORDER BY count() DESC LIMIT 1000")+[[p,'',*rest] for p,*rest in q("SELECT "+PH_PLATFORM+" AS platform, "+people+" "+window+" GROUP BY platform HAVING platform != ''")]:
+  versions[(platform,version)]={'platform':platform,'version':version,'firstSeen':epoch_ms(first),'lastSeen':epoch_ms(last),'users':users,'weekUsers':week,
+                                'events':{k:[n,u] for k,n,u in (('$paywall',seen,seen_by),('$purchase',bought,bought_by)) if n}}
+ counts=q("SELECT "+PH_PLATFORM+" AS platform, "+PH_VERSION+" AS version, event, count(), uniq(person_id) "+window+" AND (match(event, '(_failed|_timed_out|_started)$') OR event = '$exception' OR event IN ("+sql_list(CONVERSION_EVENTS)+")) GROUP BY platform, version, event HAVING platform != '' LIMIT 10000")
  failures,attempts=failure_events({row[2] for row in counts})
+ conversions={row[2] for row in counts if row[2] in CONVERSION_EVENTS}
  for platform,version,event,n,users in counts:
-  if event in failures|attempts and (platform,version) in versions:versions[(platform,version)]['events'][event]=[n,users]
+  if event in failures|attempts|conversions and (platform,version) in versions:versions[(platform,version)]['events'][event]=[n,users]
  daily=[]
- if failures:
-  # Per day: the people each failure happened to by platform and version, and the people active per platform ($active).
+ if failures or conversions:
+  # Per day: the people each failure and conversion event happened to by platform and version, and per platform the people
+  # active ($active), who saw a paywall ($paywall) and who started a trial or bought ($purchase).
   since="FROM events WHERE timestamp >= toStartOfDay(now()) - INTERVAL "+str(int(days)-1)+" DAY"
-  names=', '.join("'"+n+"'" for n in sorted(failures))
-  rows=q("SELECT toString(toDate(timestamp)) AS day, "+PH_PLATFORM+" AS platform, "+PH_VERSION+" AS version, event, count(), uniq(person_id) "+since+" AND event IN ("+names+") GROUP BY day, platform, version, event HAVING platform != '' LIMIT 50000")
-  rows+=[[day,platform,'','$active',n,users] for day,platform,n,users in q("SELECT toString(toDate(timestamp)) AS day, "+PH_PLATFORM+" AS platform, count(), uniq(person_id) "+since+" GROUP BY day, platform HAVING platform != '' LIMIT 5000")]
+  rows=q("SELECT toString(toDate(timestamp)) AS day, "+PH_PLATFORM+" AS platform, "+PH_VERSION+" AS version, event, count(), uniq(person_id) "+since+" AND event IN ("+sql_list(failures|conversions)+") GROUP BY day, platform, version, event HAVING platform != '' LIMIT 50000")
+  for day,platform,n,users,seen,seen_by,bought,bought_by in q("SELECT toString(toDate(timestamp)) AS day, "+PH_PLATFORM+" AS platform, count(), uniq(person_id), "+funnel+" "+since+" GROUP BY day, platform HAVING platform != '' LIMIT 5000"):
+   rows+=[[day,platform,'',event,n,u] for event,n,u in (('$active',n,users),('$paywall',seen,seen_by),('$purchase',bought,bought_by)) if event=='$active' or n]
   daily=[{'day':day,'platform':platform,'version':version,'event':event,'count':n,'users':users} for day,platform,version,event,n,users in rows]
  return {'versions':list(versions.values()),'days':daily}
 def analytics(state,now=None):
@@ -745,7 +931,7 @@ def main():
   except BlockingIOError:return
   state_path=STATE/'maintenance.json';state=json.loads(state_path.read_text()) if state_path.exists() else {}
   errors=[]
-  for label,task in [('deployment',lambda:deploy(state)),('metrics',metrics),('backup-upload',backups),('commit-import',lambda:changes(state)),('release-import',lambda:releases(state)),('icons',lambda:icons(state)),('purchases',lambda:purchases(state)),('customers',lambda:customers(state)),('analytics',lambda:analytics(state)),('sentry',lambda:sentry(state)),('portraits',lambda:portraits(state))]:
+  for label,task in [('deployment',lambda:deploy(state)),('metrics',metrics),('uptime',uptime),('backup-upload',backups),('commit-import',lambda:changes(state)),('release-import',lambda:releases(state)),('icons',lambda:icons(state)),('purchases',lambda:purchases(state)),('customers',lambda:customers(state)),('analytics',lambda:analytics(state)),('sentry',lambda:sentry(state)),('portraits',lambda:portraits(state)),('reviews',lambda:reviews(state)),('apple-ads',lambda:ads(state))]:
    try:task()
    except Exception as error:errors.append(label+': '+type(error).__name__)
   temp=STATE/'state.tmp';temp.write_text(json.dumps(state));temp.replace(state_path)
