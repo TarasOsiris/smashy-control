@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { BrandMark } from "@/components/brand"
 
-function Shell({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
+export function Shell({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
   return (
     <main className="grid min-h-dvh place-items-center bg-muted/40 p-4">
       <div className="w-full max-w-sm">

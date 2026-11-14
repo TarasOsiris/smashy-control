@@ -236,6 +236,12 @@ class AppLog(private val db: Store) {
         val sql = "$columns WHERE c.hidden=0 ${if (app == null) "" else "AND c.app_id=?"} ORDER BY COALESCE(c.day, date(c.at/1000,'unixepoch')) DESC, c.at DESC LIMIT ?"
         return (if (app == null) db.rows(sql, limit.coerceIn(1, 2000)) else db.rows(sql, app, limit.coerceIn(1, 2000))).map(::typed)
     }
+    /** Changes dated on or after a UTC day, newest first. */
+    fun changesSince(app: Long?, day: String, limit: Int): List<JsonObject> {
+        val date = "COALESCE(c.day, date(c.at/1000,'unixepoch'))"
+        val sql = "$columns WHERE c.hidden=0 AND $date>=? ${if (app == null) "" else "AND c.app_id=?"} ORDER BY $date DESC, c.at DESC LIMIT ?"
+        return (if (app == null) db.rows(sql, day, limit.coerceIn(1, 5000)) else db.rows(sql, day, app, limit.coerceIn(1, 5000))).map(::typed)
+    }
     fun change(id: Long): JsonObject = typed(db.rows("$columns WHERE c.id=?", id).firstOrNull() ?: throw NoSuchElementException("Change not found."))
     /** Types are derived on read, so improving the classifier also re-labels changes imported earlier. */
     private fun typed(row: JsonObject): JsonObject {
@@ -521,17 +527,28 @@ class AppLog(private val db: Store) {
     /** PostHog usage for the log: app versions, and the last 120 days of daily events as compact [app, day, platform, version, event, count, people] rows; with Sentry's crash-free releases and recent issues. */
     fun analytics(app: Long?): JsonObject {
         val since = java.time.LocalDate.now(java.time.ZoneOffset.UTC).minusDays(120).toString()
-        val where = if (app == null) "" else "AND app_id=?"
-        val versionSql = "SELECT app_id appId, platform, version, first_seen firstSeen, last_seen lastSeen, users, week_users weekUsers, events FROM app_versions WHERE 1=1 $where ORDER BY app_id, platform, first_seen LIMIT 5000"
-        val versions = (if (app == null) db.rows(versionSql) else db.rows(versionSql, app)).map { JsonObject(it + ("events" to Json.parseToJsonElement(it.str("events", "{}")))) }
-        val daySql = "SELECT app_id, day, platform, version, event, count, users FROM app_usage_days WHERE day>=? $where ORDER BY day LIMIT 60000"
-        val days = (if (app == null) db.rows(daySql, since) else db.rows(daySql, since, app))
+        val days = usageDays(app, since)
             .map { JsonArray(listOf(JsonPrimitive(it.long("app_id")), JsonPrimitive(it.str("day")), JsonPrimitive(it.str("platform")), JsonPrimitive(it.str("version")), JsonPrimitive(it.str("event")), JsonPrimitive(it.long("count")), JsonPrimitive(it.long("users")))) }
-        val crashSql = "SELECT app_id appId, platform, version, release, sessions, users, crash_free_users crashFreeUsers, crash_free_sessions crashFreeSessions, new_issues newIssues, url FROM app_crash_free WHERE 1=1 $where LIMIT 5000"
-        val issueSql = "SELECT app_id appId, issue id, short_id shortId, platform, title, culprit, level, unhandled, status, substatus, first_seen firstSeen, last_seen lastSeen, events, users, version, url FROM app_issues WHERE first_seen>=? $where ORDER BY first_seen DESC LIMIT 2000"
-        val issuesSince = System.currentTimeMillis() - 120L * 86_400_000
-        return obj("versions" to versions, "days" to days, "crashFree" to (if (app == null) db.rows(crashSql) else db.rows(crashSql, app)),
-            "issues" to (if (app == null) db.rows(issueSql, issuesSince) else db.rows(issueSql, issuesSince, app)))
+        return obj("versions" to versionStats(app), "days" to days, "crashFree" to crashFree(app), "issues" to issues(app, System.currentTimeMillis() - 120L * 86_400_000))
+    }
+    /** Every app version PostHog saw per platform, with platform totals under an empty version; `events` maps each failure or attempt event to [events, people]. */
+    fun versionStats(app: Long?): List<JsonObject> {
+        val sql = "SELECT app_id appId, platform, version, first_seen firstSeen, last_seen lastSeen, users, week_users weekUsers, events FROM app_versions WHERE 1=1 ${if (app == null) "" else "AND app_id=?"} ORDER BY app_id, platform, first_seen LIMIT 5000"
+        return (if (app == null) db.rows(sql) else db.rows(sql, app)).map { JsonObject(it + ("events" to Json.parseToJsonElement(it.str("events", "{}")))) }
+    }
+    /** Daily PostHog rows (failure events by platform and version, and `$active` people per platform) from a UTC day on. */
+    fun usageDays(app: Long?, since: String): List<JsonObject> {
+        val sql = "SELECT app_id, day, platform, version, event, count, users FROM app_usage_days WHERE day>=? ${if (app == null) "" else "AND app_id=?"} ORDER BY day LIMIT 60000"
+        return if (app == null) db.rows(sql, since) else db.rows(sql, since, app)
+    }
+    fun crashFree(app: Long?): List<JsonObject> {
+        val sql = "SELECT app_id appId, platform, version, release, sessions, users, crash_free_users crashFreeUsers, crash_free_sessions crashFreeSessions, new_issues newIssues, url FROM app_crash_free WHERE 1=1 ${if (app == null) "" else "AND app_id=?"} LIMIT 5000"
+        return if (app == null) db.rows(sql) else db.rows(sql, app)
+    }
+    /** Sentry issues first seen since a time, newest first. */
+    fun issues(app: Long?, since: Long): List<JsonObject> {
+        val sql = "SELECT app_id appId, issue id, short_id shortId, platform, title, culprit, level, unhandled, status, substatus, first_seen firstSeen, last_seen lastSeen, events, users, version, url FROM app_issues WHERE first_seen>=? ${if (app == null) "" else "AND app_id=?"} ORDER BY first_seen DESC LIMIT 2000"
+        return if (app == null) db.rows(sql, since) else db.rows(sql, since, app)
     }
 
     /**

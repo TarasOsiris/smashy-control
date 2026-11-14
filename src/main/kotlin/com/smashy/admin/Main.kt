@@ -29,7 +29,12 @@ private val memberAllowed = listOf(
     HttpMethod.Get to Regex("/api/screens/[a-f0-9]{32}(-t)?\\.jpg"),
     HttpMethod.Post to Regex("/api/changes/\\d+"),
     HttpMethod.Post to Regex("/api/logout"),
+    // Members may connect Claude to the app log for themselves.
+    HttpMethod.Get to Regex("/api/oauth/request"),
+    HttpMethod.Post to Regex("/api/oauth/(approve|deny)"),
 )
+/** Called by Claude's servers and command-line clients, not the panel's pages: they carry a bearer token or OAuth client credentials, never the session cookie. */
+private val machinePaths = setOf("/mcp", "/oauth/token", "/oauth/register", "/oauth/revoke")
 class ApiError(val status: HttpStatusCode, override val message: String) : RuntimeException(message)
 
 fun ApplicationCall.verificationAttempt(store:Store) = synchronized(store) {
@@ -62,7 +67,7 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
         if (!screen) call.response.header("Cache-Control","no-store")
         if (secureCookies) call.response.header("Strict-Transport-Security","max-age=31536000")
         try {
-            if (call.request.httpMethod !in listOf(HttpMethod.Get,HttpMethod.Head)) {
+            if (call.request.httpMethod !in listOf(HttpMethod.Get,HttpMethod.Head) && path !in machinePaths) {
                 if (call.request.headers["Origin"] != origin || call.request.headers["X-Admin-Request"] != "1")
                     throw ApiError(HttpStatusCode.Forbidden,"Request origin is not allowed.")
             }
@@ -105,9 +110,13 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
     if (screens != null) launch(Dispatchers.IO) {
         while (isActive) { try { screens.prune() } catch (e: Exception) { log.warn("Screenshot cleanup failed ({})",e.javaClass.simpleName) }; delay(3_600_000) }
     }
+    val oauth=OAuth(store,origin)
+    val mcp=Mcp(appLog,store,projects,bot,features,secrets,screens)
     routing {
         if(features!=null && vault!=null)featureRoutes(features,account,vault,secureCookies)
         appLogRoutes(appLog,store,screens)
+        oauthRoutes(oauth,store)
+        mcpRoutes(mcp,oauth)
         post("/api/recover") {
             call.verificationAttempt(store)
             val b=call.input()
@@ -170,10 +179,7 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
             call.operation(uuid,action) { if(features==null)projects.action(uuid,action) else features.submit(call.request.headers["X-Request-ID"].orEmpty(),uuid,action) }; call.json(obj("message" to "Action accepted by Coolify. Status may take a moment to update."),HttpStatusCode.Accepted)
         }
         get("/api/projects/{uuid}/logs") {
-            var logs=projects.logs(call.parameters["uuid"].orEmpty(),call.request.queryParameters["container"].orEmpty())
-            secrets.filter { it.length >= 8 }.forEach { logs=logs.replace(it,"[redacted]") }
-            logs=logs.replace(Regex("\\b[0-9]{6,}:[A-Za-z0-9_-]{20,}"),"[telegram-token]")
-                .replace(Regex("(?i)Bearer\\s+[A-Za-z0-9_.|=-]+"),"Bearer [redacted]")
+            val logs=redactLogs(projects.logs(call.parameters["uuid"].orEmpty(),call.request.queryParameters["container"].orEmpty()),secrets)
             store.audit(store.owner().orEmpty(),call.parameters["uuid"].orEmpty(),"logs","read")
             call.json(obj("logs" to logs))
         }
@@ -209,7 +215,7 @@ fun main(args: Array<String>) {
     val vault=Vault.load(Path.of(path).toAbsolutePath().parent.resolve("vault.key"))
     // Commit screenshots live beside the database but outside it, so backups leave them out.
     val screensDir=Path.of(path).toAbsolutePath().parent.resolve("screens")
-    if(args.firstOrNull()=="--restore") {require(args.size==2);Backups.restore(Path.of(args[1]),Path.of(path).toAbsolutePath(),vault);Store(path).use{it.execute("DELETE FROM sessions");it.execute("DELETE FROM settings WHERE key LIKE 'totp_pending%'")};return}
+    if(args.firstOrNull()=="--restore") {require(args.size==2);Backups.restore(Path.of(args[1]),Path.of(path).toAbsolutePath(),vault);Store(path).use{it.execute("DELETE FROM sessions");it.execute("DELETE FROM oauth_grants");it.execute("DELETE FROM settings WHERE key LIKE 'totp_pending%'")};return}
     val store=Store(path)
     val backups=Backups(store,vault,Path.of(path).toAbsolutePath().parent.resolve("backups"))
     if(args.firstOrNull()=="--verify-file") {

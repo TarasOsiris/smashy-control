@@ -10,6 +10,7 @@ import { Overview, ProjectsPage } from "@/pages/infra/projects"
 import { BackupsPage, MonitoringPage, OperationsPage } from "@/pages/infra/feature-pages"
 import { BotPage } from "@/pages/bot"
 import { rememberRecoveryCodes, SettingsPage } from "@/pages/settings"
+import { AuthorizeClaude } from "@/pages/authorize"
 
 const OWNER_PAGES: Record<string, () => React.ReactElement> = {
   overview: Overview, projects: ProjectsPage, operations: OperationsPage, monitoring: MonitoringPage, backups: BackupsPage, tennis: BotPage, settings: SettingsPage,
@@ -29,6 +30,8 @@ export function App() {
   // Single-use links leave the address bar as soon as the app starts.
   const [setupToken] = useState(() => takeToken("setup", "owner-setup"))
   const [inviteToken] = useState(() => takeToken("invite", "member-invite"))
+  // A Claude connection waiting for consent (from /oauth/authorize) survives signing in first.
+  const [authorizeId, setAuthorizeId] = useState(() => takeToken("authorize", "claude-authorize"))
   const reload = () => { void client.invalidateQueries({ queryKey: ["session"] }) }
   if (!session.data) {
     if (session.error) return <SignIn onDone={reload} />
@@ -40,5 +43,6 @@ export function App() {
     if (inviteToken) return <AcceptInvite token={inviteToken} onDone={reload} />
     return <SignIn onDone={reload} />
   }
+  if (authorizeId) return <SessionProvider session={s}><AuthorizeClaude id={authorizeId} onDone={() => { setAuthorizeId(null); navigate("#apps", true) }} /></SessionProvider>
   return <SessionProvider session={s}><Pages /></SessionProvider>
 }

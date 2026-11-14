@@ -58,6 +58,13 @@ class Store(path: String) : AutoCloseable {
         // Members: invited accounts with a limited role. The owner stays the single row in owner.
         s.execute("CREATE TABLE IF NOT EXISTS members (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, password TEXT NOT NULL DEFAULT '', role TEXT NOT NULL, created INTEGER NOT NULL, invite_hash TEXT, invite_expires INTEGER)")
         s.executeQuery("PRAGMA table_info(sessions)").use { r -> var found=false; while (r.next()) if (r.getString("name")=="member_id") found=true; if (!found) s.execute("ALTER TABLE sessions ADD COLUMN member_id INTEGER") }
+        // Claude connections (OAuth for the MCP endpoint): registered clients, consent requests waiting for a signed-in account,
+        // grants (one per connection, holding its single-use code until exchanged) and their hashed access and refresh tokens.
+        s.execute("CREATE TABLE IF NOT EXISTS oauth_clients (id TEXT PRIMARY KEY, secret TEXT, name TEXT NOT NULL, redirects TEXT NOT NULL, created INTEGER NOT NULL)")
+        s.execute("CREATE TABLE IF NOT EXISTS oauth_requests (hash TEXT PRIMARY KEY, client TEXT NOT NULL REFERENCES oauth_clients(id) ON DELETE CASCADE, redirect TEXT NOT NULL, state TEXT, challenge TEXT NOT NULL, scope TEXT NOT NULL, expires INTEGER NOT NULL)")
+        s.execute("CREATE TABLE IF NOT EXISTS oauth_grants (id INTEGER PRIMARY KEY, client TEXT NOT NULL REFERENCES oauth_clients(id) ON DELETE CASCADE, member_id INTEGER REFERENCES members(id) ON DELETE CASCADE, scope TEXT NOT NULL, created INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, code TEXT UNIQUE, code_expires INTEGER NOT NULL, exchanged INTEGER NOT NULL DEFAULT 0, challenge TEXT NOT NULL, redirect TEXT NOT NULL)")
+        s.execute("CREATE TABLE IF NOT EXISTS oauth_tokens (hash TEXT PRIMARY KEY, grant_id INTEGER NOT NULL REFERENCES oauth_grants(id) ON DELETE CASCADE, kind TEXT NOT NULL, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0)")
+        s.execute("CREATE INDEX IF NOT EXISTS oauth_tokens_by_grant ON oauth_tokens(grant_id)")
     } }
     @Synchronized internal fun execute(sql: String, vararg args: Any?): Int = db.prepareStatement(sql).use { q ->
         args.forEachIndexed { i,v -> q.setObject(i+1,v) }; q.executeUpdate()
@@ -108,6 +115,7 @@ class Store(path: String) : AutoCloseable {
             execute("INSERT INTO members(name,role,created) VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET role=excluded.role",name,role,now)
             execute("UPDATE members SET password='', invite_hash=?, invite_expires=? WHERE name=?",digest(token),now+86400000,name)
             execute("DELETE FROM sessions WHERE member_id=(SELECT id FROM members WHERE name=?)",name)
+            execute("DELETE FROM oauth_grants WHERE member_id=(SELECT id FROM members WHERE name=?)",name)
         }
         audit(owner().orEmpty(),"member:$name","invite","created")
         return token
@@ -133,7 +141,7 @@ class Store(path: String) : AutoCloseable {
     @Synchronized fun changePassword(old: String, password: String): Boolean {
         if (!passwordMatches(owner().orEmpty(),old)) return false
         require(password.length in 14..256) { "Use a password of at least 14 characters." }
-        execute("UPDATE owner SET password=? WHERE id=1",Passwords.hash(password)); execute("DELETE FROM sessions")
+        execute("UPDATE owner SET password=? WHERE id=1",Passwords.hash(password)); execute("DELETE FROM sessions");execute("DELETE FROM oauth_grants")
         audit(owner().orEmpty(),"account","password-change","completed"); return true
     }
     /** Bound unauthenticated password work globally. Successful logins do not erase concurrent failures. */

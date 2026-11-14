@@ -108,7 +108,7 @@ class AccountSecurity(private val db:Store, private val vault:Vault) {
         require(!enabled()) {"Two-factor sign-in is already enabled. Refresh Settings."};require((db.setting("totp_pending_expires")?.toLongOrNull()?:0)>System.currentTimeMillis()){"Enrollment expired. Start again."}
         val secret=vault.decrypt(db.setting("totp_pending")?:error("Start enrollment first"))
         val step=Totp.match(secret,code)?:throw IllegalArgumentException("The authenticator code is incorrect.")
-        db.atomic {db.setting("totp_secret",vault.encrypt(secret));db.setting("totp_step",step.toString());db.execute("DELETE FROM settings WHERE key LIKE 'totp_pending%'");db.execute("DELETE FROM sessions");rotateCodes()}
+        db.atomic {db.setting("totp_secret",vault.encrypt(secret));db.setting("totp_step",step.toString());db.execute("DELETE FROM settings WHERE key LIKE 'totp_pending%'");db.execute("DELETE FROM sessions");db.execute("DELETE FROM oauth_grants");rotateCodes()}
     }
     fun verify(code:String):Boolean = synchronized(db) {
         if(!enabled())return@synchronized true
@@ -127,11 +127,11 @@ class AccountSecurity(private val db:Store, private val vault:Vault) {
     }
     fun disable(password:String,code:String) = synchronized(db) {
         requirePassword(password);require(verify(code)){"Enter a fresh authenticator code or unused recovery code."}
-        db.atomic {db.execute("DELETE FROM settings WHERE key LIKE 'totp_%'");db.execute("DELETE FROM sessions")}
+        db.atomic {db.execute("DELETE FROM settings WHERE key LIKE 'totp_%'");db.execute("DELETE FROM sessions");db.execute("DELETE FROM oauth_grants")}
     }
     fun recover(username:String,code:String,password:String):Boolean = synchronized(db) {
         require(password.length in 14..256){"Use a password of at least 14 characters."}
         if(username!=db.owner()||!consume(code))return@synchronized false
-        db.atomic {db.execute("UPDATE owner SET password=? WHERE id=1",Passwords.hash(password));db.execute("DELETE FROM sessions");db.execute("DELETE FROM settings WHERE key LIKE 'totp_%'");db.execute("DELETE FROM recovery_codes");db.audit(username,"account","account-recovery","completed")};true
+        db.atomic {db.execute("UPDATE owner SET password=? WHERE id=1",Passwords.hash(password));db.execute("DELETE FROM sessions");db.execute("DELETE FROM oauth_grants");db.execute("DELETE FROM settings WHERE key LIKE 'totp_%'");db.execute("DELETE FROM recovery_codes");db.audit(username,"account","account-recovery","completed")};true
     }
 }

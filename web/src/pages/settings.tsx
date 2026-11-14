@@ -1,9 +1,10 @@
 import { useEffect, useState, type FormEvent } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { Download, ExternalLink, KeyRound, ShieldCheck } from "lucide-react"
+import { Copy, Download, ExternalLink, KeyRound, ShieldCheck, Sparkles } from "lucide-react"
 import { api, ApiError, download } from "@/lib/api"
 import { useBot, useProjects } from "@/lib/queries"
 import { useSession } from "@/lib/session"
+import { relative, time } from "@/lib/format"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -134,11 +135,63 @@ function ConnectionsCard() {
   )
 }
 
+type Connection = { id: number; client: string; scopes: string[]; created: number; used: number; member: string | null; expires: number }
+const SCOPE_NAMES: Record<string, string> = { apps: "App log", customers: "Customers", infra: "Server and bot" }
+
+/** The MCP connector: its URL for Claude and Claude Code, and every connection approved so far, each one revocable. */
+function ClaudeCard() {
+  const client = useQueryClient(), toast = useToast(), confirm = useConfirm()
+  const data = useQuery({ queryKey: ["claude-connections"], queryFn: () => api<{ connections: Connection[]; mcp: string }>("/api/oauth/grants") })
+  const url = data.data?.mcp ?? `${location.origin}/mcp`, connections = data.data?.connections ?? []
+  async function copy(text: string) {
+    try { await navigator.clipboard.writeText(text); toast("Copied.") } catch { toast("Select the text and copy it.") }
+  }
+  const end = (c: Connection) => confirm({
+    title: `End the ${c.client} connection?`, description: "Claude loses access at once and has to be connected and approved again.", action: "End connection", destructive: true,
+    run: async () => { await api(`/api/oauth/grants/${c.id}/revoke`, { method: "POST" }); await client.invalidateQueries({ queryKey: ["claude-connections"] }); toast("Connection ended.") },
+  })
+  const command = `claude mcp add --transport http smashy-control ${url}`
+  return (
+    <Card id="claude-panel">
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2"><Sparkles className="size-5" /> Claude</CardTitle>
+        <CardDescription>Ask Claude about the apps, customers and server. In Claude, open Settings › Connectors › Add custom connector and paste the URL; in Claude Code, run the command. Each connection is approved here and lasts until it goes unused for 30 days.</CardDescription>
+      </CardHeader>
+      <CardContent className="grid gap-4">
+        <div className="flex gap-2">
+          <Input readOnly value={url} aria-label="Connector URL" className="font-mono" onFocus={(e) => e.currentTarget.select()} />
+          <Button variant="outline" onClick={() => copy(url)}><Copy /> Copy</Button>
+        </div>
+        <div className="flex items-center gap-2">
+          <code className="min-w-0 flex-1 rounded bg-muted px-2 py-1.5 font-mono text-xs break-all select-all">{command}</code>
+          <Button variant="ghost" size="icon" aria-label="Copy the Claude Code command" onClick={() => copy(command)}><Copy /></Button>
+        </div>
+        <div className="grid gap-2">
+          <h3 className="text-sm font-medium">Connections</h3>
+          {data.error && <p role="alert" className="text-sm text-destructive">{(data.error as Error).message}</p>}
+          {!data.error && !connections.length && <p className="text-sm text-muted-foreground">{data.isLoading ? "Loading…" : "None yet."}</p>}
+          {connections.map((c) => (
+            <div key={c.id} className="claude-connection flex flex-wrap items-center justify-between gap-3 rounded-md border p-3 text-sm">
+              <div className="grid min-w-0 gap-1">
+                <span className="font-medium">{c.client}{c.member ? ` · ${c.member}` : ""}</span>
+                <span className="text-xs text-muted-foreground">Connected {time(c.created)} · last used {relative(c.used)}</span>
+                <div className="flex flex-wrap gap-1">{c.scopes.map((s) => <Badge key={s} variant="secondary">{SCOPE_NAMES[s] ?? s}</Badge>)}</div>
+              </div>
+              <Button size="sm" variant="outline" onClick={() => end(c)}>End</Button>
+            </div>
+          ))}
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
 export function SettingsPage() {
   return (
     <>
       <PageHeader title="Settings" />
       <div className="grid gap-4 lg:grid-cols-2"><PasswordCard /><ConnectionsCard /></div>
+      <div className="mt-4"><ClaudeCard /></div>
       <div className="mt-4"><SecurityCard /></div>
     </>
   )
