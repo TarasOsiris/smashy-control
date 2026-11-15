@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import re
 import sys
 import tarfile
 import tempfile
@@ -711,3 +712,45 @@ class AppleAdsTest(unittest.TestCase):
             self.assertEqual(self.run_import(state,now=1794550000,directory=directory,config=False),[]);self.assertEqual(state,{})
             with self.assertRaisesRegex(RuntimeError,'chmod 600'):self.run_import(state,now=1794550000,directory=directory,mode=0o644)
             self.assertEqual(self.tokens,0)
+
+
+class AiRunnerTest(unittest.TestCase):
+    JOB={'id':7,'prompt':'Analyze <customer>{"spent":39.98}</customer>','schema':{'type':'object'}}
+    def fake_codex(self,directory,script):
+        path=Path(directory)/'codex';path.write_text('#!/usr/bin/env python3\nimport json,sys\nargs=sys.argv[1:]\n'+script);path.chmod(0o755);return str(path)
+
+    def test_codex_answers_from_the_prompt_alone_with_no_tools(self):
+        with tempfile.TemporaryDirectory() as directory:
+            seen=Path(directory)/'seen.json'
+            codex=self.fake_codex(directory,"json.dump({'args':args,'stdin':sys.stdin.read()},open(%r,'w'))\n"
+                                 "open(args[args.index('-o')+1],'w').write(json.dumps({'headline':'Paying, exports fail'}))\nprint('model: gpt-test')\n"%str(seen))
+            answer=maintenance.analyze(self.JOB,codex=codex)
+            self.assertEqual(answer,{'result':{'headline':'Paying, exports fail'},'model':'gpt-test'})
+            run=json.loads(seen.read_text());args=run['args']
+            self.assertEqual(run['stdin'],self.JOB['prompt']);self.assertEqual(args[:1]+args[-1:],['exec','-'])
+            for flag in ('--ignore-user-config','--ignore-rules','--ephemeral'):self.assertIn(flag,args)
+            self.assertEqual(args[args.index('--sandbox')+1],'read-only')
+            self.assertTrue({'shell_tool','unified_exec','apps','plugins','browser_use','computer_use'}<={args[i+1] for i,a in enumerate(args) if a=='--disable'})
+
+    def test_codex_problems_become_plain_errors(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(maintenance.analyze(self.JOB,codex=self.fake_codex(directory,"print('Error: not logged in',file=sys.stderr);sys.exit(1)\n")),{'error':"Codex is signed out on the host: run 'codex login' there."})
+            self.assertEqual(maintenance.analyze(self.JOB,codex=self.fake_codex(directory,"print('You have hit your usage limit',file=sys.stderr);sys.exit(1)\n")),{'error':"Codex reached this ChatGPT plan's usage limit. Try again later."})
+            self.assertEqual(maintenance.analyze(self.JOB,codex=str(Path(directory)/'missing')),{'error':"Codex isn't installed on the host."})
+
+    def test_the_runner_collects_a_job_and_sends_the_answer_back(self):
+        calls=[]
+        def panel(path,token,body=None):
+            calls.append((path,token,body));return self.JOB if path.startswith('/internal/ai/next') else {'ok':True}
+        with patch.object(maintenance,'cli',return_value='host-token\n'),patch.object(maintenance,'panel',side_effect=panel),patch.object(maintenance,'analyze',return_value={'result':{'headline':'x'},'model':'m'}):
+            maintenance.ai_runner(once=True)
+        self.assertEqual(calls,[('/internal/ai/next?wait=50','host-token',None),('/internal/ai/finish','host-token',{'result':{'headline':'x'},'model':'m','id':7})])
+
+    def test_curl_reads_the_token_and_body_from_stdin_intact(self):
+        body={'id':1,'result':{'text':'say "hi" \\ then\na new line'}}
+        config=maintenance.curl_config('/internal/ai/finish','tok',body)
+        lines=dict(line.split(' = ',1) for line in config.splitlines() if ' = ' in line and not line.startswith('header'))
+        # curl undoes escapes in one pass: \\ \" \n \r \t.
+        unquote=lambda v:re.sub(r'\\(.)',lambda m:{'n':'\n','r':'\r','t':'\t'}.get(m.group(1),m.group(1)),v[1:-1])
+        self.assertEqual(json.loads(unquote(lines['data-binary'])),body)
+        self.assertIn('header = "X-Host-Token: tok"',config.splitlines())

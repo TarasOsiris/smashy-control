@@ -31,5 +31,24 @@ RandomizedDelaySec=5
 [Install]
 WantedBy=timers.target
 TIMER
+# The AI runner writes the customer analyses the panel queues, with Codex and the ChatGPT login of this account.
+CODEX_BIN="$(command -v codex || true)"
+cat > "$HOME/.config/systemd/user/smashy-control-ai.service" <<SERVICE
+[Unit]
+Description=Smashy Control AI runner: Codex writes the customer analyses the panel queues
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 $INSTALL_DIR/scripts/maintenance.py ai-runner
+Environment="PATH=${CODEX_BIN:+$(dirname "$CODEX_BIN"):}$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
+Environment="CODEX_BIN=${CODEX_BIN:-codex}"
+Restart=always
+RestartSec=10
+UMask=0077
+[Install]
+WantedBy=default.target
+SERVICE
 systemctl --user daemon-reload
 systemctl --user enable --now smashy-control-maintenance.timer
+systemctl --user enable smashy-control-ai.service
+systemctl --user restart smashy-control-ai.service
+[ -n "$CODEX_BIN" ] || echo "Codex CLI not found: install it and run 'codex login', then run this installer again for AI analyses."

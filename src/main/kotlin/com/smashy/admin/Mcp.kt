@@ -425,6 +425,14 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         (if (live.str("store") == "play") live.str("build") else releases.filter { it.str("platform") == live.str("platform") && Health.plainVersion(it.str("version")) == Health.plainVersion(live.str("version")) && it.str("store") in setOf("testflight", "direct") }
             .maxByOrNull { it.long("created") }?.str("build") ?: live.str("build")).ifEmpty { null }
 
+    /** One customer's whole portrait with the app's live versions, for an AI analysis (Analyses builds the prompt from it). */
+    internal fun customerContext(app: JsonObject, id: String): JsonObject {
+        val releases = log.releases(app.long("id")); val platforms = app["platformKeys"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty()
+        val live = platforms.mapNotNull { p -> liveRelease(releases, p)?.let { p to JsonPrimitive(Health.plainVersion(it.str("version"))) } }.toMap()
+        return obj("app" to o("name" to app.str("name"), "platforms" to app["platforms"], "liveVersions" to JsonObject(live)),
+            "customer" to customer(obj("app" to app.str("slug"), "customer" to id, "sessions" to 30, "recent_events" to 60), steps = 400))
+    }
+
     private fun appOverview(a: JsonObject, grant: Grant): JsonElement {
         val app = requireApp(a); val id = app.long("id"); val now = System.currentTimeMillis(); val day = today()
         val rows = log.purchases(id)
@@ -612,7 +620,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
             "about" to "Spent is what the stores charged so far, before fees. App activity covers 180 days and errors 90. Countries in the breakdown are where RevenueCat last saw them; a row's country prefers PostHog's location.")
     }
 
-    private fun customer(a: JsonObject): JsonElement {
+    private fun customer(a: JsonObject, steps: Int = 60): JsonElement {
         val app = requireApp(a); val id = a.text("customer") ?: throw IllegalArgumentException("Give the RevenueCat customer ID.")
         val recent = a.int("recent_events", 80, 0..400); val sessionCount = a.int("sessions", 15, 0..100)
         val data = log.customer(app.long("id"), id); val c = data.child("customer")!!; val links = data.child("links")
@@ -664,7 +672,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
                     "appSettings" to p.child("properties")?.filterKeys { !it.startsWith("$") }?.takeIf { it.isNotEmpty() }?.let(::JsonObject),
                     "personProperties" to p.child("properties")?.filterKeys { it.startsWith("$") }?.takeIf { it.isNotEmpty() }?.let(::JsonObject))
             },
-            "sessions" to if (sessionCount > 0) Portrait.sessions(ph?.get("recent") as? JsonArray, sessionCount) else null,
+            "sessions" to if (sessionCount > 0) Portrait.sessions(ph?.get("recent") as? JsonArray, sessionCount, steps) else null,
             "latestEvents" to (ph?.get("recent") as? JsonArray)?.mapNotNull { it as? JsonArray }?.filter { it.size >= 5 }?.sortedByDescending { it[0].jsonPrimitive.longOrNull ?: 0L }?.take(recent)?.map { e ->
                 o("at" to iso(e[0].jsonPrimitive.longOrNull ?: 0L), "event" to e[1].jsonPrimitive.content, "session" to e[2].jsonPrimitive.contentOrNull?.take(12), "version" to e[3].jsonPrimitive.contentOrNull,
                     "screen" to e[4].jsonPrimitive.contentOrNull, "properties" to (e.getOrNull(5) as? JsonObject)?.takeIf { it.isNotEmpty() })

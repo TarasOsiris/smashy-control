@@ -27,6 +27,14 @@ export type CustomerIssue = { id: string; shortId: string; title: string; level:
 export type SentryErrors = { issues: CustomerIssue[]; days?: [string, string, number][] }
 export type Customer = { id: string; status: string; spent: number; updated: number; revenuecat: RcDetail | null; posthog: PosthogActivity | null; sentry: SentryErrors | null }
 export type CustomerLinks = { project?: string; posthog?: number; posthogMatched?: number; sentry?: number; sentryMatched?: number }
+/** Codex's analysis of one customer (owner only): written on the host with the owner's ChatGPT login, from the portrait. */
+export type AnalysisResult = { headline: string; summary: string; outlook: { verdict: string; why: string }; sections: { title: string; points: string[] }[]; actions: string[]; gaps: string[] }
+export type CustomerAnalysis = {
+  id?: number; status: "none" | "queued" | "running" | "done" | "failed"; requested?: number; started?: number; finished?: number; model?: string; error?: string
+  result?: AnalysisResult | null
+  /** Whether the host runner asked for work in the last 90 seconds. */
+  runnerOnline: boolean
+}
 export type CustomersData = { customers: Customer[]; links: CustomerLinks }
 export type CustomerData = { customer: Customer; events: CustomerEvent[]; links: CustomerLinks }
 

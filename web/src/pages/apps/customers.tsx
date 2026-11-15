@@ -1,16 +1,17 @@
 import { useState, type ReactNode } from "react"
+import { useQueryClient } from "@tanstack/react-query"
 import {
-  ArrowLeft, Bug, ChevronDown, CircleHelp, Copy, ExternalLink, Fingerprint, Leaf, Mail, Megaphone, MonitorSmartphone, OctagonAlert, Phone, Search, Sparkles, TriangleAlert, User, Users,
+  ArrowLeft, Bug, ChevronDown, CircleHelp, Copy, ExternalLink, Fingerprint, Leaf, LoaderCircle, Mail, Megaphone, MonitorSmartphone, OctagonAlert, Phone, Search, Sparkles, TriangleAlert, User, Users,
 } from "lucide-react"
-import { ApiError } from "@/lib/api"
-import { customerName, customerUrl, productName, type App, type CustomerEvent } from "@/lib/applog"
+import { api, ApiError } from "@/lib/api"
+import { customerName, customerUrl, productName, type App, type CustomerEvent, type Tone } from "@/lib/applog"
 import {
   acquisition, activitySeries, breakdown, currentPlan, customerHref, customerState, deviceName, eventLabel, firstSeen, isPaying, journey, lastActive, overview, platformName, posthogCustomerLink, sentryCustomerLink, sentryIssueLink, shortDate, utcDay,
-  type Customer, type CustomerIssue, type CustomerLinks, type JourneyItem, type Session, atRisk, contact, grantEnds, isGrant, place, usesNow } from "@/lib/customers"
+  type Customer, type CustomerIssue, type CustomerLinks, type JourneyItem, type Session, atRisk, contact, grantEnds, isGrant, place, usesNow, type AnalysisResult, type CustomerAnalysis } from "@/lib/customers"
 import { clock, dayLabel, money, number, plural, relative, time } from "@/lib/format"
 import { AdsSection } from "./reviews"
 import { isFailure } from "@/lib/health"
-import { useCustomer, useCustomers } from "@/lib/queries"
+import { useCustomer, useCustomerAnalysis, useCustomers } from "@/lib/queries"
 import { useRoute } from "@/lib/router"
 import { cn } from "@/lib/utils"
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -568,8 +569,65 @@ function NoActivity({ links, app }: { links: CustomerLinks; app: App }) {
   return <Section title="Activity"><p className="text-sm text-muted-foreground">{text}</p></Section>
 }
 
+const OUTLOOK: Record<string, Tone> = { "likely to stay": "live", "at risk": "pending", "already gone": "bad", "too early to tell": "neutral" }
+function AnalysisBody({ r }: { r: AnalysisResult }) {
+  return (
+    <div className="analysis-result space-y-4 text-sm">
+      <div>
+        <p className="text-base font-semibold">{r.headline}</p>
+        <p className="mt-1.5 flex flex-wrap items-baseline gap-x-2 gap-y-1"><StatusPill tone={OUTLOOK[r.outlook?.verdict] ?? "neutral"}>{r.outlook?.verdict ? r.outlook.verdict.charAt(0).toUpperCase() + r.outlook.verdict.slice(1) : "Outlook"}</StatusPill><span className="text-muted-foreground">{r.outlook?.why}</span></p>
+        <p className="mt-2 leading-relaxed">{r.summary}</p>
+      </div>
+      <div className="grid gap-4 md:grid-cols-2">
+        {(r.sections ?? []).map((s) => (
+          <div key={s.title} className="min-w-0">
+            <h3 className="mb-1 font-medium">{s.title}</h3>
+            <ul className="list-disc space-y-1 pl-5 text-muted-foreground marker:text-border">{s.points.map((x, i) => <li key={i}><span className="text-foreground">{x}</span></li>)}</ul>
+          </div>
+        ))}
+      </div>
+      {(r.actions ?? []).length > 0 && (
+        <div className="rounded-md bg-muted/50 px-3 py-2.5">
+          <h3 className="mb-1 font-medium">What you could do</h3>
+          <ol className="list-decimal space-y-1 pl-5">{r.actions.map((x, i) => <li key={i}>{x}</li>)}</ol>
+        </div>
+      )}
+      {(r.gaps ?? []).length > 0 && <p className="text-xs text-muted-foreground"><span className="font-medium">Not enough data:</span> {r.gaps.join(" · ")}</p>}
+    </div>
+  )
+}
+
+/** Codex's summary of the customer: waiting, written, or why it failed. */
+function AiAnalysis({ a, onRetry, busy }: { a: CustomerAnalysis; onRetry: () => void; busy: boolean }) {
+  if (!["queued", "running", "done", "failed"].includes(a.status)) return null
+  const working = a.status === "queued" || a.status === "running"
+  return (
+    <Section title="AI analysis" className="ai-analysis mb-4"
+      description={a.status === "done" ? `Written by Codex${a.model ? ` (${a.model})` : ""} ${relative(a.finished)} from this page's data, without their name or contact details` : undefined}>
+      {working && (
+        <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><LoaderCircle className="size-4 animate-spin" />
+          {a.status === "running" ? `Codex is reading their portrait (started ${relative(a.started)}). This takes a minute or two.`
+            : a.runnerOnline ? "Waiting for Codex…" : "Waiting for the host’s AI runner, which hasn’t checked in lately. It starts with the maintenance installer."}
+        </p>
+      )}
+      {a.status === "failed" && (
+        <Alert variant="destructive"><OctagonAlert /><AlertDescription className="flex flex-wrap items-center gap-2">{a.error || "The analysis failed."}
+          <Button variant="outline" size="sm" onClick={onRetry} disabled={busy}>Try again</Button></AlertDescription></Alert>
+      )}
+      {a.status === "done" && a.result && <AnalysisBody r={a.result} />}
+    </Section>
+  )
+}
+
 function CustomerPortrait({ app, id }: { app: App; id: string }) {
-  const query = useCustomer(app.id, id), toast = useToast()
+  const query = useCustomer(app.id, id), toast = useToast(), analysis = useCustomerAnalysis(app.id, id), client = useQueryClient(), [asking, setAsking] = useState(false)
+  const analyze = async () => {
+    setAsking(true)
+    try { client.setQueryData(["analysis", app.id, id], await api<CustomerAnalysis>(`/api/customer/analysis?app=${app.id}&id=${encodeURIComponent(id)}`, { method: "POST" })) }
+    catch (e) { toast(e instanceof Error ? e.message : "Couldn’t start the analysis.", true) }
+    finally { setAsking(false) }
+  }
+  const a = analysis.data, working = a?.status === "queued" || a?.status === "running"
   const back = <a href={customerHref(app.slug)} className="mb-4 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" />All customers</a>
   if (!query.data) {
     if (query.error instanceof ApiError && query.error.status === 404) return <>{back}<Empty className="border"><EmptyHeader><EmptyTitle>No portrait yet</EmptyTitle><EmptyDescription>This customer is new to the panel. Their portrait arrives with the next hourly import.</EmptyDescription></EmptyHeader></Empty></>
@@ -607,6 +665,7 @@ function CustomerPortrait({ app, id }: { app: App; id: string }) {
           {since > 0 && <p className="mt-0.5 text-sm text-muted-foreground">With you for {plural(days(Date.now() - since), "day")}, since {shortDate(since)}</p>}
         </div>
         <div className="flex flex-wrap gap-2">
+          <Button size="sm" onClick={analyze} disabled={asking || working || !a}>{working ? <LoaderCircle className="animate-spin" /> : <Sparkles />}{working ? "Analyzing…" : a?.status === "done" ? "Analyze again" : "Analyze with AI"}</Button>
           <Button variant="outline" size="sm" onClick={copy}><Copy />Copy ID</Button>
           <ExternalButton url={links.project ? customerUrl({ project: links.project, customer: c.id }) : null}>RevenueCat</ExternalButton>
           <ExternalButton url={posthogCustomerLink(links.posthog, p?.persons)}>PostHog</ExternalButton>
@@ -621,6 +680,7 @@ function CustomerPortrait({ app, id }: { app: App; id: string }) {
         <Stat label="Errors" value={number(issues.length)} note={issues.length ? (crashes ? plural(crashes, "crash") : "no crashes") : links.sentryMatched ? "none in 90 days" : "not linked"} />
         <Stat label="Source" value={acquisition(c).source} note={acquisition(c).details[0]?.[1]} />
       </div>
+      {a && <AiAnalysis a={a} onRetry={analyze} busy={asking} />}
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="min-w-0 space-y-4 lg:col-span-2">
           {p ? <ActivityChart c={c} events={events} /> : <NoActivity links={links} app={app} />}

@@ -147,7 +147,7 @@ internal object Portrait {
      * ID; those without one join the session they fall in, or one of their own after 30 quiet minutes. Repeats of one event in a
      * row become one step ("Tool used ×12"), with up to four of its properties.
      */
-    fun sessions(recent: JsonArray?, limit: Int): List<JsonObject> {
+    fun sessions(recent: JsonArray?, limit: Int, maxSteps: Int = 60): List<JsonObject> {
         class Session(val start: Long) { var end = start; var version = ""; val events = mutableListOf<Event>() }
         val byId = linkedMapOf<String, Session>(); val loose = mutableListOf<Session>()
         for (e in events(recent).sortedBy { it.at }) {
@@ -166,10 +166,10 @@ internal object Portrait {
             }
             o("start" to iso(s.start), "minutes" to ((s.end - s.start) / 60_000).takeIf { it > 0 }, "version" to s.version.ifEmpty { null }, "events" to s.events.size,
                 "failures" to s.events.count { failure.containsMatchIn(it.name) }.takeIf { it > 0 }, "screens" to screens.take(15),
-                "steps" to steps.take(60).map { (e, n, screen) ->
+                "steps" to steps.take(maxSteps).map { (e, n, screen) ->
                     val detail = e.props?.entries?.take(4)?.joinToString(" · ") { (k, v) -> "${k.replace('_', ' ')}: ${(v as? JsonPrimitive)?.contentOrNull ?: v}" }.orEmpty()
                     "${clock(e.at)} ${if (failure.containsMatchIn(e.name)) "FAILED " else ""}${eventLabel(e.name, screen)}${if (n > 1) " ×$n" else ""}${if (detail.isNotEmpty()) " ($detail)" else ""}"
-                } + listOfNotNull(if (steps.size > 60) "… ${steps.size - 60} more steps" else null))
+                } + listOfNotNull(if (steps.size > maxSteps) "… ${steps.size - maxSteps} more steps" else null))
         }
     }
 

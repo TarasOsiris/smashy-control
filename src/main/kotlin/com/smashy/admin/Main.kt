@@ -67,7 +67,7 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
         if (!screen) call.response.header("Cache-Control","no-store")
         if (secureCookies) call.response.header("Strict-Transport-Security","max-age=31536000")
         try {
-            if (call.request.httpMethod !in listOf(HttpMethod.Get,HttpMethod.Head) && path !in machinePaths) {
+            if (call.request.httpMethod !in listOf(HttpMethod.Get,HttpMethod.Head) && path !in machinePaths && path !in hostPaths) {
                 if (call.request.headers["Origin"] != origin || call.request.headers["X-Admin-Request"] != "1")
                     throw ApiError(HttpStatusCode.Forbidden,"Request origin is not allowed.")
             }
@@ -113,12 +113,14 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
     val insights=features?.insights?:Insights(store)
     val oauth=OAuth(store,origin)
     val mcp=Mcp(appLog,store,projects,bot,features,secrets,screens,insights)
+    val analyses=Analyses(store,mcp::customerContext,appLog::apps)
     routing {
         if(features!=null && vault!=null)featureRoutes(features,account,vault,secureCookies)
         appLogRoutes(appLog,store,screens)
         insightRoutes(insights)
         oauthRoutes(oauth,store)
         mcpRoutes(mcp,oauth)
+        analysisRoutes(analyses,appLog,store)
         post("/api/recover") {
             call.verificationAttempt(store)
             val b=call.input()
@@ -240,6 +242,7 @@ fun main(args: Array<String>) {
         println("Invite link for ${args[1]} is in ${file.fileName}. It expires in 24 hours and can be used once.");store.close();return
     }
     if(args.firstOrNull()=="--remove-member"){require(args.size==2);println(if(store.removeMember(args[1]))"Removed ${args[1]}." else "No member ${args[1]}.");store.close();return}
+    if(args.firstOrNull()=="--host-token"){println(store.setting("host_token").orEmpty());store.close();return}
     if(args.firstOrNull()=="--members"){println(obj("members" to store.members()));store.close();return}
     if(args.firstOrNull()=="--app-repos"){println(obj("repos" to AppLog(store).repos()));store.close();return}
     if(args.firstOrNull()=="--app-icon"){AppLog(store).setIcon(Json.parseToJsonElement(readln()).jsonObject);store.close();return}

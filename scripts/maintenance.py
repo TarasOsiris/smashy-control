@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Operator-side release deployer, metrics collector, encrypted backup uploader and app log importer (GitHub commits, App Store Connect, Google Play, Sparkle appcasts, RevenueCat, PostHog, Sentry, store reviews and ratings, Apple Ads) and website uptime checker. No credentials enter the image."""
-import base64,concurrent.futures,datetime,fcntl,hashlib,http.client,json,os,pathlib,re,shutil,socket,ssl,subprocess,tarfile,tempfile,time,urllib.error,urllib.parse,urllib.request
+import base64,concurrent.futures,datetime,fcntl,hashlib,http.client,json,os,pathlib,re,shutil,socket,ssl,subprocess,sys,tarfile,tempfile,time,urllib.error,urllib.parse,urllib.request
 ROOT=pathlib.Path(__file__).resolve().parent.parent
 DEPLOY=json.loads((ROOT/'deployment.json').read_text())
 REPO='TarasOsiris/smashy-control'
@@ -932,6 +932,53 @@ def portraits(state,now=None):
   except (urllib.error.URLError,ValueError,KeyError,IndexError,TypeError,AttributeError,OSError,subprocess.CalledProcessError):failed.append(slug)
  temp=STATE/'portraits.tmp';temp.write_text(json.dumps(cache));temp.chmod(0o600);temp.replace(PORTRAITS)
  if failed:raise RuntimeError('Customer portrait import failed for '+', '.join(failed))
+# AI analyses: the panel queues them and builds the prompt; Codex writes them with this account's ChatGPT login. It gets no tools
+# (no shell, web, apps or plugins), no user config or MCP servers, and a read-only sandbox: it only reads the prompt and answers.
+CODEX_TIMEOUT=600
+CODEX_FLAGS=['--ignore-user-config','--ignore-rules','--ephemeral','--skip-git-repo-check','--sandbox','read-only','-c','web_search="disabled"',
+             *[x for f in ('shell_tool','unified_exec','apps','plugins','browser_use','computer_use','image_generation','in_app_browser','multi_agent') for x in ('--disable',f)]]
+def curl_config(path,token,body=None):
+ """curl options read from stdin, so the host token and the result never show on a command line."""
+ q=lambda v:'"'+v.replace('\\','\\\\').replace('"','\\"').replace('\n','\\n').replace('\r','\\r')+'"'
+ lines=['silent','show-error','fail','max-time = 70','url = '+q('http://127.0.0.1:8080'+path),'header = '+q('X-Host-Token: '+token)]
+ if body is not None:lines+=['header = '+q('Content-Type: application/json'),'data-binary = '+q(json.dumps(body,separators=(',',':')))]
+ return '\n'.join(lines)+'\n'
+def panel(path,token,body=None):
+ """A request to the panel over the container's loopback; None when it answers with no content."""
+ out=run(['docker','exec','-i',CONTAINER,'curl','-K','-'],input=curl_config(path,token,body),text=True)
+ return json.loads(out) if out.strip() else None
+def codex_problem(output,code):
+ text=output.lower()
+ if 'usage limit' in text or 'rate limit' in text or '429' in text:return "Codex reached this ChatGPT plan's usage limit. Try again later."
+ if 'login' in text or 'unauthorized' in text or '401' in text or 'not logged in' in text:return "Codex is signed out on the host: run 'codex login' there."
+ return 'Codex failed (exit %d). Try again.'%code
+def analyze(job,codex=None):
+ """Codex's answer to one queued analysis: {'result','model'} or {'error'}."""
+ codex=codex or os.environ.get('CODEX_BIN') or shutil.which('codex') or 'codex'
+ with tempfile.TemporaryDirectory() as directory:
+  d=pathlib.Path(directory);work=d/'work';work.mkdir();(d/'schema.json').write_text(json.dumps(job['schema']))
+  try:p=subprocess.run([codex,'exec',*CODEX_FLAGS,'-C',str(work),'--output-schema',str(d/'schema.json'),'-o',str(d/'answer.json'),'-'],input=job['prompt'],text=True,capture_output=True,timeout=CODEX_TIMEOUT,cwd=work)
+  except FileNotFoundError:return {'error':"Codex isn't installed on the host."}
+  except subprocess.TimeoutExpired:return {'error':'Codex took longer than %d minutes.'%(CODEX_TIMEOUT//60)}
+  answer=(d/'answer.json').read_text() if (d/'answer.json').exists() else ''
+  if p.returncode!=0 or not answer.strip():return {'error':codex_problem(p.stdout+p.stderr,p.returncode)}
+  model=re.search(r'^model:\s*(\S+)',p.stdout+p.stderr,re.M)
+  try:return {'result':json.loads(answer),'model':model.group(1) if model else ''}
+  except ValueError:return {'error':'Codex answered without the expected JSON. Try again.'}
+def ai_runner(once=False):
+ """Write the analyses the panel queues, one at a time. The panel holds each request up to 50 seconds until there is work."""
+ token=None;pause=0
+ while True:
+  if pause:time.sleep(pause)
+  try:
+   token=token or cli('--host-token').strip()
+   if not token:raise RuntimeError('The panel has no host token yet.')
+   job=panel('/internal/ai/next?wait=50',token);pause=0
+   if job:panel('/internal/ai/finish',token,{**analyze(job),'id':job['id']})
+  except Exception as error:
+   # The container may be restarting for a deploy, or a restore replaced the token: read it again after a pause.
+   print('AI runner: '+type(error).__name__,file=sys.stderr,flush=True);token=None;pause=min(60,(pause or 5)*2)
+  if once:return
 def main():
  with (STATE/'lock').open('w') as lock:
   try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -944,4 +991,4 @@ def main():
   temp=STATE/'state.tmp';temp.write_text(json.dumps(state));temp.replace(state_path)
   if errors:raise SystemExit('; '.join(errors)+' (credentials and upstream response bodies suppressed)')
   print('Release check, metrics collection, encrypted backup synchronization and app log import complete.')
-if __name__=='__main__':main()
+if __name__=='__main__':ai_runner() if sys.argv[1:]==['ai-runner'] else main()

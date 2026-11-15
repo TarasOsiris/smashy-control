@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { api } from "./api"
 import type { App, AppsData, Change, CustomerEvent, Purchase, Release, ReleaseEvent } from "./applog"
-import type { CustomerData, CustomersData } from "./customers"
+import type { CustomerAnalysis, CustomerData, CustomersData } from "./customers"
 import type { Analytics } from "./health"
 import type { AdsData, ReviewsData } from "./insights"
 import { useSession } from "./session"
@@ -45,6 +45,13 @@ export function useAnalytics() {
 /** An app's customer portraits (owner only); they change hourly. */
 export function useCustomers(app: number, enabled = true) {
   return useQuery({ queryKey: ["customers", app], enabled, refetchInterval: 300000, queryFn: () => api<CustomersData>(`/api/customers?app=${app}`) })
+}
+/** The customer's latest AI analysis; checked every few seconds while Codex writes it. */
+export function useCustomerAnalysis(app: number, id: string) {
+  return useQuery({
+    queryKey: ["analysis", app, id], queryFn: () => api<CustomerAnalysis>(`/api/customer/analysis?app=${app}&id=${encodeURIComponent(id)}`),
+    refetchInterval: (q) => (q.state.data?.status === "queued" || q.state.data?.status === "running" ? 3000 : false),
+  })
 }
 export function useCustomer(app: number, id: string | null) {
   return useQuery({ queryKey: ["customer", app, id], enabled: !!id, queryFn: () => api<CustomerData>(`/api/customer?app=${app}&id=${encodeURIComponent(id ?? "")}`) })
