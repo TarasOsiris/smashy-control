@@ -6,7 +6,7 @@ import { ApiError } from "@/lib/api"
 import { customerName, customerUrl, productName, type App, type CustomerEvent } from "@/lib/applog"
 import {
   acquisition, activitySeries, breakdown, currentPlan, customerHref, customerState, deviceName, eventLabel, firstSeen, isPaying, journey, lastActive, overview, platformName, posthogCustomerLink, sentryCustomerLink, sentryIssueLink, shortDate, utcDay,
-  type Customer, type CustomerIssue, type CustomerLinks, type JourneyItem, type Session, atRisk, grantEnds, isGrant } from "@/lib/customers"
+  type Customer, type CustomerIssue, type CustomerLinks, type JourneyItem, type Session, atRisk, grantEnds, isGrant, place, usesNow } from "@/lib/customers"
 import { clock, dayLabel, money, number, plural, relative, time } from "@/lib/format"
 import { AdsSection } from "./reviews"
 import { isFailure } from "@/lib/health"
@@ -415,15 +415,15 @@ function TopActions({ c }: { c: Customer }) {
 
 function Device({ c }: { c: Customer }) {
   const p = c.posthog, rc = c.revenuecat, props = p?.properties ?? {}
-  const place = [props.$geoip_city_name, props.$geoip_subdivision_1_name, props.$geoip_country_name || (rc?.country ? countryName(rc.country) : "")].filter(Boolean).join(", ")
+  const where = place(props.$geoip_city_name, props.$geoip_subdivision_1_name, props.$geoip_country_name || (rc?.country ? countryName(rc.country) : "")), now = usesNow(c)
   return (
     <Section title="Device and app">
       <Facts rows={[
-        ["Location", place ? <>{flag(props.$geoip_country_code || rc?.country || "")} {place}</> : ""],
+        ["Location", where ? <>{flag(props.$geoip_country_code || rc?.country || "")} {where}</> : ""],
         ["Time zone", props.$geoip_time_zone ?? ""],
         ["Device", deviceName(p?.device, p?.os)],
-        ["System", p?.os ? `${p.os} ${p.osVersion ?? ""}` : rc?.platform ? `${platformName(rc.platform)} ${rc.platformVersion}` : ""],
-        ["App version", p?.appVersion || rc?.appVersion || ""],
+        ["System", now.system],
+        ["App version", now.version],
         ["Started on", p?.firstVersion && p.firstVersion !== p.appVersion ? p.firstVersion : ""],
         ["Versions used", (p?.versions?.length ?? 0) > 1 ? p!.versions!.join(", ") : ""],
         ["First seen", firstSeen(c) ? time(firstSeen(c)) : ""],
@@ -577,7 +577,7 @@ function CustomerPortrait({ app, id }: { app: App; id: string }) {
   const { customer: c, events, links } = query.data
   const state = customerState(c), p = c.posthog, rc = c.revenuecat, props = p?.properties ?? {}
   const country = props.$geoip_country_code || rc?.country || "", city = props.$geoip_city_name || ""
-  const since = firstSeen(c), seen = lastActive(c), issues = c.sentry?.issues ?? []
+  const since = firstSeen(c), seen = lastActive(c), issues = c.sentry?.issues ?? [], now = usesNow(c)
   const crashes = issues.filter((i) => i.unhandled || i.level === "fatal").length
   const payments = events.filter((e) => e.usd > 0 && e.kind !== "refund").length
   const copy = async () => { try { await navigator.clipboard.writeText(c.id); toast("Customer ID copied.") } catch { toast("Couldn’t copy the ID.", true) } }
@@ -593,7 +593,7 @@ function CustomerPortrait({ app, id }: { app: App; id: string }) {
             {state.note && <span className="text-sm text-muted-foreground">{state.note}</span>}
           </div>
           <p className="mt-1 text-sm text-muted-foreground">
-            {[city && country ? `${city}, ${countryName(country)}` : country ? countryName(country) : "", deviceName(p?.device, p?.os), p?.os ? `${p.os} ${p.osVersion ?? ""}`.trim() : rc?.platform && platformName(rc.platform), (p?.appVersion || rc?.appVersion) && `version ${p?.appVersion || rc?.appVersion}`].filter(Boolean).join(" · ")}
+            {[place(city, country ? countryName(country) : ""), deviceName(p?.device, p?.os), now.system, now.version && `version ${now.version}`].filter(Boolean).join(" · ")}
           </p>
           {since > 0 && <p className="mt-0.5 text-sm text-muted-foreground">With you for {plural(days(Date.now() - since), "day")}, since {shortDate(since)}</p>}
         </div>

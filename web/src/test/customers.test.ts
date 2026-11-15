@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { acquisition, activitySeries, atRisk, breakdown, customerState, eventLabel, firstSeen, journey, overview, sentryCustomerLink, sentryIssueLink, sessionsOf, type Customer, type RecentEvent } from "@/lib/customers"
+import { acquisition, activitySeries, atRisk, breakdown, customerState, eventLabel, firstSeen, journey, overview, place, usesNow, sentryCustomerLink, sentryIssueLink, sessionsOf, type Customer, type RecentEvent } from "@/lib/customers"
 import type { CustomerEvent } from "@/lib/applog"
 
 const D = 86400000, NOW = Date.UTC(2026, 10, 14, 15)
@@ -29,6 +29,19 @@ describe("customer state", () => {
     expect(customerState(customer({ spent: 0 }, { subscriptions: [grant({ periodEndsAt: Date.now() + 30 * D })] })).note).toMatch(/^until /)
     // A paid subscription decides over a grant running alongside it.
     expect(customerState(customer({}, { subscriptions: [grant(), sub({ autoRenew: "will_not_renew" })] })).label).toBe("Cancelled")
+  })
+})
+
+describe("what they use now", () => {
+  it("takes the app version and system from whichever source saw them last", () => {
+    const ph = { firstSeen: NOW - 30 * D, lastSeen: NOW - 20 * D, events: 1, days: 1, sessions: 1, appVersion: "1.8", os: "iOS", osVersion: "26.5.2" }
+    const c = customer({ posthog: ph }, { lastSeen: NOW - D, appVersion: "1.12", platform: "iOS", platformVersion: "Version 27.2.1 (Build 24B156)" })
+    expect(usesNow(c)).toEqual({ version: "1.12", system: "iOS 27.2.1" })
+    expect(usesNow(customer({ posthog: { ...ph, lastSeen: NOW } }, { lastSeen: NOW - D, appVersion: "1.12" }))).toEqual({ version: "1.8", system: "iOS 26.5.2" })
+  })
+  it("names a place once when the city shares its region's name", () => {
+    expect(place("Lviv", "Lviv", "Ukraine")).toBe("Lviv, Ukraine")
+    expect(place(undefined, "", "Ukraine")).toBe("Ukraine")
   })
 })
 

@@ -70,6 +70,20 @@ export function customerState(c: Customer): { label: string; tone: Tone; note: s
 const PLATFORMS: Record<string, string> = { ios: "iOS", ipados: "iPadOS", android: "Android", macos: "macOS", uikitformac: "Mac", watchos: "watchOS", tvos: "tvOS", visionos: "visionOS" }
 /** RevenueCat's platform name as people say it ("uikitformac" is the iPad app on a Mac). */
 export const platformName = (p: string) => PLATFORMS[p.toLowerCase()] ?? p
+const systemVersion = (v: string) => v.match(/\d+(?:\.\d+)*/)?.[0] ?? v
+/**
+ * The app version and system they use now, from whichever of PostHog and RevenueCat saw them last: someone who stopped
+ * sending PostHog events (or switched devices) can be on a newer version in RevenueCat.
+ */
+export function usesNow(c: Customer): { version: string; system: string } {
+  const p = c.posthog, rc = c.revenuecat
+  const ph = { version: p?.appVersion ?? "", system: p?.os ? `${p.os} ${p.osVersion ?? ""}`.trim() : "" }
+  const r = { version: rc?.appVersion ?? "", system: rc?.platform ? `${platformName(rc.platform)} ${systemVersion(rc.platformVersion ?? "")}`.trim() : "" }
+  const [first, second] = (Number(rc?.lastSeen) || 0) > (Number(p?.lastSeen) || 0) ? [r, ph] : [ph, r]
+  return { version: first.version || second.version, system: first.system || second.system }
+}
+/** "Lviv, Lviv, Ukraine" reads "Lviv, Ukraine": a city can share its region's name. */
+export const place = (...parts: (string | undefined)[]) => parts.filter((x, i, all): x is string => !!x && x !== all[i - 1]).join(", ")
 /** A device as people say it: Macs report only their chip ("arm64"), phones their model ("iPhone15,4"). */
 export function deviceName(device: string | undefined, os: string | undefined) {
   if (!device) return ""

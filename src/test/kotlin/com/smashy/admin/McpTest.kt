@@ -292,11 +292,19 @@ class McpTest {
                 obj("key" to "tf:172", "platform" to "ios", "store" to "testflight", "status" to "VALID", "version" to "1.12", "build" to "172", "at" to now - hour))))
             log.importPortraits(obj("app" to app, "project" to "proj1234567", "customers" to listOf(
                 obj("id" to "leaving", "status" to "active", "spent" to 39.98, "revenuecat" to obj("subscriptions" to listOf(obj("product" to "Yearly", "period" to "year", "status" to "active", "autoRenew" to "will_not_renew", "periodEndsAt" to now + 72 * hour, "access" to true, "usd" to 39.98)))),
-                obj("id" to "staying", "status" to "active", "spent" to 4.99, "revenuecat" to obj("subscriptions" to listOf(obj("product" to "Monthly", "period" to "month", "status" to "active", "autoRenew" to "will_renew", "access" to true, "usd" to 4.99)))),
+                obj("id" to "staying", "status" to "active", "spent" to 4.99, "revenuecat" to obj("country" to "UA", "subscriptions" to listOf(obj("product" to "Monthly", "period" to "month", "status" to "active", "autoRenew" to "will_renew", "access" to true, "usd" to 4.99))),
+                    "posthog" to obj("persons" to listOf("9c8817f3-e912-5613-bc9f-424afd9980a9"), "firstSeen" to now - 20 * 24 * hour, "lastSeen" to now - hour, "events" to 6, "days" to 2, "sessions" to 2,
+                        "properties" to obj("\$geoip_city_name" to "Lviv", "\$geoip_subdivision_1_name" to "Lviv", "\$geoip_country_name" to "Ukraine", "\$geoip_country_code" to "UA", "captions_style" to "bold"),
+                        "top" to listOf(listOf("export_started", 3, now - hour), listOf("\$identify", 9, now - hour)),
+                        "recent" to listOf(listOf(now - 26 * hour, "\$screen", "s1", "1.11", "Projects", obj()), listOf(now - 26 * hour + 60_000, "project_opened", "s1", "1.11", "Projects", obj()),
+                            listOf(now - 2 * hour, "\$screen", "s2", "1.11", "Editor", obj()), listOf(now - 2 * hour + 1000, "export_started", "s2", "1.11", "Editor", obj("format" to "mp4")),
+                            listOf(now - 2 * hour + 2000, "export_started", "s2", "1.11", "Editor", obj("format" to "mp4")), listOf(now - 2 * hour + 300_000, "export_failed", "s2", "1.11", "Editor", obj("reason" to "disk full")))),
+                    "sentry" to obj("issues" to listOf(obj("id" to "7574346377", "shortId" to "CAPTIONS-BRO-3", "title" to "Export crashed", "level" to "fatal", "unhandled" to true, "platform" to "ios", "events" to 3, "firstSeen" to now - 2 * hour, "lastSeen" to now - hour, "versions" to listOf("1.11"))),
+                        "days" to listOf(listOf(java.time.LocalDate.now(ZoneOffset.UTC).toString(), "7574346377", 3)))),
                 // A lifetime grant from the RevenueCat dashboard, with RevenueCat's placeholder first-seen date (Aug 1, 2013).
                 obj("id" to "gifted", "status" to "active", "spent" to 0, "posthog" to obj("firstSeen" to now - 40 * 24 * hour),
                     "revenuecat" to obj("firstSeen" to 1_375_340_400_000L, "subscriptions" to listOf(obj("store" to "promotional", "status" to "active", "autoRenew" to "will_not_renew", "periodEndsAt" to now + 200L * 365 * 24 * hour, "access" to true, "usd" to 0))))),
-                "all" to listOf("leaving", "staying", "gifted")))
+                "all" to listOf("leaving", "staying", "gifted"), "links" to obj("posthog" to 77, "posthogMatched" to 1, "sentry" to 1, "sentryMatched" to 1)))
             val mcp = Mcp(log, db, Projects(), Bot(), null, emptyList())
             suspend fun call(name: String, args: JsonObject): JsonObject {
                 val result = mcp.handle(obj("jsonrpc" to "2.0", "id" to 1, "method" to "tools/call", "params" to obj("name" to name, "arguments" to args)), Grant(1, null, OAuth.scopes.keys, "test"))["result"]!!.jsonObject
@@ -322,6 +330,38 @@ class McpTest {
             assertEquals("free access granted in RevenueCat, for life", gifted.str("state"))
             assertNull(gifted["revenuecat"]!!.jsonObject["firstSeen"])
             assertEquals(iso(now - 40 * 24 * hour), call("list_customers", obj("app" to "captions-bro", "search" to "gifted"))["customers"]!!.jsonArray[0].jsonObject.str("firstSeen"))
+
+            // The list's summary and filters match the Customers tab.
+            val summary = call("list_customers", obj("app" to "captions-bro"))["summary"]!!.jsonObject
+            assertEquals(listOf(1L, 1L, 1L, 1L), listOf("subscribedNow", "cancelledStillRunning", "freeAccess", "hadACrash").map { summary.long(it) })
+            assertEquals("Unknown", summary["bySource"]!!.jsonArray[0].jsonObject.str("label"))
+            suspend fun only(filter: String) = call("list_customers", obj("app" to "captions-bro", "filter" to filter))["customers"]!!.jsonArray.map { it.jsonObject.str("id") }
+            assertEquals(listOf("gifted"), only("free_access")); assertEquals(listOf("staying"), only("with_errors"))
+
+            // The portrait: overview, sessions step by step, errors per day and links.
+            val staying = call("get_customer", obj("app" to "captions-bro", "customer" to "staying"))
+            assertEquals("Lviv, Ukraine", staying["overview"]!!.jsonObject.str("location")); assertEquals("subscriber", staying.str("state"))
+            assertEquals(mapOf("captions_style" to "bold"), staying["posthog"]!!.jsonObject["appSettings"]!!.jsonObject.mapValues { it.value.jsonPrimitive.content })
+            assertEquals(listOf("export_started"), staying["posthog"]!!.jsonObject["topEvents"]!!.jsonArray.map { it.jsonObject.str("event") })
+            val sessions = staying["sessions"]!!.jsonArray.map { it.jsonObject }
+            assertEquals(2, sessions.size); assertEquals(listOf("Editor"), sessions[0]["screens"]!!.jsonArray.map { it.jsonPrimitive.content }); assertEquals(1L, sessions[0].long("failures"))
+            val steps = sessions[0]["steps"]!!.jsonArray.map { it.jsonPrimitive.content }
+            assertTrue(steps[1].endsWith("Export started ×2 (format: mp4)"), steps.toString()); assertTrue(steps[2].endsWith("FAILED Export failed (reason: disk full)"), steps.toString())
+            val issue = staying["sentryIssues"]!!.jsonArray[0].jsonObject
+            assertEquals(3L, issue["byDay"]!!.jsonObject.values.single().jsonPrimitive.long); assertContains(issue.str("url"), "/issues/7574346377/?query=")
+            val links = staying["links"]!!.jsonObject
+            assertTrue(links.str("posthogEvents").startsWith("https://us.posthog.com/project/77/sql?open_query=")); assertContains(links.str("sentry"), "rc_user_id")
+
+            // Where versions stand against production.
+            val next = call("get_version", obj("app" to "captions-bro", "platform" to "ios"))
+            assertEquals("next", next.str("stage")); assertEquals("1.11", next["live"]!!.jsonObject.str("liveVersion"))
+            assertEquals(listOf("1.12" to "next", "1.11" to "live"), next["versions"]!!.jsonArray.map { it.jsonObject.str("version") to it.jsonObject.str("stage") })
+            assertEquals("app_store", call("get_version", obj("app" to "captions-bro", "platform" to "ios", "version" to "1.11"))["live"]!!.jsonObject.str("store"))
+
+            val overview = call("get_app_overview", obj("app" to "captions-bro"))
+            val ios = overview["platforms"]!!.jsonArray.map { it.jsonObject }.first { it.str("platform") == "ios" }
+            assertEquals("1.11", ios["live"]!!.jsonObject.str("version")); assertEquals("1.12", ios["next"]!!.jsonObject.str("version"))
+            assertEquals(2L, overview["testing"]!!.jsonObject.long("toCheck")); assertEquals(1L, overview["customers"]!!.jsonObject.long("atRisk"))
         }
     }
 
