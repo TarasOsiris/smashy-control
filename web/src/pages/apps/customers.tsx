@@ -1,13 +1,13 @@
 import { useState, type ReactNode } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import {
-  ArrowLeft, Bug, ChevronDown, CircleHelp, Copy, ExternalLink, Fingerprint, Leaf, LoaderCircle, Mail, Megaphone, MonitorSmartphone, OctagonAlert, Phone, RefreshCw, Search, Sparkles, TriangleAlert, User, Users,
+  Activity, ArrowLeft, Bug, ChevronDown, CircleCheck, CircleDollarSign, CircleHelp, Copy, Dot, Info, ExternalLink, Fingerprint, Leaf, LoaderCircle, Mail, Megaphone, MonitorSmartphone, OctagonAlert, Phone, RefreshCw, Search, Smartphone, Sparkles, TriangleAlert, User, Users,
 } from "lucide-react"
 import { api, ApiError } from "@/lib/api"
-import { customerName, customerUrl, productName, type App, type CustomerEvent, type Tone } from "@/lib/applog"
+import { customerName, customerUrl, productName, type App, type CustomerEvent } from "@/lib/applog"
 import {
   acquisition, activitySeries, breakdown, currentPlan, customerHref, customerState, deviceName, eventLabel, firstSeen, isPaying, journey, lastActive, overview, platformName, posthogCustomerLink, sentryCustomerLink, sentryIssueLink, shortDate, utcDay,
-  type Customer, type CustomerIssue, type CustomerLinks, type JourneyItem, type Session, atRisk, contact, grantEnds, isGrant, place, usesNow, type AnalysisResult, type CustomerAnalysis } from "@/lib/customers"
+  type Customer, type CustomerIssue, type CustomerLinks, type JourneyItem, type Session, atRisk, contact, grantEnds, isGrant, place, readAnalysis, usesNow, type AnalysisAction, type AnalysisSection, type CustomerAnalysis, type Finding, type FindingTone } from "@/lib/customers"
 import { clock, dateTime, dayLabel, money, number, plural, relative, time } from "@/lib/format"
 import { AdsSection } from "./reviews"
 import { isFailure } from "@/lib/health"
@@ -569,30 +569,86 @@ function NoActivity({ links, app }: { links: CustomerLinks; app: App }) {
   return <Section title="Activity"><p className="text-sm text-muted-foreground">{text}</p></Section>
 }
 
-const OUTLOOK: Record<string, Tone> = { "likely to stay": "live", "at risk": "pending", "already gone": "bad", "too early to tell": "neutral" }
-function AnalysisBody({ r }: { r: AnalysisResult }) {
+/** Text with its key numbers and phrases (marked **like this** by the analysis) in bold. */
+function Marked({ text }: { text: string }) {
+  return <>{text.split(/\*\*(.+?)\*\*/g).map((part, i) => (i % 2 ? <strong key={i} className="font-semibold text-foreground">{part}</strong> : part))}</>
+}
+/** How the analysis reads the customer's future, as a banner color and label. */
+const OUTLOOK: Record<string, { label: string; box: string; text: string }> = {
+  "likely to stay": { label: "Likely to stay", box: "border-emerald-600/70 bg-emerald-500/10", text: "text-emerald-800 dark:text-emerald-300" },
+  "at risk": { label: "At risk", box: "border-amber-500/80 bg-amber-500/10", text: "text-amber-800 dark:text-amber-300" },
+  "already gone": { label: "Already gone", box: "border-destructive/70 bg-destructive/10", text: "text-destructive" },
+  "too early to tell": { label: "Too early to tell", box: "border-border bg-muted/50", text: "text-muted-foreground" },
+}
+const FINDING: Record<FindingTone, [typeof CircleCheck, string, string]> = {
+  bad: [OctagonAlert, "text-destructive", "Problem"], warning: [TriangleAlert, "text-amber-600 dark:text-amber-400", "Worth watching"],
+  good: [CircleCheck, "text-emerald-600 dark:text-emerald-400", "Good sign"], neutral: [Dot, "text-muted-foreground", ""],
+}
+function Findings({ items, className }: { items: Finding[]; className?: string }) {
+  return (
+    <ul className={cn("space-y-1.5", className)}>
+      {items.map((f, i) => { const [Icon, color, label] = FINDING[f.tone]
+        return <li key={i} data-tone={f.tone} className="flex gap-2"><Icon className={cn("mt-0.5 size-4 shrink-0", color)} aria-label={label || undefined} aria-hidden={!label} /><span className="min-w-0"><Marked text={f.text} /></span></li> })}
+    </ul>
+  )
+}
+const PRIORITY: Record<AnalysisAction["priority"], string> = {
+  high: "bg-destructive/10 text-destructive ring-destructive/25", medium: "bg-amber-500/10 text-amber-800 ring-amber-500/30 dark:text-amber-300", low: "bg-muted text-muted-foreground ring-border",
+}
+const SECTION_ICON: Record<AnalysisSection["kind"], typeof CircleCheck> = { money: CircleDollarSign, usage: Activity, problems: Bug, acquisition: Megaphone, device: Smartphone, other: Info }
+
+/** The analysis for scanning: the outlook first, then what matters most and what to do, then the detail, then what's missing. */
+function AnalysisBody({ raw }: { raw: unknown }) {
+  const r = readAnalysis(raw), outlook = OUTLOOK[r.outlook.verdict] ?? OUTLOOK["too early to tell"]
+  const [gapsOpen, setGapsOpen] = useState(false)
   return (
     <div className="analysis-result space-y-4 text-sm">
-      <div>
-        <p className="text-base font-semibold">{r.headline}</p>
-        <p className="mt-1.5 flex flex-wrap items-baseline gap-x-2 gap-y-1"><StatusPill tone={OUTLOOK[r.outlook?.verdict] ?? "neutral"}>{r.outlook?.verdict ? r.outlook.verdict.charAt(0).toUpperCase() + r.outlook.verdict.slice(1) : "Outlook"}</StatusPill><span className="text-muted-foreground">{r.outlook?.why}</span></p>
-        <p className="mt-2 leading-relaxed">{r.summary}</p>
+      <div className={cn("analysis-outlook rounded-md border-l-4 px-4 py-3", outlook.box)}>
+        <p className={cn("text-xs font-semibold tracking-wide uppercase", outlook.text)}>{outlook.label}</p>
+        <p className="mt-1 text-base leading-snug font-semibold"><Marked text={r.headline} /></p>
+        {r.outlook.why && <p className="mt-1"><Marked text={r.outlook.why} /></p>}
+        {r.summary && <p className="mt-2 leading-relaxed text-muted-foreground"><Marked text={r.summary} /></p>}
       </div>
-      <div className="grid gap-4 md:grid-cols-2">
-        {(r.sections ?? []).map((s) => (
-          <div key={s.title} className="min-w-0">
-            <h3 className="mb-1 font-medium">{s.title}</h3>
-            <ul className="list-disc space-y-1 pl-5 text-muted-foreground marker:text-border">{s.points.map((x, i) => <li key={i}><span className="text-foreground">{x}</span></li>)}</ul>
-          </div>
-        ))}
-      </div>
-      {(r.actions ?? []).length > 0 && (
-        <div className="rounded-md bg-muted/50 px-3 py-2.5">
-          <h3 className="mb-1 font-medium">What you could do</h3>
-          <ol className="list-decimal space-y-1 pl-5">{r.actions.map((x, i) => <li key={i}>{x}</li>)}</ol>
+      {(r.highlights.length > 0 || r.actions.length > 0) && (
+        <div className="grid gap-4 md:grid-cols-2">
+          {r.highlights.length > 0 && (
+            <div className="analysis-highlights min-w-0">
+              <h3 className="mb-2 font-semibold">What matters most</h3>
+              <Findings items={r.highlights} />
+            </div>
+          )}
+          {r.actions.length > 0 && (
+            <div className="analysis-actions min-w-0">
+              <h3 className="mb-2 font-semibold">What you could do</h3>
+              <ol className="space-y-1.5">
+                {r.actions.map((a, i) => (
+                  <li key={i} className="flex items-start gap-2">
+                    <span className={cn("mt-px w-16 shrink-0 rounded px-1.5 py-0.5 text-center text-[11px] font-medium capitalize ring-1 ring-inset", PRIORITY[a.priority])}>{a.priority}</span>
+                    <span className="min-w-0"><Marked text={a.text} /></span>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          )}
         </div>
       )}
-      {(r.gaps ?? []).length > 0 && <p className="text-xs text-muted-foreground"><span className="font-medium">Not enough data:</span> {r.gaps.join(" · ")}</p>}
+      {r.sections.length > 0 && (
+        <div className="analysis-sections grid gap-3 md:grid-cols-2">
+          {r.sections.map((s, i) => { const Icon = SECTION_ICON[s.kind]
+            return (
+              <div key={`${s.title}-${i}`} className="min-w-0 rounded-md border px-3 py-2.5">
+                <h3 className="mb-1.5 flex items-center gap-1.5 font-medium"><Icon className="size-4 text-muted-foreground" />{s.title}</h3>
+                <Findings items={s.points} className="text-[13px]" />
+              </div>
+            ) })}
+        </div>
+      )}
+      {r.gaps.length > 0 && (
+        <Collapsible open={gapsOpen} onOpenChange={setGapsOpen}>
+          <CollapsibleTrigger asChild><button type="button" className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground"><CircleHelp className="size-3.5" />Missing data ({r.gaps.length})<ChevronDown className={cn("size-3.5 transition-transform", gapsOpen && "rotate-180")} /></button></CollapsibleTrigger>
+          <CollapsibleContent><ul className="analysis-gaps mt-1.5 list-disc space-y-0.5 pl-5 text-xs text-muted-foreground">{r.gaps.map((g, i) => <li key={i}><Marked text={g} /></li>)}</ul></CollapsibleContent>
+        </Collapsible>
+      )}
     </div>
   )
 }
@@ -623,7 +679,7 @@ function AiAnalysis({ a, c, onRun, busy }: { a: CustomerAnalysis; c: Customer; o
         </AlertDescription></Alert>
       )}
       {written && !working && lastActive(c) > generated && <p className="analysis-stale mb-3 text-xs text-amber-700 dark:text-amber-300">They used the app after this analysis was generated. Refresh to include it.</p>}
-      {written && <AnalysisBody r={written.result!} />}
+      {written && <AnalysisBody raw={written.result} />}
     </Section>
   )
 }

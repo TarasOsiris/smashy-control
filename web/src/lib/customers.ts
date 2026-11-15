@@ -28,7 +28,29 @@ export type SentryErrors = { issues: CustomerIssue[]; days?: [string, string, nu
 export type Customer = { id: string; status: string; spent: number; updated: number; revenuecat: RcDetail | null; posthog: PosthogActivity | null; sentry: SentryErrors | null }
 export type CustomerLinks = { project?: string; posthog?: number; posthogMatched?: number; sentry?: number; sentryMatched?: number }
 /** Codex's analysis of one customer (owner only): written on the host with the owner's ChatGPT login, from the portrait. */
-export type AnalysisResult = { headline: string; summary: string; outlook: { verdict: string; why: string }; sections: { title: string; points: string[] }[]; actions: string[]; gaps: string[] }
+export type FindingTone = "bad" | "warning" | "good" | "neutral"
+export type Finding = { text: string; tone: FindingTone }
+export type AnalysisAction = { text: string; priority: "high" | "medium" | "low" }
+export type AnalysisSection = { title: string; kind: "money" | "usage" | "problems" | "acquisition" | "device" | "other"; points: Finding[] }
+/** An analysis as the page shows it. Key numbers and phrases in its texts are wrapped in **double asterisks**. */
+export type AnalysisResult = { headline: string; summary: string; outlook: { verdict: string; why: string }; highlights: Finding[]; actions: AnalysisAction[]; sections: AnalysisSection[]; gaps: string[] }
+const TONES = new Set(["bad", "warning", "good", "neutral"]), PRIORITIES = new Set(["high", "medium", "low"]), KINDS = new Set(["money", "usage", "problems", "acquisition", "device", "other"])
+const list = (x: unknown): unknown[] => (Array.isArray(x) ? x : [])
+const finding = (x: unknown): Finding => typeof x === "string" ? { text: x, tone: "neutral" }
+  : { text: String((x as Finding)?.text ?? ""), tone: TONES.has((x as Finding)?.tone) ? (x as Finding).tone : "neutral" }
+/** Any stored analysis in today's shape: the first ones had plain-text points and actions, and no highlights. */
+export function readAnalysis(raw: unknown): AnalysisResult {
+  const r = (raw ?? {}) as Record<string, unknown>, outlook = (r.outlook ?? {}) as Record<string, unknown>
+  return {
+    headline: String(r.headline ?? ""), summary: String(r.summary ?? ""), outlook: { verdict: String(outlook.verdict ?? ""), why: String(outlook.why ?? "") },
+    highlights: list(r.highlights).map(finding).filter((f) => f.text),
+    actions: list(r.actions).map((a): AnalysisAction => typeof a === "string" ? { text: a, priority: "medium" }
+      : { text: String((a as AnalysisAction)?.text ?? ""), priority: PRIORITIES.has((a as AnalysisAction)?.priority) ? (a as AnalysisAction).priority : "medium" }).filter((a) => a.text),
+    sections: list(r.sections).map((s) => { const x = (s ?? {}) as Record<string, unknown>
+      return { title: String(x.title ?? ""), kind: (KINDS.has(String(x.kind)) ? x.kind : "other") as AnalysisSection["kind"], points: list(x.points).map(finding).filter((f) => f.text) } }).filter((s) => s.points.length),
+    gaps: list(r.gaps).map(String).filter(Boolean),
+  }
+}
 export type CustomerAnalysis = {
   /** The newest request: waiting, being written, written or failed. */
   status: "none" | "queued" | "running" | "done" | "failed"

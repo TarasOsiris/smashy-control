@@ -238,8 +238,11 @@ describe("apps", () => {
 describe("AI analysis", () => {
   it("asks Codex for a customer analysis, keeps it with its date and refreshes it on request", async () => {
     const first = { headline: "A yearly subscriber whose exports keep failing.", summary: "Found the app through Apple Search Ads and converted after the trial.",
-      outlook: { verdict: "at risk", why: "Exports failed twice this week." }, sections: [{ title: "Problems", points: ["Export failed 3 times on 1.11."] }],
-      actions: ["Fix the export crash in 1.11."], gaps: ["No Sentry user context before 1.10."] }
+      outlook: { verdict: "at risk", why: "Exports failed **twice** this week." },
+      highlights: [{ text: "Paid **$39.98** for a year on 12 Oct.", tone: "good" }, { text: "Export failed **3 times** on 1.11.", tone: "bad" }],
+      actions: [{ text: "**Fix the export crash** in 1.11.", priority: "high" }, { text: "Ask how they use captions.", priority: "low" }],
+      sections: [{ title: "Problems", kind: "problems", points: [{ text: "A **WatchdogTermination** crash on 14 Nov.", tone: "warning" }] }],
+      gaps: ["No Sentry user context before 1.10."] }
     const second = { ...first, headline: "Back to exporting every day." }
     const generated = Date.UTC(2026, 9, 1, 8, 39)
     let status: "none" | "running" | "done" = "none", written: { id: number; generated: number; model: string; result: typeof first } | null = null
@@ -259,7 +262,15 @@ describe("AI analysis", () => {
     expect(screen.getByRole("button", { name: /Analyzing/ })).toBeDisabled()
     status = "done"; written = { id: 1, generated, model: "gpt-test", result: first }
     const section = await waitFor(() => { const s = document.querySelector(".analysis-result"); expect(s).not.toBeNull(); return s as HTMLElement }, { timeout: 5000 })
-    expect(section).toHaveTextContent(/A yearly subscriber whose exports keep failing\..*At risk.*Exports failed twice this week.*Problems.*Export failed 3 times on 1\.11.*What you could do.*Fix the export crash/)
+    // The outlook first, then what matters most and what to do, then the detail; missing data folds away.
+    expect(section).toHaveTextContent(/At risk.*A yearly subscriber whose exports keep failing\..*Exports failed twice this week.*What matters most.*Paid \$39\.98.*Export failed 3 times.*What you could do.*high.*Fix the export crash in 1\.11.*low.*Ask how.*Problems.*WatchdogTermination crash/)
+    expect(section.querySelector(".analysis-outlook")).toHaveClass("border-amber-500/80")
+    expect([...section.querySelectorAll(".analysis-highlights [data-tone]")].map((x) => x.getAttribute("data-tone"))).toEqual(["good", "bad"])
+    expect([...section.querySelectorAll("strong")].map((x) => x.textContent)).toEqual(expect.arrayContaining(["twice", "$39.98", "3 times", "Fix the export crash", "WatchdogTermination"]))
+    expect(section).not.toHaveTextContent(/\*\*/)
+    expect(section).not.toHaveTextContent(/No Sentry user context/)
+    await user.click(within(section).getByRole("button", { name: /Missing data \(1\)/ }))
+    expect(section.querySelector(".analysis-gaps")).toHaveTextContent(/No Sentry user context before 1\.10/)
     // The analysis is kept with the date it was generated; the header button gives way to Refresh.
     const date = document.querySelector(".analysis-date") as HTMLTimeElement
     expect(date.dateTime).toBe("2026-10-01T08:39:00.000Z"); expect(date).toHaveTextContent(/2026/)

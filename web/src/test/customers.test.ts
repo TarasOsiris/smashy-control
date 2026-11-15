@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { acquisition, activitySeries, atRisk, breakdown, contact, customerState, eventLabel, firstSeen, journey, overview, place, usesNow, sentryCustomerLink, sentryIssueLink, sessionsOf, type Customer, type RecentEvent } from "@/lib/customers"
+import { acquisition, activitySeries, atRisk, breakdown, contact, customerState, readAnalysis, eventLabel, firstSeen, journey, overview, place, usesNow, sentryCustomerLink, sentryIssueLink, sessionsOf, type Customer, type RecentEvent } from "@/lib/customers"
 import type { CustomerEvent } from "@/lib/applog"
 
 const D = 86400000, NOW = Date.UTC(2026, 10, 14, 15)
@@ -29,6 +29,16 @@ describe("customer state", () => {
     expect(customerState(customer({ spent: 0 }, { subscriptions: [grant({ periodEndsAt: Date.now() + 30 * D })] })).note).toMatch(/^until /)
     // A paid subscription decides over a grant running alongside it.
     expect(customerState(customer({}, { subscriptions: [grant(), sub({ autoRenew: "will_not_renew" })] })).label).toBe("Cancelled")
+  })
+})
+
+describe("AI analysis", () => {
+  it("reads the first analyses, with plain-text points and actions, in today's shape", () => {
+    const old = readAnalysis({ headline: "H", summary: "S", outlook: { verdict: "at risk", why: "W" }, sections: [{ title: "Money", points: ["Paid $26.68."] }, { title: "Empty", points: [] }], actions: ["Check in."], gaps: ["No ads data."] })
+    expect(old).toEqual({ headline: "H", summary: "S", outlook: { verdict: "at risk", why: "W" }, highlights: [], actions: [{ text: "Check in.", priority: "medium" }],
+      sections: [{ title: "Money", kind: "other", points: [{ text: "Paid $26.68.", tone: "neutral" }] }], gaps: ["No ads data."] })
+    expect(readAnalysis({ highlights: [{ text: "x", tone: "loud" }], actions: [{ text: "y", priority: "urgent" }] })).toMatchObject({ highlights: [{ tone: "neutral" }], actions: [{ priority: "medium" }] })
+    expect(readAnalysis(null)).toMatchObject({ headline: "", sections: [], gaps: [] })
   })
 })
 
