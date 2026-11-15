@@ -22,7 +22,7 @@ class Analyses(private val db: Store, private val context: (app: JsonObject, cus
     companion object {
         /** A job running longer than this has lost its runner. */
         const val RUN_LIMIT = 15 * 60_000L
-        /** Analyses kept per customer, newest first. */
+        /** Analyses kept per customer, newest first; the newest written one is always kept. */
         const val KEEP = 3
         private const val QUEUE_LIMIT = 10
         val verdicts = listOf("likely to stay", "at risk", "already gone", "too early to tell")
@@ -57,17 +57,19 @@ class Analyses(private val db: Store, private val context: (app: JsonObject, cus
     private fun expire(now: Long = System.currentTimeMillis()) =
         db.execute("UPDATE customer_analyses SET status='failed', error='Codex did not answer in time. Try again.', finished=? WHERE status='running' AND started<?", now, now - RUN_LIMIT)
 
-    private fun view(row: JsonObject): JsonObject {
-        val result = row["result"]?.let { (it as? JsonPrimitive)?.contentOrNull }?.let { runCatching { Json.parseToJsonElement(it) }.getOrNull() }
-        return obj("id" to row.long("id"), "status" to row.str("status"), "requested" to row.long("requested"), "started" to row.long("started"), "finished" to row.long("finished"),
-            "model" to row.str("model"), "error" to row.str("error"), "result" to result, "runnerOnline" to (System.currentTimeMillis() - polled < 90_000))
-    }
-
-    /** The customer's latest analysis, or `none`. */
+    /**
+     * What the page shows: the newest request (`status` and `job`: waiting, running, written or failed) and the newest
+     * analysis that was written (`analysis`, with when it was generated), which stays on screen while a refresh runs or
+     * after one fails.
+     */
     fun latest(app: Long, customer: String): JsonObject {
         expire()
-        return db.rows("SELECT * FROM customer_analyses WHERE app_id=? AND customer=? ORDER BY id DESC LIMIT 1", app, customer).firstOrNull()?.let(::view)
-            ?: obj("status" to "none", "runnerOnline" to (System.currentTimeMillis() - polled < 90_000))
+        fun newest(done: Boolean) = db.rows("SELECT * FROM customer_analyses WHERE app_id=? AND customer=? ${if (done) "AND status='done'" else ""} ORDER BY id DESC LIMIT 1", app, customer).firstOrNull()
+        val job = newest(false); val done = newest(true)
+        return obj("status" to (job?.str("status") ?: "none"),
+            "job" to job?.let { obj("id" to it.long("id"), "requested" to it.long("requested"), "started" to it.long("started"), "finished" to it.long("finished"), "error" to it.str("error")) },
+            "analysis" to done?.let { obj("id" to it.long("id"), "generated" to it.long("finished"), "model" to it.str("model"), "result" to runCatching { Json.parseToJsonElement(it.str("result")) }.getOrNull()) },
+            "runnerOnline" to (System.currentTimeMillis() - polled < 90_000))
     }
 
     /** Queue an analysis, or return the one already waiting or running for this customer. */
@@ -146,8 +148,9 @@ class Analyses(private val db: Store, private val context: (app: JsonObject, cus
         db.atomic {
             db.execute("UPDATE customer_analyses SET status=?, result=?, error=?, model=?, finished=? WHERE id=?",
                 if (valid && error.isEmpty()) "done" else "failed", if (valid && error.isEmpty()) result.toString().take(100_000) else null, error, body.str("model").take(80), now, id)
-            db.execute("DELETE FROM customer_analyses WHERE app_id=? AND customer=? AND id NOT IN (SELECT id FROM customer_analyses WHERE app_id=? AND customer=? ORDER BY id DESC LIMIT $KEEP)",
-                row.long("app_id"), row.str("customer"), row.long("app_id"), row.str("customer"))
+            db.execute("DELETE FROM customer_analyses WHERE app_id=? AND customer=? AND id NOT IN (SELECT id FROM customer_analyses WHERE app_id=? AND customer=? ORDER BY id DESC LIMIT $KEEP) " +
+                "AND id IS NOT (SELECT MAX(id) FROM customer_analyses WHERE app_id=? AND customer=? AND status='done')",
+                row.long("app_id"), row.str("customer"), row.long("app_id"), row.str("customer"), row.long("app_id"), row.str("customer"))
         }
     }
 }

@@ -236,17 +236,17 @@ describe("apps", () => {
 })
 
 describe("AI analysis", () => {
-  it("asks Codex for a customer analysis and shows it when it's written", async () => {
-    let state: "none" | "running" | "done" = "none"
-    const result = { headline: "A yearly subscriber whose exports keep failing.", summary: "Found the app through Apple Search Ads and converted after the trial.",
+  it("asks Codex for a customer analysis, keeps it with its date and refreshes it on request", async () => {
+    const first = { headline: "A yearly subscriber whose exports keep failing.", summary: "Found the app through Apple Search Ads and converted after the trial.",
       outlook: { verdict: "at risk", why: "Exports failed twice this week." }, sections: [{ title: "Problems", points: ["Export failed 3 times on 1.11."] }],
       actions: ["Fix the export crash in 1.11."], gaps: ["No Sentry user context before 1.10."] }
+    const second = { ...first, headline: "Back to exporting every day." }
+    const generated = Date.UTC(2026, 9, 1, 8, 39)
+    let status: "none" | "running" | "done" = "none", written: { id: number; generated: number; model: string; result: typeof first } | null = null
+    const view = () => ({ status, job: status === "none" ? null : { id: written ? 2 : 1, requested: Date.now(), started: Date.now(), finished: 0, error: "" }, analysis: written, runnerOnline: true })
     const base = routes()
     const calls = mockApi((path, init) => {
-      if (path.startsWith("/api/customer/analysis")) {
-        if (init?.method === "POST") { state = "running"; return { id: 1, status: "running", started: Date.now(), runnerOnline: true } }
-        return state === "done" ? { id: 1, status: "done", finished: Date.now(), model: "gpt-test", result, runnerOnline: true } : { id: state === "none" ? undefined : 1, status: state, started: Date.now(), runnerOnline: true }
-      }
+      if (path.startsWith("/api/customer/analysis")) { if (init?.method === "POST") status = "running"; return view() }
       return base(path)
     })
     await renderApp(`#apps?app=captions-bro&tab=customers&customer=${encodeURIComponent(SUBSCRIBER)}`)
@@ -257,12 +257,25 @@ describe("AI analysis", () => {
     expect(calls.some((c) => c.method === "POST" && c.path === `/api/customer/analysis?app=1&id=${encodeURIComponent(SUBSCRIBER)}`)).toBe(true)
     expect(await screen.findByRole("status")).toHaveTextContent(/Codex is reading their portrait/)
     expect(screen.getByRole("button", { name: /Analyzing/ })).toBeDisabled()
-    state = "done"
+    status = "done"; written = { id: 1, generated, model: "gpt-test", result: first }
     const section = await waitFor(() => { const s = document.querySelector(".analysis-result"); expect(s).not.toBeNull(); return s as HTMLElement }, { timeout: 5000 })
     expect(section).toHaveTextContent(/A yearly subscriber whose exports keep failing\..*At risk.*Exports failed twice this week.*Problems.*Export failed 3 times on 1\.11.*What you could do.*Fix the export crash/)
-    expect(document.querySelector(".ai-analysis")).toHaveTextContent(/Written by Codex \(gpt-test\)/)
-    expect(screen.getByRole("button", { name: /Analyze again/ })).toBeEnabled()
-  })
+    // The analysis is kept with the date it was generated; the header button gives way to Refresh.
+    const date = document.querySelector(".analysis-date") as HTMLTimeElement
+    expect(date.dateTime).toBe("2026-10-01T08:39:00.000Z"); expect(date).toHaveTextContent(/2026/)
+    expect(document.querySelector(".ai-analysis")).toHaveTextContent(/Generated .*2026.*by Codex gpt-test/)
+    expect(screen.queryByRole("button", { name: /Analyze with AI/ })).toBeNull()
+    // They used the app after it was generated.
+    expect(document.querySelector(".analysis-stale")).toHaveTextContent(/used the app after this analysis/)
+    // Refreshing keeps the old analysis on screen until the new one is ready.
+    await user.click(screen.getByRole("button", { name: /^Refresh$/ }))
+    expect(await screen.findByRole("status")).toHaveTextContent(/stays until the new one is ready/)
+    expect(screen.getByRole("button", { name: /Refreshing/ })).toBeDisabled()
+    expect(document.querySelector(".analysis-result")).toHaveTextContent(/exports keep failing/)
+    status = "done"; written = { id: 2, generated: Date.now(), model: "gpt-test", result: second }
+    await waitFor(() => expect(document.querySelector(".analysis-result")).toHaveTextContent(/Back to exporting every day/), { timeout: 5000 })
+    expect(document.querySelector(".analysis-stale")).toBeNull()
+  }, 20000)
 })
 
 describe("infrastructure", () => {

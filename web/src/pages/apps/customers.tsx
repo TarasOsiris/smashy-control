@@ -1,14 +1,14 @@
 import { useState, type ReactNode } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import {
-  ArrowLeft, Bug, ChevronDown, CircleHelp, Copy, ExternalLink, Fingerprint, Leaf, LoaderCircle, Mail, Megaphone, MonitorSmartphone, OctagonAlert, Phone, Search, Sparkles, TriangleAlert, User, Users,
+  ArrowLeft, Bug, ChevronDown, CircleHelp, Copy, ExternalLink, Fingerprint, Leaf, LoaderCircle, Mail, Megaphone, MonitorSmartphone, OctagonAlert, Phone, RefreshCw, Search, Sparkles, TriangleAlert, User, Users,
 } from "lucide-react"
 import { api, ApiError } from "@/lib/api"
 import { customerName, customerUrl, productName, type App, type CustomerEvent, type Tone } from "@/lib/applog"
 import {
   acquisition, activitySeries, breakdown, currentPlan, customerHref, customerState, deviceName, eventLabel, firstSeen, isPaying, journey, lastActive, overview, platformName, posthogCustomerLink, sentryCustomerLink, sentryIssueLink, shortDate, utcDay,
   type Customer, type CustomerIssue, type CustomerLinks, type JourneyItem, type Session, atRisk, contact, grantEnds, isGrant, place, usesNow, type AnalysisResult, type CustomerAnalysis } from "@/lib/customers"
-import { clock, dayLabel, money, number, plural, relative, time } from "@/lib/format"
+import { clock, dateTime, dayLabel, money, number, plural, relative, time } from "@/lib/format"
 import { AdsSection } from "./reviews"
 import { isFailure } from "@/lib/health"
 import { useCustomer, useCustomerAnalysis, useCustomers } from "@/lib/queries"
@@ -597,24 +597,33 @@ function AnalysisBody({ r }: { r: AnalysisResult }) {
   )
 }
 
-/** Codex's summary of the customer: waiting, written, or why it failed. */
-function AiAnalysis({ a, onRetry, busy }: { a: CustomerAnalysis; onRetry: () => void; busy: boolean }) {
-  if (!["queued", "running", "done", "failed"].includes(a.status)) return null
-  const working = a.status === "queued" || a.status === "running"
+/**
+ * Codex's summary of the customer, kept until refreshed: when it was generated, a refresh in progress (the last one stays on
+ * screen meanwhile), a failed refresh, and a hint when they used the app after it was written.
+ */
+function AiAnalysis({ a, c, onRun, busy }: { a: CustomerAnalysis; c: Customer; onRun: () => void; busy: boolean }) {
+  const working = a.status === "queued" || a.status === "running", written = a.analysis?.result ? a.analysis : null
+  if (!written && !working && a.status !== "failed") return null
+  const generated = written?.generated ?? 0, job = a.job
   return (
     <Section title="AI analysis" className="ai-analysis mb-4"
-      description={a.status === "done" ? `Written by Codex${a.model ? ` (${a.model})` : ""} ${relative(a.finished)} from this page's data, without their name or contact details` : undefined}>
+      description={written ? <>Generated <time className="analysis-date font-medium text-foreground" dateTime={new Date(generated).toISOString()}>{dateTime(generated)}</time> ({relative(generated)}) by Codex{written.model ? ` ${written.model}` : ""}, without their name or contact details</> : undefined}
+      action={written ? <Button variant="outline" size="sm" onClick={onRun} disabled={busy || working}>{working ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}{working ? "Refreshing…" : "Refresh"}</Button> : undefined}>
       {working && (
-        <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><LoaderCircle className="size-4 animate-spin" />
-          {a.status === "running" ? `Codex is reading their portrait (started ${relative(a.started)}). This takes a minute or two.`
+        <p role="status" className="mb-3 flex items-center gap-2 text-sm text-muted-foreground"><LoaderCircle className="size-4 shrink-0 animate-spin" />
+          {a.status === "running" ? `Codex is reading their portrait (started ${relative(job?.started)}). This takes a minute or two.`
             : a.runnerOnline ? "Waiting for Codex…" : "Waiting for the host’s AI runner, which hasn’t checked in lately. It starts with the maintenance installer."}
+          {written && " The analysis below stays until the new one is ready."}
         </p>
       )}
       {a.status === "failed" && (
-        <Alert variant="destructive"><OctagonAlert /><AlertDescription className="flex flex-wrap items-center gap-2">{a.error || "The analysis failed."}
-          <Button variant="outline" size="sm" onClick={onRetry} disabled={busy}>Try again</Button></AlertDescription></Alert>
+        <Alert variant="destructive" className="mb-3"><OctagonAlert /><AlertDescription className="flex flex-wrap items-center gap-2">
+          {written ? `Couldn’t refresh: ${job?.error || "the analysis failed."}` : job?.error || "The analysis failed."}
+          {!written && <Button variant="outline" size="sm" onClick={onRun} disabled={busy}>Try again</Button>}
+        </AlertDescription></Alert>
       )}
-      {a.status === "done" && a.result && <AnalysisBody r={a.result} />}
+      {written && !working && lastActive(c) > generated && <p className="analysis-stale mb-3 text-xs text-amber-700 dark:text-amber-300">They used the app after this analysis was generated. Refresh to include it.</p>}
+      {written && <AnalysisBody r={written.result!} />}
     </Section>
   )
 }
@@ -627,7 +636,7 @@ function CustomerPortrait({ app, id }: { app: App; id: string }) {
     catch (e) { toast(e instanceof Error ? e.message : "Couldn’t start the analysis.", true) }
     finally { setAsking(false) }
   }
-  const a = analysis.data, working = a?.status === "queued" || a?.status === "running"
+  const a = analysis.data, working = a?.status === "queued" || a?.status === "running", hasAnalysis = !!a?.analysis?.result
   const back = <a href={customerHref(app.slug)} className="mb-4 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" />All customers</a>
   if (!query.data) {
     if (query.error instanceof ApiError && query.error.status === 404) return <>{back}<Empty className="border"><EmptyHeader><EmptyTitle>No portrait yet</EmptyTitle><EmptyDescription>This customer is new to the panel. Their portrait arrives with the next hourly import.</EmptyDescription></EmptyHeader></Empty></>
@@ -665,7 +674,7 @@ function CustomerPortrait({ app, id }: { app: App; id: string }) {
           {since > 0 && <p className="mt-0.5 text-sm text-muted-foreground">With you for {plural(days(Date.now() - since), "day")}, since {shortDate(since)}</p>}
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button size="sm" onClick={analyze} disabled={asking || working || !a}>{working ? <LoaderCircle className="animate-spin" /> : <Sparkles />}{working ? "Analyzing…" : a?.status === "done" ? "Analyze again" : "Analyze with AI"}</Button>
+          {!hasAnalysis && <Button size="sm" onClick={analyze} disabled={asking || working || !a}>{working ? <LoaderCircle className="animate-spin" /> : <Sparkles />}{working ? "Analyzing…" : "Analyze with AI"}</Button>}
           <Button variant="outline" size="sm" onClick={copy}><Copy />Copy ID</Button>
           <ExternalButton url={links.project ? customerUrl({ project: links.project, customer: c.id }) : null}>RevenueCat</ExternalButton>
           <ExternalButton url={posthogCustomerLink(links.posthog, p?.persons)}>PostHog</ExternalButton>
@@ -680,7 +689,7 @@ function CustomerPortrait({ app, id }: { app: App; id: string }) {
         <Stat label="Errors" value={number(issues.length)} note={issues.length ? (crashes ? plural(crashes, "crash") : "no crashes") : links.sentryMatched ? "none in 90 days" : "not linked"} />
         <Stat label="Source" value={acquisition(c).source} note={acquisition(c).details[0]?.[1]} />
       </div>
-      {a && <AiAnalysis a={a} onRetry={analyze} busy={asking} />}
+      {a && <AiAnalysis a={a} c={c} onRun={analyze} busy={asking} />}
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="min-w-0 space-y-4 lg:col-span-2">
           {p ? <ActivityChart c={c} events={events} /> : <NoActivity links={links} app={app} />}

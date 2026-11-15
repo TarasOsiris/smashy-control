@@ -1,6 +1,8 @@
 export const number = (v: unknown) => new Intl.NumberFormat().format(Number(v || 0))
 /** A date and time, with the year when it isn't this year: "Nov 12, 09:24 AM", "Aug 1, 2025, 10:00 AM". */
 export const time = (v: unknown) => v ? new Date(Number(v)).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", ...(new Date(Number(v)).getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {}) }) : "Not available"
+/** A full date and time, always with the year: "15 Nov 2026, 08:39". */
+export const dateTime = (v: unknown) => new Date(Number(v)).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })
 export const clock = (v: unknown) => new Date(Number(v)).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
 export function relative(v: unknown) {
   const m = Math.max(0, Math.floor((Date.now() - Number(v)) / 60000))

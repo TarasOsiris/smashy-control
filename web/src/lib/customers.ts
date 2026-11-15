@@ -30,8 +30,11 @@ export type CustomerLinks = { project?: string; posthog?: number; posthogMatched
 /** Codex's analysis of one customer (owner only): written on the host with the owner's ChatGPT login, from the portrait. */
 export type AnalysisResult = { headline: string; summary: string; outlook: { verdict: string; why: string }; sections: { title: string; points: string[] }[]; actions: string[]; gaps: string[] }
 export type CustomerAnalysis = {
-  id?: number; status: "none" | "queued" | "running" | "done" | "failed"; requested?: number; started?: number; finished?: number; model?: string; error?: string
-  result?: AnalysisResult | null
+  /** The newest request: waiting, being written, written or failed. */
+  status: "none" | "queued" | "running" | "done" | "failed"
+  job: { id: number; requested: number; started: number; finished: number; error: string } | null
+  /** The newest analysis that was written; it stays while a refresh runs or after one fails. */
+  analysis: { id: number; generated: number; model: string; result: AnalysisResult | null } | null
   /** Whether the host runner asked for work in the last 90 seconds. */
   runnerOnline: boolean
 }

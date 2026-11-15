@@ -59,14 +59,14 @@ class AnalysisTest {
         val queued = http.post("/api/customer/analysis?app=$app&id=olena") { page(session) }.json()
         assertEquals("queued", queued.str("status"))
         // Asking again while it waits returns the same analysis.
-        assertEquals(queued.long("id"), http.post("/api/customer/analysis?app=$app&id=olena") { page(session) }.json().long("id"))
+        assertEquals(queued["job"]!!.jsonObject.long("id"), http.post("/api/customer/analysis?app=$app&id=olena") { page(session) }.json()["job"]!!.jsonObject.long("id"))
         assertEquals(HttpStatusCode.NotFound, http.post("/api/customer/analysis?app=$app&id=nobody") { page(session) }.status)
 
         // The runner needs the host token; the panel's session is not enough.
         assertEquals(HttpStatusCode.Forbidden, http.get("/internal/ai/next") { header(HttpHeaders.Cookie, "admin_session=$session") }.status)
         val token = db.setting("host_token")!!
         val job = http.get("/internal/ai/next?wait=0") { header("X-Host-Token", token) }.json()
-        assertEquals(queued.long("id"), job.long("id")); assertEquals(Analyses.schema, job["schema"])
+        assertEquals(queued["job"]!!.jsonObject.long("id"), job.long("id")); assertEquals(Analyses.schema, job["schema"])
         val prompt = job.str("prompt")
         assertContains(prompt, "owner of Captions Bro"); assertContains(prompt, "export_failed"); assertContains(prompt, "Apple Search Ads")
         // Contact details stay in the panel; customer data is fenced off as data.
@@ -79,7 +79,12 @@ class AnalysisTest {
         val finished = http.post("/internal/ai/finish") { header("X-Host-Token", token); contentType(ContentType.Application.Json); setBody(obj("id" to job.long("id"), "result" to answer, "model" to "gpt-test").toString()) }
         assertEquals(HttpStatusCode.OK, finished.status, finished.bodyAsText())
         val done = http.get("/api/customer/analysis?app=$app&id=olena") { page(session) }.json()
-        assertEquals("done", done.str("status")); assertEquals("gpt-test", done.str("model")); assertEquals(answer, done["result"])
+        val written = done["analysis"]!!.jsonObject
+        assertEquals("done", done.str("status")); assertEquals("gpt-test", written.str("model")); assertEquals(answer, written["result"])
+        assertTrue(written.long("generated") > 0)
+        // A refresh keeps the written analysis on screen while Codex works.
+        val refreshing = http.post("/api/customer/analysis?app=$app&id=olena") { page(session) }.json()
+        assertEquals("queued", refreshing.str("status")); assertEquals(written, refreshing["analysis"])
         assertTrue(db.audits().any { it.str("action") == "ai-analysis" })
     }
 
@@ -97,7 +102,7 @@ class AnalysisTest {
             val analyses = Analyses(db, { a, id -> obj("app" to obj("name" to a.str("name")), "customer" to log.customer(a.long("id"), id)["customer"]) }, log::apps)
             analyses.request(app, "olena"); val job = analyses.next(0)!!
             analyses.finish(job.long("id"), obj("result" to obj("headline" to "only this")))
-            assertEquals("failed", analyses.latest(app, "olena").str("status"))
+            assertEquals("failed", analyses.latest(app, "olena").str("status")); assertNull(analyses.latest(app, "olena")["analysis"]?.takeIf { it !is JsonNull })
             assertFailsWith<NoSuchElementException> { analyses.finish(job.long("id"), obj("result" to answer)) }
 
             analyses.request(app, "olena"); analyses.next(0)
@@ -107,6 +112,13 @@ class AnalysisTest {
             repeat(4) { analyses.request(app, "olena"); analyses.finish(analyses.next(0)!!.long("id"), obj("result" to answer)) }
             assertEquals(Analyses.KEEP.toLong(), db.rows("SELECT COUNT(*) n FROM customer_analyses").single().long("n"))
             assertEquals("done", analyses.latest(app, "olena").str("status"))
+
+            // Failed refreshes never push out the last written analysis.
+            val kept = analyses.latest(app, "olena")["analysis"]!!.jsonObject.long("id")
+            repeat(4) { analyses.request(app, "olena"); analyses.finish(analyses.next(0)!!.long("id"), obj("error" to "Codex failed (exit 1). Try again.")) }
+            val after = analyses.latest(app, "olena")
+            assertEquals("failed", after.str("status")); assertEquals("Codex failed (exit 1). Try again.", after["job"]!!.jsonObject.str("error"))
+            assertEquals(kept, after["analysis"]!!.jsonObject.long("id"))
         }
     }
 }
