@@ -38,15 +38,23 @@ export const utcDay = (ms: number) => new Date(Number(ms)).toISOString().slice(0
 /** A date with the year when it isn't this year: "Nov 12", "Oct 12, 2027". */
 export const shortDate = (ms: number) => new Date(Number(ms)).toLocaleDateString(undefined, { month: "short", day: "numeric", ...(new Date(Number(ms)).getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {}) })
 
-/** The subscription that decides what a customer has now: one that gives access, else the newest. */
+/** Free access granted in the RevenueCat dashboard rather than bought. RevenueCat never renews it, so it is never "cancelled". */
+export const isGrant = (s?: RcSubscription | null) => s?.store === "promotional"
+/** RevenueCat's "lifetime" grants end 200 years out; anything past 50 years is for life. */
+export const forLife = (ends: number, now = Date.now()) => ends - now > 50 * 365 * DAY
+/** When a grant ends, as people say it: "for life", "until Aug 22". */
+export const grantEnds = (ends: number) => (!ends || forLife(ends) ? "for life" : `until ${shortDate(ends)}`)
+
+/** The subscription that decides what a customer has now: a paid one that gives access, a grant that does, else the newest. */
 export function currentPlan(c: Customer): RcSubscription | null {
   const subs = c.revenuecat?.subscriptions ?? []
-  return subs.find((s) => s.access) ?? subs[0] ?? null
+  return subs.find((s) => s.access && !isGrant(s)) ?? subs.find((s) => s.access) ?? subs[0] ?? null
 }
 
 /** What the customer is now, in a word, with the date that matters next. */
 export function customerState(c: Customer): { label: string; tone: Tone; note: string } {
   const plan = currentPlan(c), ends = plan?.periodEndsAt || plan?.endsAt || 0, cancelled = plan?.autoRenew === "will_not_renew"
+  if (isGrant(plan) && plan!.access) return { label: "Free access", tone: "ready", note: grantEnds(ends) }
   switch (c.status) {
     case "trialing": return cancelled ? { label: "Trial cancelled", tone: "pending", note: ends ? `ends ${shortDate(ends)}` : "" } : { label: "In trial", tone: "ready", note: ends ? `pays ${shortDate(ends)}` : "" }
     case "active": return cancelled ? { label: "Cancelled", tone: "pending", note: ends ? `access until ${shortDate(ends)}` : "" } : { label: "Subscriber", tone: "live", note: ends ? `renews ${shortDate(ends)}` : "" }
@@ -75,6 +83,7 @@ export function deviceName(device: string | undefined, os: string | undefined) {
  */
 export function atRisk(c: Customer): { reason: string; ends: number; monthly: number } | null {
   const plan = currentPlan(c), ends = Number(plan?.periodEndsAt || plan?.endsAt) || 0
+  if (isGrant(plan)) return null
   const monthly = plan ? monthlyValue(plan) : 0
   if (c.status === "in_grace_period" || c.status === "in_billing_retry") return { reason: "Payment failing", ends, monthly }
   if (plan?.autoRenew === "will_not_renew" && c.status === "active") return { reason: "Turned off renewal", ends, monthly }
@@ -90,9 +99,16 @@ export const isPaying = (c: Customer) => c.spent > 0 && c.status !== "expired"
 
 /** When the customer last did anything: in the app (PostHog) or with RevenueCat. */
 export const lastActive = (c: Customer) => Math.max(Number(c.posthog?.lastSeen) || 0, Number(c.revenuecat?.lastSeen) || 0)
+/**
+ * RevenueCat gives some customers a placeholder first-seen date, Aug 1, 2013, years before any of the apps existed (seen on
+ * customers granted access in its dashboard). Dates before 2018 are not real.
+ */
+const EARLIEST = Date.UTC(2018, 0, 1)
+/** A first-seen time, or 0 when it is missing or a placeholder. */
+export const seenAt = (t: unknown) => (Number(t) >= EARLIEST ? Number(t) : 0)
 /** When they first showed up anywhere. */
 export function firstSeen(c: Customer) {
-  const times = [c.posthog?.firstSeen, c.revenuecat?.firstSeen].map(Number).filter((t) => t > 0)
+  const times = [c.posthog?.firstSeen, c.revenuecat?.firstSeen].map(seenAt).filter((t) => t > 0)
   return times.length ? Math.min(...times) : 0
 }
 
@@ -189,8 +205,8 @@ export function journey(c: Customer, events: CustomerEvent[]) {
     const item = { kind: "error" as const, at, issue, count: Number(count) || 0, exact: at === issue.lastSeen || at === issue.firstSeen }
     seen.set(key, item); items.push(item)
   }
-  const installed = c.posthog?.firstSeen || c.revenuecat?.firstSeen
-  if (installed) items.push({ kind: "seen", at: Number(installed), label: c.posthog?.firstSeen ? "First opened the app" : "First seen by RevenueCat" })
+  const opened = seenAt(c.posthog?.firstSeen), installed = opened || seenAt(c.revenuecat?.firstSeen)
+  if (installed) items.push({ kind: "seen", at: installed, label: opened ? "First opened the app" : "First seen by RevenueCat" })
   const days = new Map<string, JourneyItem[]>()
   for (const x of items.sort((a, b) => b.at - a.at)) { const d = localDay(x.at); if (!days.has(d)) days.set(d, []); days.get(d)!.push(x) }
   return [...days.entries()].map(([day, list]) => ({ day, items: list }))

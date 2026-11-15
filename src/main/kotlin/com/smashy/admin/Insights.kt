@@ -229,7 +229,7 @@ class Insights(private val db: Store) {
             val campaign = keys(attributes.str("\$campaign"), properties.str("asa_campaign_id"))
             if (campaign.isEmpty()) return@mapNotNull null
             attributed++
-            val first = rc?.long("firstSeen")?.takeIf { it > 0 } ?: ph?.long("firstSeen") ?: 0L
+            val first = seenAt(rc?.long("firstSeen")).takeIf { it > 0 } ?: seenAt(ph?.long("firstSeen"))
             if (first in 1 until start) return@mapNotNull null
             val spent = (c["spent"] as? JsonPrimitive)?.doubleOrNull ?: 0.0
             Attributed(campaign, keys(attributes.str("\$adGroup"), properties.str("asa_ad_group_id")), keys(attributes.str("\$keyword"), properties.str("asa_keyword_id")),

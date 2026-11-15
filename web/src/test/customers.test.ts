@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { acquisition, activitySeries, breakdown, customerState, eventLabel, journey, overview, sentryCustomerLink, sentryIssueLink, sessionsOf, type Customer, type RecentEvent } from "@/lib/customers"
+import { acquisition, activitySeries, atRisk, breakdown, customerState, eventLabel, firstSeen, journey, overview, sentryCustomerLink, sentryIssueLink, sessionsOf, type Customer, type RecentEvent } from "@/lib/customers"
 import type { CustomerEvent } from "@/lib/applog"
 
 const D = 86400000, NOW = Date.UTC(2026, 10, 14, 15)
@@ -18,6 +18,27 @@ describe("customer state", () => {
     expect(customerState(customer({ status: "expired" }, { subscriptions: [sub({ access: false })] })).label).toBe("Lapsed")
     expect(customerState(customer({ status: "expired", spent: 0 }, { subscriptions: [sub({ access: false })] })).label).toBe("Trial ended")
     expect(customerState(customer({ status: "purchase" }, { subscriptions: [], purchases: [{ product: "Pro Lifetime", store: "app_store", at: NOW, usd: 7, status: "owned", country: "FR", offering: "" }] }))).toMatchObject({ label: "Bought", note: expect.stringMatching(/^on Nov 14/) })
+  })
+
+  it("shows access granted in RevenueCat as free access, not a cancelled subscription", () => {
+    const grant = (extra: Record<string, unknown> = {}) => sub({ product: "", period: "", store: "promotional", autoRenew: "will_not_renew", usd: 0, periodEndsAt: Date.now() + 200 * 365 * D, ...extra })
+    const lifetime = customer({ spent: 0 }, { subscriptions: [grant()] })
+    expect(customerState(lifetime)).toEqual({ label: "Free access", tone: "ready", note: "for life" })
+    expect(atRisk(lifetime)).toBeNull()
+    expect(overview([lifetime]).subscribers).toBe(0)
+    expect(customerState(customer({ spent: 0 }, { subscriptions: [grant({ periodEndsAt: Date.now() + 30 * D })] })).note).toMatch(/^until /)
+    // A paid subscription decides over a grant running alongside it.
+    expect(customerState(customer({}, { subscriptions: [grant(), sub({ autoRenew: "will_not_renew" })] })).label).toBe("Cancelled")
+  })
+})
+
+describe("first seen", () => {
+  it("ignores RevenueCat's placeholder date of Aug 1, 2013", () => {
+    const placeholder = Date.UTC(2013, 7, 1, 7), opened = NOW - 40 * D
+    const c = customer({ posthog: { firstSeen: opened, lastSeen: NOW, events: 1, days: 1, sessions: 1 } }, { firstSeen: placeholder })
+    expect(firstSeen(c)).toBe(opened)
+    expect(firstSeen(customer({}, { firstSeen: placeholder }))).toBe(0)
+    expect(journey(customer({}, { firstSeen: placeholder }), []).flatMap((d) => d.items).some((x) => x.kind === "seen")).toBe(false)
   })
 })
 

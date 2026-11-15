@@ -6,7 +6,7 @@ import { ApiError } from "@/lib/api"
 import { customerName, customerUrl, productName, type App, type CustomerEvent } from "@/lib/applog"
 import {
   acquisition, activitySeries, breakdown, currentPlan, customerHref, customerState, deviceName, eventLabel, firstSeen, isPaying, journey, lastActive, overview, platformName, posthogCustomerLink, sentryCustomerLink, sentryIssueLink, shortDate, utcDay,
-  type Customer, type CustomerIssue, type CustomerLinks, type JourneyItem, type Session, atRisk } from "@/lib/customers"
+  type Customer, type CustomerIssue, type CustomerLinks, type JourneyItem, type Session, atRisk, grantEnds, isGrant } from "@/lib/customers"
 import { clock, dayLabel, money, number, plural, relative, time } from "@/lib/format"
 import { AdsSection } from "./reviews"
 import { isFailure } from "@/lib/health"
@@ -334,7 +334,15 @@ function Plans({ c, app, events, project }: { c: Customer; app: App; events: Cus
     <Section title="Plans and payments" description={`${money(c.spent, "USD")} paid${payments ? ` in ${plural(payments, "payment")}` : ""}`}
       action={project ? <a href={customerUrl({ project, customer: c.id })} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs font-medium hover:underline">RevenueCat <ExternalLink className="size-3" /></a> : undefined}>
       <ul className="space-y-3">
-        {(rc?.subscriptions ?? []).map((s, i) => (
+        {(rc?.subscriptions ?? []).map((s, i) => isGrant(s) ? (
+          <li key={i} className="text-sm">
+            <div className="flex flex-wrap items-center gap-x-2"><b className="font-medium">{productName(s.product, app.name) || "Free access"}</b><span className="text-muted-foreground">granted in RevenueCat</span></div>
+            <div className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-muted-foreground">
+              {s.startsAt > 0 && <span>since {shortDate(s.startsAt)}</span>}
+              {s.access ? <span>{grantEnds(s.periodEndsAt || s.endsAt)}</span> : (s.endsAt || s.periodEndsAt) > 0 && <span>ended {shortDate(s.endsAt || s.periodEndsAt)}</span>}
+            </div>
+          </li>
+        ) : (
           <li key={i} className="text-sm">
             <div className="flex flex-wrap items-center gap-x-2"><b className="font-medium">{productName(s.product, app.name) || "Subscription"}</b>{s.period && <span className="text-muted-foreground">per {s.period}</span>}<span className="ml-auto tabular-nums">{money(s.usd, "USD")}</span></div>
             <div className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-muted-foreground">
@@ -587,7 +595,7 @@ function CustomerPortrait({ app, id }: { app: App; id: string }) {
           <p className="mt-1 text-sm text-muted-foreground">
             {[city && country ? `${city}, ${countryName(country)}` : country ? countryName(country) : "", deviceName(p?.device, p?.os), p?.os ? `${p.os} ${p.osVersion ?? ""}`.trim() : rc?.platform && platformName(rc.platform), (p?.appVersion || rc?.appVersion) && `version ${p?.appVersion || rc?.appVersion}`].filter(Boolean).join(" · ")}
           </p>
-          {since > 0 && <p className="mt-0.5 text-sm text-muted-foreground">With you for {plural(days(Date.now() - since), "day")}, since {time(since)}</p>}
+          {since > 0 && <p className="mt-0.5 text-sm text-muted-foreground">With you for {plural(days(Date.now() - since), "day")}, since {shortDate(since)}</p>}
         </div>
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" size="sm" onClick={copy}><Copy />Copy ID</Button>

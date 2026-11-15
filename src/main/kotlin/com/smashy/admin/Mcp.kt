@@ -491,8 +491,11 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
 
     private fun plan(c: JsonObject): JsonObject? {
         val subs = c.child("revenuecat")?.list("subscriptions").orEmpty()
-        return subs.firstOrNull { (it["access"] as? JsonPrimitive)?.booleanOrNull == true } ?: subs.firstOrNull()
+        val access = { s: JsonObject -> (s["access"] as? JsonPrimitive)?.booleanOrNull == true }
+        return subs.firstOrNull { access(it) && !grant(it) } ?: subs.firstOrNull(access) ?: subs.firstOrNull()
     }
+    /** Free access granted in the RevenueCat dashboard rather than bought; it never renews, so it is never "cancelled". */
+    private fun grant(s: JsonObject?) = s?.str("store") == "promotional"
     private fun attribution(c: JsonObject): JsonObject? {
         val a = c.child("revenuecat")?.child("attributes"); val p = c.child("posthog")?.child("properties")
         val media = a?.text("\$mediaSource")
@@ -505,7 +508,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
     }
     /** About to stop paying (the Customers tab's "At risk"): reason, when access ends, and the plan's value per month. */
     private fun risk(c: JsonObject): Triple<String, Long, Double>? {
-        val p = plan(c) ?: return null
+        val p = plan(c)?.takeUnless { grant(it) } ?: return null
         val ends = p.long("periodEndsAt").takeIf { it > 0 } ?: p.long("endsAt")
         val months = mapOf("week" to 12.0 / 52, "month" to 1.0, "2 months" to 2.0, "3 months" to 3.0, "6 months" to 6.0, "year" to 12.0)[p.str("period")] ?: 1.0
         val monthly = p.num("usd") / months; val cancelled = p.str("autoRenew") == "will_not_renew"
@@ -517,10 +520,15 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         }
     }
     private fun lastActive(c: JsonObject) = maxOf(c.child("posthog")?.long("lastSeen") ?: 0, c.child("revenuecat")?.long("lastSeen") ?: 0)
-    private fun firstSeen(c: JsonObject) = listOfNotNull(c.child("posthog")?.long("firstSeen"), c.child("revenuecat")?.long("firstSeen")).filter { it > 0 }.minOrNull() ?: 0
+    private fun firstSeen(c: JsonObject) = listOf(seenAt(c.child("posthog")?.long("firstSeen")), seenAt(c.child("revenuecat")?.long("firstSeen"))).filter { it > 0 }.minOrNull() ?: 0
     private fun paying(c: JsonObject) = c.num("spent") > 0 && c.str("status") != "expired"
     private fun state(c: JsonObject): String {
         val p = plan(c); val cancelled = p?.str("autoRenew") == "will_not_renew"
+        if (grant(p) && (p!!["access"] as? JsonPrimitive)?.booleanOrNull == true) {
+            // RevenueCat's "lifetime" grants end 200 years out.
+            val ends = p.long("periodEndsAt").takeIf { it > 0 } ?: p.long("endsAt")
+            return "free access granted in RevenueCat, " + if (ends <= 0 || ends - System.currentTimeMillis() > 50 * 365 * 86_400_000L) "for life" else "until ${utcDay(ends)}"
+        }
         return when (c.str("status")) {
             "trialing" -> if (cancelled) "trial cancelled" else "in trial"
             "active" -> if (cancelled) "cancelled, access until period end" else "subscriber"
@@ -537,7 +545,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         val errors = { c: JsonObject -> c.child("sentry")?.list("issues")?.size ?: 0 }
         val chosen = all.filter { c ->
             when (filter) {
-                "paying" -> paying(c); "subscribers" -> c.str("status") == "active"; "trials" -> c.str("status") == "trialing"; "lapsed" -> c.str("status") == "expired"
+                "paying" -> paying(c); "subscribers" -> c.str("status") == "active" && !grant(plan(c)); "trials" -> c.str("status") == "trialing"; "lapsed" -> c.str("status") == "expired"
                 "billing_issues" -> c.str("status") in setOf("in_grace_period", "in_billing_retry"); "one_time" -> c.str("status") == "purchase"
                 "at_risk" -> risk(c) != null
                 "all" -> true; else -> throw IllegalArgumentException("Filter is all, paying, at_risk, subscribers, trials, lapsed, billing_issues or one_time.")
@@ -572,7 +580,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         return o("app" to app.str("slug"), "id" to c.str("id"), "state" to state(c), "status" to c.str("status"), "spentUsd" to money(c.num("spent")), "updated" to iso(c.long("updated")),
             "attribution" to attribution(c),
             "revenuecat" to rc?.let { r ->
-                o("firstSeen" to iso(r.long("firstSeen")), "lastSeen" to iso(r.long("lastSeen")), "country" to r.str("country"), "platform" to r.str("platform"), "platformVersion" to r.str("platformVersion"),
+                o("firstSeen" to iso(seenAt(r.long("firstSeen"))), "lastSeen" to iso(r.long("lastSeen")), "country" to r.str("country"), "platform" to r.str("platform"), "platformVersion" to r.str("platformVersion"),
                     "appVersion" to r.str("appVersion"), "entitlements" to r["entitlements"], "experiment" to r["experiment"]?.takeIf { it !is JsonNull }, "aliases" to (r["aliases"] as? JsonArray)?.takeIf { it.isNotEmpty() },
                     "attributes" to r.child("attributes")?.takeIf { it.isNotEmpty() },
                     "subscriptions" to r.list("subscriptions").map { s ->

@@ -292,8 +292,11 @@ class McpTest {
                 obj("key" to "tf:172", "platform" to "ios", "store" to "testflight", "status" to "VALID", "version" to "1.12", "build" to "172", "at" to now - hour))))
             log.importPortraits(obj("app" to app, "project" to "proj1234567", "customers" to listOf(
                 obj("id" to "leaving", "status" to "active", "spent" to 39.98, "revenuecat" to obj("subscriptions" to listOf(obj("product" to "Yearly", "period" to "year", "status" to "active", "autoRenew" to "will_not_renew", "periodEndsAt" to now + 72 * hour, "access" to true, "usd" to 39.98)))),
-                obj("id" to "staying", "status" to "active", "spent" to 4.99, "revenuecat" to obj("subscriptions" to listOf(obj("product" to "Monthly", "period" to "month", "status" to "active", "autoRenew" to "will_renew", "access" to true, "usd" to 4.99))))),
-                "all" to listOf("leaving", "staying")))
+                obj("id" to "staying", "status" to "active", "spent" to 4.99, "revenuecat" to obj("subscriptions" to listOf(obj("product" to "Monthly", "period" to "month", "status" to "active", "autoRenew" to "will_renew", "access" to true, "usd" to 4.99)))),
+                // A lifetime grant from the RevenueCat dashboard, with RevenueCat's placeholder first-seen date (Aug 1, 2013).
+                obj("id" to "gifted", "status" to "active", "spent" to 0, "posthog" to obj("firstSeen" to now - 40 * 24 * hour),
+                    "revenuecat" to obj("firstSeen" to 1_375_340_400_000L, "subscriptions" to listOf(obj("store" to "promotional", "status" to "active", "autoRenew" to "will_not_renew", "periodEndsAt" to now + 200L * 365 * 24 * hour, "access" to true, "usd" to 0))))),
+                "all" to listOf("leaving", "staying", "gifted")))
             val mcp = Mcp(log, db, Projects(), Bot(), null, emptyList())
             suspend fun call(name: String, args: JsonObject): JsonObject {
                 val result = mcp.handle(obj("jsonrpc" to "2.0", "id" to 1, "method" to "tools/call", "params" to obj("name" to name, "arguments" to args)), Grant(1, null, OAuth.scopes.keys, "test"))["result"]!!.jsonObject
@@ -314,6 +317,11 @@ class McpTest {
             assertEquals(listOf("leaving"), risky["customers"]!!.jsonArray.map { it.jsonObject.str("id") })
             assertEquals("turned off renewal", risky["customers"]!!.jsonArray[0].jsonObject["atRisk"]!!.jsonObject.str("reason"))
             assertEquals(3.33, risky["summary"]!!.jsonObject["atRiskMonthlyUsd"]!!.jsonPrimitive.double)
+            assertEquals(listOf("leaving", "staying"), call("list_customers", obj("app" to "captions-bro", "filter" to "subscribers"))["customers"]!!.jsonArray.map { it.jsonObject.str("id") }.sorted())
+            val gifted = call("get_customer", obj("app" to "captions-bro", "customer" to "gifted"))
+            assertEquals("free access granted in RevenueCat, for life", gifted.str("state"))
+            assertNull(gifted["revenuecat"]!!.jsonObject["firstSeen"])
+            assertEquals(iso(now - 40 * 24 * hour), call("list_customers", obj("app" to "captions-bro", "search" to "gifted"))["customers"]!!.jsonArray[0].jsonObject.str("firstSeen"))
         }
     }
 

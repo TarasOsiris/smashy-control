@@ -14,6 +14,11 @@ internal val failure = Regex("(_failed|_timed_out)$|^\\\$exception$")
 internal const val MIN_PEOPLE = 20
 
 internal fun iso(ms: Long): String? = if (ms <= 0) null else Instant.ofEpochMilli(ms).truncatedTo(ChronoUnit.SECONDS).toString()
+/**
+ * A customer's first-seen time, or 0 when it is missing or RevenueCat's placeholder: it gives some customers Aug 1, 2013,
+ * years before any of the apps existed (seen on customers granted access in its dashboard). Dates before 2018 are not real.
+ */
+internal fun seenAt(ms: Long?): Long = ms?.takeIf { it >= 1_514_764_800_000L } ?: 0L
 internal fun utcDay(ms: Long) = Instant.ofEpochMilli(ms).atOffset(ZoneOffset.UTC).toLocalDate().toString()
 internal fun today() = LocalDate.now(ZoneOffset.UTC)
 internal fun money(x: Double) = (x * 100).roundToLong() / 100.0
