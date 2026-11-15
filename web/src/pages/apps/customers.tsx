@@ -231,7 +231,6 @@ function LinkNote({ links, app }: { links: CustomerLinks; app: App }) {
   const notes: string[] = []
   if (!links.posthog) notes.push("No PostHog project is named after this app, so app activity is missing.")
   else if (!links.posthogMatched) notes.push(`PostHog doesn’t know ${app.name}’s customers by their RevenueCat ID: identify people with the RevenueCat app user ID, or set it as the rc_user_id person property, to see what they do.`)
-  if (links.sentry && !links.sentryMatched) notes.push("No Sentry errors carry these customers’ RevenueCat IDs: set the Sentry user ID to the RevenueCat app user ID, or tag events with rc_user_id, to see their crashes.")
   if (!notes.length) return null
   return <Alert className="mb-4"><CircleHelp /><AlertDescription>{notes.map((n) => <p key={n}>{n}</p>)}</AlertDescription></Alert>
 }
@@ -391,7 +390,7 @@ function Plans({ c, app, events, project }: { c: Customer; app: App; events: Cus
 
 function Errors({ c, links }: { c: Customer; links: CustomerLinks }) {
   const issues = c.sentry?.issues ?? []
-  const empty = links.sentryMatched ? "No errors or crashes in the last 90 days." : links.sentry ? "This app’s Sentry events don’t carry the RevenueCat ID, so errors can’t be matched to customers." : "This app has no Sentry project linked."
+  const empty = links.sentry ? "No errors or crashes matched to this customer in the last 90 days." : "This app has no Sentry project linked."
   return (
     <Section title="Errors and crashes" icon={Bug} description={issues.length ? `${plural(issues.length, "issue")} in the last 90 days` : undefined}
       action={issues.length ? <a href={sentryCustomerLink(c.id)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs font-medium hover:underline">Sentry <ExternalLink className="size-3" /></a> : undefined}>
@@ -762,7 +761,7 @@ function CustomerPortrait({ app, id }: { app: App; id: string }) {
         <Stat icon={CalendarDays} label="Days in the app" value={p ? number(p.days) : "—"} note={p && since ? `of ${plural(days(Date.now() - Math.max(since, Date.now() - 180 * DAY)), "day")}` : "no activity data"} />
         <Stat icon={MonitorSmartphone} label="Sessions" value={p ? number(p.sessions) : "—"} note={p ? `${number(p.events)} events` : undefined} />
         <Stat icon={Clock} label="Last active" value={seen ? relative(seen) : "—"} note={seen ? time(seen) : undefined} />
-        <Stat icon={crashes ? OctagonAlert : Bug} tone={crashes ? "bad" : undefined} label="Errors" value={number(issues.length)} note={issues.length ? (crashes ? plural(crashes, "crash") : "no crashes") : links.sentryMatched ? "none in 90 days" : "not linked"} />
+        <Stat icon={crashes ? OctagonAlert : Bug} tone={crashes ? "bad" : undefined} label="Errors" value={number(issues.length)} note={issues.length ? (crashes ? plural(crashes, "crash") : "no crashes") : links.sentry ? "none matched in 90 days" : "no Sentry project"} />
         <Stat icon={acquisition(c).ads ? Megaphone : acquisition(c).known ? Leaf : CircleHelp} label="Source" value={acquisition(c).source} note={acquisition(c).details[0]?.[1]} />
       </div>
       {a && <AiAnalysis a={a} c={c} onRun={analyze} busy={asking} />}

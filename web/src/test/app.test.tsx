@@ -3,7 +3,7 @@ import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { ApiError } from "@/lib/api"
 import { json, mockApi, renderApp } from "./harness"
-import { admin, member, owner, routes, SUBSCRIBER } from "./fixtures"
+import { admin, customerDetail, customers, member, owner, routes, SUBSCRIBER } from "./fixtures"
 
 describe("sign-in", () => {
   it("asks for the second factor after a correct password", async () => {
@@ -235,6 +235,29 @@ describe("apps", () => {
     expect(location.hash).not.toMatch(/customer=|range=/)
     expect(await screen.findByRole("radio", { name: /All 4/ })).toHaveAttribute("aria-checked", "true")
     expect(screen.getByRole("textbox", { name: /Find a customer/ })).toHaveValue("e2348a")
+  })
+
+  it.each([
+    { sentry: 2, sentryMatched: 0 },
+    { sentry: 2, sentryMatched: 1 },
+    { sentry: 0, sentryMatched: 0 },
+  ])("describes empty customer errors with $sentry Sentry projects and $sentryMatched matches without diagnosing missing IDs", async ({ sentry, sentryMatched }) => {
+    const standard = routes(), list = customers(), detail = customerDetail()
+    const links = { ...list.links, sentry, sentryMatched }
+    mockApi((path) => {
+      if (path.startsWith("/api/customers?")) return { ...list, links, customers: list.customers.map((c) => ({ ...c, sentry: null })) }
+      if (path.startsWith("/api/customer?")) return { ...detail, links, customer: { ...detail.customer, sentry: null } }
+      return standard(path)
+    })
+    await renderApp("#apps?app=captions-bro&tab=customers")
+    expect(await screen.findByRole("radio", { name: /Paying 2/ })).toBeInTheDocument()
+    expect(screen.queryByText(/No Sentry errors carry/)).not.toBeInTheDocument()
+    await userEvent.setup().click(document.querySelector(`[data-customer="${SUBSCRIBER}"]`) as HTMLElement)
+    const errors = (await screen.findByRole("heading", { name: "Errors and crashes" })).closest("section")!
+    expect(errors).toHaveTextContent(sentry ? "No errors or crashes matched to this customer in the last 90 days." : "This app has no Sentry project linked.")
+    const stat = [...document.querySelectorAll(".customer-portrait .stat")].find((s) => s.textContent?.startsWith("Errors"))!
+    expect(stat).toHaveTextContent(sentry ? "Errors0none matched in 90 days" : "Errors0no Sentry project")
+    expect(document.querySelector(".customer-portrait")).not.toHaveTextContent(/events don’t carry|not linked/)
   })
 
   it("shows an app's customers and a portrait of each from RevenueCat, PostHog and Sentry", async () => {
