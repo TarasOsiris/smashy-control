@@ -82,6 +82,12 @@ export function usesNow(c: Customer): { version: string; system: string } {
   const [first, second] = (Number(rc?.lastSeen) || 0) > (Number(p?.lastSeen) || 0) ? [r, ph] : [ph, r]
   return { version: first.version || second.version, system: first.system || second.system }
 }
+/** Who the customer is, when the app told RevenueCat: their name, email and phone (empty when it didn't). */
+export function contact(c: Customer): { name: string; email: string; phone: string } {
+  const a = c.revenuecat?.attributes ?? {}
+  const pick = (...keys: string[]) => keys.map((k) => a[k]?.trim()).find((v) => v && v !== "null") ?? ""
+  return { name: pick("$displayName", "name", "display_name", "full_name"), email: pick("$email", "email"), phone: pick("$phoneNumber", "phone", "phone_number") }
+}
 /** "Lviv, Lviv, Ukraine" reads "Lviv, Ukraine": a city can share its region's name. */
 export const place = (...parts: (string | undefined)[]) => parts.filter((x, i, all): x is string => !!x && x !== all[i - 1]).join(", ")
 /** A device as people say it: Macs report only their chip ("arm64"), phones their model ("iPhone15,4"). */

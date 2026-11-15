@@ -81,6 +81,13 @@ internal object Portrait {
         val (first, second) = if ((rc?.long("lastSeen") ?: 0) > (p?.long("lastSeen") ?: 0)) r to ph else ph to r
         return (first.first ?: second.first) to (first.second ?: second.second)
     }
+    /** Who the customer is, when the app told RevenueCat: name, email and phone (null when it didn't). */
+    data class Contact(val name: String?, val email: String?, val phone: String?)
+    fun contact(c: JsonObject): Contact {
+        val a = c.child("revenuecat")?.child("attributes")
+        fun pick(vararg keys: String) = keys.firstNotNullOfOrNull { a?.text(it) }
+        return Contact(pick("\$displayName", "name", "display_name", "full_name"), pick("\$email", "email"), pick("\$phoneNumber", "phone", "phone_number"))
+    }
     /** "Lviv, Lviv, Ukraine" reads "Lviv, Ukraine": a city can share its region's name. */
     fun place(vararg parts: String?) = parts.filterNotNull().filter { it.isNotEmpty() }.fold(listOf<String>()) { l, x -> if (l.lastOrNull() == x) l else l + x }.joinToString(", ")
 

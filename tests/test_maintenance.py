@@ -455,8 +455,8 @@ class PortraitImportTest(unittest.TestCase):
         a,b=s['customers']
         self.assertEqual((a['id'],a['status'],a['spent'],b['id'],b['posthog'],b['sentry']),(self.A,'active',19.99,self.B,None,None))
         rc=a['revenuecat']
-        # Contact details and advertising IDs never leave the host; attribution does.
-        self.assertEqual(rc['attributes'],{'$mediaSource':'Apple Search Ads','$campaign':'Captions Bro Ukraine','$attConsentStatus':'denied'})
+        # Advertising IDs never leave the host; attribution and the name and email the app gave RevenueCat do.
+        self.assertEqual(rc['attributes'],{'$email':'person@example.com','$mediaSource':'Apple Search Ads','$campaign':'Captions Bro Ukraine','$displayName':'Some One','$attConsentStatus':'denied'})
         self.assertEqual((rc['aliases'],rc['entitlements'],rc['country'],rc['appVersion']),([self.OLD],['Pro'],'UA','1.11'))
         self.assertEqual([x['product'] for x in rc['subscriptions']],['Captions Bro Yearly']);self.assertEqual(rc['subscriptions'][0]['usd'],19.99)
         ph=a['posthog']
@@ -486,6 +486,12 @@ class PortraitImportTest(unittest.TestCase):
         self.assertEqual(self.rc_reads,['/projects/projf6cc2c24/customers/%24RCAnonymousID%3Abbb'])
         self.run_import(state,now=1794550000+6*3600+10,known=cache)
         self.assertEqual(self.rc_reads,['/projects/projf6cc2c24/customers/%24RCAnonymousID%3Aaaa'])
+        # Details cached before the import kept something new are read again at once.
+        _,cache,_=self.run_import(state,now=1794550000+7*3600,known=cache)
+        self.assertEqual(self.rc_reads,[])
+        for entry in cache['captions-bro'].values():entry.pop('v')
+        self.run_import(state,now=1794550000+8*3600,known=cache)
+        self.assertEqual(sorted(self.rc_reads),['/projects/projf6cc2c24/customers/%24RCAnonymousID%3Aaaa','/projects/projf6cc2c24/customers/%24RCAnonymousID%3Abbb'])
 
 
 class ReviewImportTest(unittest.TestCase):

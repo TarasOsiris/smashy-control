@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { acquisition, activitySeries, atRisk, breakdown, customerState, eventLabel, firstSeen, journey, overview, place, usesNow, sentryCustomerLink, sentryIssueLink, sessionsOf, type Customer, type RecentEvent } from "@/lib/customers"
+import { acquisition, activitySeries, atRisk, breakdown, contact, customerState, eventLabel, firstSeen, journey, overview, place, usesNow, sentryCustomerLink, sentryIssueLink, sessionsOf, type Customer, type RecentEvent } from "@/lib/customers"
 import type { CustomerEvent } from "@/lib/applog"
 
 const D = 86400000, NOW = Date.UTC(2026, 10, 14, 15)
@@ -29,6 +29,13 @@ describe("customer state", () => {
     expect(customerState(customer({ spent: 0 }, { subscriptions: [grant({ periodEndsAt: Date.now() + 30 * D })] })).note).toMatch(/^until /)
     // A paid subscription decides over a grant running alongside it.
     expect(customerState(customer({}, { subscriptions: [grant(), sub({ autoRenew: "will_not_renew" })] })).label).toBe("Cancelled")
+  })
+})
+
+describe("contact", () => {
+  it("names the customer from what the app gave RevenueCat", () => {
+    expect(contact(customer({}, { attributes: { $displayName: "Olena K", $email: "olena@example.com", $attConsentStatus: "denied" } }))).toEqual({ name: "Olena K", email: "olena@example.com", phone: "" })
+    expect(contact(customer())).toEqual({ name: "", email: "", phone: "" })
   })
 })
 

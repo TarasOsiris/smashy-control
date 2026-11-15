@@ -292,7 +292,7 @@ class McpTest {
                 obj("key" to "tf:172", "platform" to "ios", "store" to "testflight", "status" to "VALID", "version" to "1.12", "build" to "172", "at" to now - hour))))
             log.importPortraits(obj("app" to app, "project" to "proj1234567", "customers" to listOf(
                 obj("id" to "leaving", "status" to "active", "spent" to 39.98, "revenuecat" to obj("subscriptions" to listOf(obj("product" to "Yearly", "period" to "year", "status" to "active", "autoRenew" to "will_not_renew", "periodEndsAt" to now + 72 * hour, "access" to true, "usd" to 39.98)))),
-                obj("id" to "staying", "status" to "active", "spent" to 4.99, "revenuecat" to obj("country" to "UA", "subscriptions" to listOf(obj("product" to "Monthly", "period" to "month", "status" to "active", "autoRenew" to "will_renew", "access" to true, "usd" to 4.99))),
+                obj("id" to "staying", "status" to "active", "spent" to 4.99, "revenuecat" to obj("country" to "UA", "attributes" to obj("\$displayName" to "Olena K", "\$email" to "olena@example.com"), "subscriptions" to listOf(obj("product" to "Monthly", "period" to "month", "status" to "active", "autoRenew" to "will_renew", "access" to true, "usd" to 4.99))),
                     "posthog" to obj("persons" to listOf("9c8817f3-e912-5613-bc9f-424afd9980a9"), "firstSeen" to now - 20 * 24 * hour, "lastSeen" to now - hour, "events" to 6, "days" to 2, "sessions" to 2,
                         "properties" to obj("\$geoip_city_name" to "Lviv", "\$geoip_subdivision_1_name" to "Lviv", "\$geoip_country_name" to "Ukraine", "\$geoip_country_code" to "UA", "captions_style" to "bold"),
                         "top" to listOf(listOf("export_started", 3, now - hour), listOf("\$identify", 9, now - hour)),
@@ -341,6 +341,9 @@ class McpTest {
             // The portrait: overview, sessions step by step, errors per day and links.
             val staying = call("get_customer", obj("app" to "captions-bro", "customer" to "staying"))
             assertEquals("Lviv, Ukraine", staying["overview"]!!.jsonObject.str("location")); assertEquals("subscriber", staying.str("state"))
+            assertEquals(mapOf("name" to "Olena K", "email" to "olena@example.com"), staying["contact"]!!.jsonObject.mapValues { it.value.jsonPrimitive.content })
+            val found = call("list_customers", obj("app" to "captions-bro", "search" to "olena"))["customers"]!!.jsonArray.map { it.jsonObject }
+            assertEquals(listOf("staying" to "Olena K"), found.map { it.str("id") to it.str("name") })
             assertEquals(mapOf("captions_style" to "bold"), staying["posthog"]!!.jsonObject["appSettings"]!!.jsonObject.mapValues { it.value.jsonPrimitive.content })
             assertEquals(listOf("export_started"), staying["posthog"]!!.jsonObject["topEvents"]!!.jsonArray.map { it.jsonObject.str("event") })
             val sessions = staying["sessions"]!!.jsonArray.map { it.jsonObject }

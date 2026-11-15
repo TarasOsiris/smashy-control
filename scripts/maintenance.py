@@ -766,12 +766,19 @@ def sentry(state,now=None):
 PORTRAITS_EVERY=3600
 RC_DETAIL_EVERY=6*3600
 RC_DETAIL_BATCH=40
+# Raised when rc_detail keeps something new, so every cached customer is read again (RC_DETAIL_BATCH at a time).
+RC_DETAIL_VERSION=2
 PORTRAITS=STATE/'portraits.json'
 CUSTOMER_ID=re.compile(r'[A-Za-z0-9$:._@+-]{1,200}')
 PERSON_ID=re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
 OPAQUE_ID=re.compile(r'(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{20,}')
-# Contact details, device and advertising IDs, IP addresses, push tokens and precise location identify a person: they stay out of the panel.
-PRIVATE=re.compile(r'(?i)^\$?(initial_)?(e-?mail\w*|\w*_email|(first_|last_|full_|display_?|user_?)?name|phone\w*|\w*phone_?number|ip|ip_?address|idfa|idfv|gps_?ad_?id|android_?id|amazon_?ad_?id|device_?id|\w*tokens?|geoip_(latitude|longitude|postal_code|accuracy_radius|city_confidence|subdivision_2_code|subdivision_2_name)|raw_user_agent|creator_event_uuid)$')
+# Device and advertising IDs, IP addresses, push tokens and precise location identify a person and say nothing the owner needs:
+# they stay out of the panel. Contact details (name, email, phone) are kept only as RevenueCat attributes, where the apps set them
+# so the owner knows who a customer is; PostHog properties and event properties drop them too.
+CONTACT=r'e-?mail\w*|\w*_email|(first_|last_|full_|display_?|user_?)?name|phone\w*|\w*phone_?number'
+TRACKING=r'ip|ip_?address|idfa|idfv|gps_?ad_?id|android_?id|amazon_?ad_?id|device_?id|\w*tokens?|geoip_(latitude|longitude|postal_code|accuracy_radius|city_confidence|subdivision_2_code|subdivision_2_name)|raw_user_agent|creator_event_uuid'
+IDENTIFIERS=re.compile(r'(?i)^\$?(initial_)?('+TRACKING+r')$')
+PRIVATE=re.compile(r'(?i)^\$?(initial_)?('+CONTACT+'|'+TRACKING+r')$')
 # Bookkeeping events say nothing about what someone did; app opens and closes are already sessions.
 PH_NOISE=('$set','$identify','$create_alias','$groupidentify','$feature_flag_called','$feature_view','$feature_interaction','$pageleave','Application Opened','Application Backgrounded')
 def sql_text(value):return "'"+str(value).replace('\\','\\\\').replace("'","\\'")+"'"
@@ -783,7 +790,7 @@ def rc_detail(key,project,customer,products,entitlements):
  """What RevenueCat knows about one customer: when and where they were last seen, active entitlements, attribution and other attributes, their other IDs, subscriptions and one-time purchases."""
  base='/projects/'+project+'/customers/'+urllib.parse.quote(customer,safe='')
  c=rc_get(key,base);time.sleep(0.12)
- attributes={str(a['name'])[:80]:plain(a.get('value'),200) for a in rc_list(key,base+'/attributes?limit=100',300) if a.get('name') and a.get('value') not in (None,'') and not PRIVATE.match(str(a['name']))}
+ attributes={str(a['name'])[:80]:plain(a.get('value'),200) for a in rc_list(key,base+'/attributes?limit=100',300) if a.get('name') and a.get('value') not in (None,'') and not IDENTIFIERS.match(str(a['name']))}
  aliases=[a['id'] for a in rc_list(key,base+'/aliases?limit=100',50) if a.get('id') and a['id']!=customer][:20]
  subs=[]
  for s in rc_list(key,base+'/subscriptions?limit=100',100):
@@ -900,13 +907,13 @@ def portraits(state,now=None):
    products=entitlements=None
    # New customers and those whose plan or spend changed are read now; of the rest, at most RC_DETAIL_BATCH of the oldest per run.
    changed=[c for c,v in chosen.items() if c not in details or details[c]['sig']!=list(v)]
-   stale=sorted((c for c in chosen if c not in changed and now-details[c]['at']>=RC_DETAIL_EVERY),key=lambda c:details[c]['at'])
+   stale=sorted((c for c in chosen if c not in changed and (details[c].get('v')!=RC_DETAIL_VERSION or now-details[c]['at']>=RC_DETAIL_EVERY)),key=lambda c:(details[c].get('v')==RC_DETAIL_VERSION,details[c]['at']))
    for c in changed+stale[:RC_DETAIL_BATCH]:
     status,spent=chosen[c];known_detail=details.get(c)
     if products is None:
      products=rc_products(key,project)
      entitlements={e['id']:(e.get('display_name') or e.get('lookup_key') or e['id'])[:60] for e in rc_list(key,'/projects/'+project+'/entitlements?limit=100') if e.get('id')}
-    try:details[c]={'at':now,'sig':[status,spent],'detail':rc_detail(key,project,c,products,entitlements)}
+    try:details[c]={'at':now,'v':RC_DETAIL_VERSION,'sig':[status,spent],'detail':rc_detail(key,project,c,products,entitlements)}
     except (urllib.error.URLError,ValueError,KeyError,TypeError,OSError):
      if not known_detail:raise
    owners={c:c for c in chosen}
