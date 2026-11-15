@@ -67,12 +67,12 @@ export function useAds(app: number, enabled = true) {
 }
 
 export function useProjects(refetchInterval: number | false = false, enabled = true) {
-  const { isOwner } = useSession()
-  return useQuery({ queryKey: ["projects"], enabled: isOwner && enabled, refetchInterval, queryFn: () => api<Projects>("/api/projects") })
+  const { fullAccess } = useSession()
+  return useQuery({ queryKey: ["projects"], enabled: fullAccess && enabled, refetchInterval, queryFn: () => api<Projects>("/api/projects") })
 }
 export function useBot() {
-  const { isOwner } = useSession()
-  return useQuery({ queryKey: ["bot"], enabled: isOwner, queryFn: () => api<Bot>("/api/bot") })
+  const { fullAccess } = useSession()
+  return useQuery({ queryKey: ["bot"], enabled: fullAccess, queryFn: () => api<Bot>("/api/bot") })
 }
 export function useFeature<T>(page: "operations" | "monitoring" | "backups", refetchInterval: number | false = false) {
   return useQuery({ queryKey: [page], refetchInterval, queryFn: () => api<T>(`/api/${page}`) })
@@ -80,9 +80,9 @@ export function useFeature<T>(page: "operations" | "monitoring" | "backups", ref
 
 /** Refresh forces Coolify discovery and reloads everything the current account can see. */
 export function useRefreshAll() {
-  const client = useQueryClient(), { isOwner } = useSession()
+  const client = useQueryClient(), { fullAccess } = useSession()
   return async () => {
-    if (isOwner) client.setQueryData(["projects"], await api<Projects>("/api/projects?refresh=1").catch(() => client.getQueryData(["projects"])))
+    if (fullAccess) client.setQueryData(["projects"], await api<Projects>("/api/projects?refresh=1").catch(() => client.getQueryData(["projects"])))
     await client.invalidateQueries({ predicate: (q) => q.queryKey[0] !== "session" && q.queryKey[0] !== "projects" })
   }
 }

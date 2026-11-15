@@ -184,7 +184,7 @@ fun Route.analysisRoutes(analyses: Analyses, log: AppLog, db: Store) {
         val app = call.app(); val customer = call.customer()
         log.customer(app, customer) // 404 for a customer the panel doesn't know
         val job = analyses.request(app, customer)
-        db.audit(db.owner().orEmpty(), "customer:$app:${customer.takeLast(12)}", "ai-analysis", "requested")
+        db.audit(call.actor(db), "customer:$app:${customer.takeLast(12)}", "ai-analysis", "requested")
         call.json(job)
     }
     get("/internal/ai/next") {

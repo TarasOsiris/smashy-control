@@ -82,6 +82,7 @@ export const bot = () => ({ stats: { chats: 7, active7d: 3, privateChats: 7, gro
   claims: [{ id: 1, userLabel: "Test user", playerName: "A Player", created: Date.now() }], feedback: [{ id: 1, userLabel: "<img src=x onerror=alert(1)>", text: "<script>alert(1)</script>", created: Date.now() }], profiles: [], dailyUsage: [], usage: [], popular: [] })
 export const owner = { authenticated: true, setupRequired: false, owner: "taras", role: "owner", csrf: "csrf" }
 export const member = { authenticated: true, setupRequired: false, owner: "partner@example.com", role: "apps", csrf: "csrf" }
+export const admin = { ...member, role: "admin" }
 
 /** Captions Bro customers: a subscriber from Apple Search Ads who hit a crash, an organic trial, a lifetime buyer and an ended trial. */
 const H = 3600000, D = 86400000

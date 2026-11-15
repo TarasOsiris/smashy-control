@@ -44,7 +44,7 @@ private val platformArg = "platform" to s("Only this platform.", AppLog.platform
 
 /**
  * The Model Context Protocol server (Streamable HTTP, stateless JSON responses) behind `/mcp`: the panel's data as tools
- * for Claude. Each tool belongs to a scope the connection was granted, so members, like in the panel, only reach the app log.
+ * for Claude. Each tool belongs to a scope the connection was granted, so app-log members, like in the panel, only reach the app log, and admin members reach everything.
  */
 class Mcp(private val log: AppLog, private val db: Store, private val projects: ProjectControl, private val bot: BotControl, private val features: Features?,
           private val secrets: List<String>, private val screens: ChangeScreens? = null, private val insights: Insights = Insights(db)) {

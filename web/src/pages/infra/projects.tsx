@@ -4,7 +4,7 @@ import { ArrowRight, CircleAlert, ExternalLink, LayoutGrid, List, Plus, RefreshC
 import { api } from "@/lib/api"
 import { number } from "@/lib/format"
 import { attention, display, domain, running, useBot, useProjects, useRefreshAll, type Projects, type Resource } from "@/lib/queries"
-import { href, navigate, useRoute } from "@/lib/router"
+import { href, navigate, setParams, useParam, useRoute } from "@/lib/router"
 import { cn } from "@/lib/utils"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
@@ -73,6 +73,8 @@ function useSheet(page: string) {
   const openUuid = params.get("open"), tab = params.get("tab") ?? "overview"
   const set = (uuid: string | null, nextTab?: string) => {
     const p = new URLSearchParams(params)
+    // A different project (or none) starts on its own log view.
+    if (uuid !== openUuid) { p.delete("container"); p.delete("grep") }
     if (uuid) { p.set("open", uuid); if (nextTab && nextTab !== "overview") p.set("tab", nextTab); else p.delete("tab") } else { p.delete("open"); p.delete("tab") }
     navigate(`#${page}${p.size ? `?${p}` : ""}`, true)
   }
@@ -124,7 +126,7 @@ export function Overview() {
       </div>
       <div className="mb-2 flex items-center justify-between"><h2 className="font-semibold">Projects</h2><a href="#projects" className="text-sm text-muted-foreground hover:text-foreground">View all</a></div>
       <ProjectTable items={[...all].sort((a, c) => (c.meta?.favorite || 0) - (a.meta?.favorite || 0)).slice(0, 5)} open={sheet.set} />
-      <ProjectSheet r={all.find((r) => r.uuid === sheet.openUuid)} tab={sheet.tab} onClose={() => sheet.set(null)} />
+      <ProjectSheet r={all.find((r) => r.uuid === sheet.openUuid)} tab={sheet.tab} onTab={(t) => sheet.set(sheet.openUuid, t)} onClose={() => sheet.set(null)} />
     </>
   )
 }
@@ -133,7 +135,8 @@ function storedView() { try { return localStorage.getItem("project-view") === "g
 
 export function ProjectsPage() {
   const projects = useProjects(), { params } = useRoute(), sheet = useSheet("projects"), pin = usePin()
-  const [view, setView] = useState<"list" | "grid">(storedView)
+  // Without a view in the address this browser's last choice applies; choosing one always writes it, so a link shows the same view.
+  const [view] = useParam<"list" | "grid">("view", storedView(), ["list", "grid"]), setView = (v: "list" | "grid") => setParams({ view: v })
   const query = params.get("q") ?? "", group = params.get("group") ?? "all", status = ["running", "attention"].includes(params.get("status") ?? "") ? params.get("status")! : "all"
   const pinned = params.get("pinned") === "1", sort = ["name", "status"].includes(params.get("sort") ?? "") ? params.get("sort")! : "pinned"
   const setFilter = (key: string, value: string | null) => {
@@ -182,7 +185,7 @@ export function ProjectsPage() {
           </Card>
         ))}</div>
       ) : <ProjectTable items={items} open={sheet.set} />}
-      <ProjectSheet r={projects.data.resources.find((r) => r.uuid === sheet.openUuid)} tab={sheet.tab} onClose={() => sheet.set(null)} />
+      <ProjectSheet r={projects.data.resources.find((r) => r.uuid === sheet.openUuid)} tab={sheet.tab} onTab={(t) => sheet.set(sheet.openUuid, t)} onClose={() => sheet.set(null)} />
     </>
   )
 }

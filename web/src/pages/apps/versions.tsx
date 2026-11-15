@@ -1,4 +1,5 @@
 import { useState } from "react"
+import { useParam } from "@/lib/router"
 import { ArrowDown, ArrowUp, Check, ChevronDown, ExternalLink, FlaskConical, Package } from "lucide-react"
 import { PLATFORMS, splitGuide, STORES, statusLabel, statusTone, TRACKS, type App, type AppsData } from "@/lib/applog"
 import { money, number, plural, time } from "@/lib/format"
@@ -136,7 +137,7 @@ function VersionCard({ v, app, open }: { v: VersionInfo; app: App; open: boolean
 /** Every version of the app per platform: where it stands in each store, what went into it and how it is doing. */
 export function VersionsTab({ app, data, analytics }: { app: App; data: AppsData; analytics?: Analytics }) {
   const platforms = app.platformKeys.filter((p) => data.releases.some((r) => r.appId === app.id && r.platform === p))
-  const [platform, setPlatform] = useState(platforms[0] ?? app.platformKeys[0])
+  const [platform, setPlatform] = useParam<string>("platform", platforms[0] ?? app.platformKeys[0], platforms.length ? platforms : app.platformKeys)
   const versions = versionsOf(data, app, platform, analytics)
   return (
     <div className="versions-tab">
@@ -192,7 +193,7 @@ function TestRow({ item: { change: c, guide, platforms } }: { item: TestItem }) 
  * platform filter. Checked changes stay in the list, marked done, so the list is the whole release's test plan.
  */
 export function TestingTab({ app, data }: { app: App; data: AppsData }) {
-  const [platform, setPlatform] = useState("all")
+  const [platform, setPlatform] = useParam<string>("platform", "all", ["all", ...app.platformKeys])
   const items = testingQueue(data, app, platform), groups = byBuild(items)
   const keys = platform === "all" ? app.platformKeys : [platform]
   const cuts = keys.map((p) => ({ platform: p, cut: productionCut(data, app, p) }))

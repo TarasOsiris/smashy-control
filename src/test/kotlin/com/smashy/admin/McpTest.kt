@@ -252,6 +252,25 @@ class McpTest {
         }
     }
 
+    @Test fun `admin members can grant Claude everything, and act under their own name`() = testApplication {
+        Store(":memory:").use { db ->
+            owner(db); val projects = Projects(); val http = start(db, projects)
+            db.acceptInvite(db.inviteMember("partner@example.com", "admin"), "partner password for tests")
+            val member = http.signIn("partner@example.com", "partner password for tests")
+            val tokens = http.connect(member)
+            assertEquals("apps customers infra actions", tokens.str("scope"))
+            val tools = http.rpc(tokens.str("access_token"), "tools/list").json()["result"]!!.jsonObject["tools"]!!.jsonArray.map { it.jsonObject.str("name") }
+            assertTrue(listOf("list_customers", "get_customer", "list_projects", "project_action").all { it in tools }, tools.toString())
+            http.toolJson(tokens.str("access_token"), "project_action", obj("project" to "studio site", "action" to "restart"))
+            assertEquals(listOf("web1:restart"), projects.actions)
+            assertTrue(db.rows("SELECT actor FROM audit").any { it.str("actor") == "member:partner@example.com via Claude" })
+            assertEquals(HttpStatusCode.OK, http.get("/api/oauth/grants") { header(HttpHeaders.Cookie, "admin_session=$member") }.status)
+            // Back to the app log: the connection keeps only what that role may read.
+            db.setMemberRole("partner@example.com", "apps")
+            assertEquals(-32602, http.rpc(tokens.str("access_token"), "tools/call", obj("name" to "list_customers", "arguments" to obj("app" to "captions-bro"))).json()["error"]!!.jsonObject.long("code"))
+        }
+    }
+
     @Test fun `with the actions permission Claude can restart projects and answer the bot, audited`() = testApplication {
         Store(":memory:").use { db ->
             owner(db); val projects = Projects(); val bot = Bot(); val http = start(db, projects, bot)

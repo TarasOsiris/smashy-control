@@ -187,12 +187,14 @@ function ClaudeCard() {
 }
 
 export function SettingsPage() {
+  // The password and two-factor cards change the owner's own account; admins see the rest.
+  const { isOwner } = useSession()
   return (
     <>
       <PageHeader title="Settings" />
-      <div className="grid gap-4 lg:grid-cols-2"><PasswordCard /><ConnectionsCard /></div>
+      <div className="grid gap-4 lg:grid-cols-2">{isOwner && <PasswordCard />}<ConnectionsCard /></div>
       <div className="mt-4"><ClaudeCard /></div>
-      <div className="mt-4"><SecurityCard /></div>
+      {isOwner && <div className="mt-4"><SecurityCard /></div>}
     </>
   )
 }

@@ -129,7 +129,9 @@ class OAuth(private val db: Store, val origin: String) {
     private fun request(id: String, now: Long): JsonObject =
         db.rows("SELECT r.hash, r.client, r.redirect, r.state, r.challenge, r.scope, r.expires, c.name FROM oauth_requests r JOIN oauth_clients c ON c.id=r.client WHERE r.hash=? AND r.expires>?", digest(id), now).firstOrNull()
             ?: throw NoSuchElementException("This connection request has expired or was already answered. Start connecting again from Claude.")
-    private fun allowedFor(member: Long?, scope: String) = scope.split(' ').filter { it in scopes && (member == null || it == "apps") }
+    /** The owner and admin members may grant every scope; app-log members only "apps". */
+    private fun fullAccess(member: Long?) = member == null || db.rows("SELECT role FROM members WHERE id=?", member).firstOrNull()?.str("role") == "admin"
+    private fun allowedFor(member: Long?, scope: String) = fullAccess(member).let { full -> scope.split(' ').filter { it in scopes && (full || it == "apps") } }
 
     /** What the consent screen shows: who asks, where the code goes, and what the signed-in account can grant. */
     fun pending(id: String, member: Long?, now: Long = System.currentTimeMillis()): JsonObject {
@@ -290,6 +292,6 @@ fun Route.oauthRoutes(oauth: OAuth, store: Store) {
     post("/api/oauth/grants/{id}/revoke") {
         val id = call.parameters["id"]?.toLongOrNull() ?: throw IllegalArgumentException("Invalid connection.")
         if (!oauth.revokeGrant(id)) throw NoSuchElementException("Connection not found.")
-        store.audit(store.owner().orEmpty(), "claude:$id", "connection", "revoked"); call.json(obj("ok" to true))
+        store.audit(call.actor(), "claude:$id", "connection", "revoked"); call.json(obj("ok" to true))
     }
 }

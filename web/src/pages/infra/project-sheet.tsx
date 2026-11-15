@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Copy, ExternalLink, Layers, Play, RefreshCw, RotateCcw, Square, Terminal } from "lucide-react"
 import { api } from "@/lib/api"
+import { useParam } from "@/lib/router"
 import { number, time } from "@/lib/format"
 import { attention, display, running, statusLabel, type Projects, type Resource } from "@/lib/queries"
 import { cn } from "@/lib/utils"
@@ -94,7 +95,8 @@ function Details({ r, onDirty }: { r: Resource; onDirty: (dirty: boolean) => voi
 
 function Logs({ r }: { r: Resource }) {
   const toast = useToast()
-  const [container, setContainer] = useState(r.containers[0]?.uuid ?? ""), [filter, setFilter] = useState("")
+  // The container and the line filter are in the address, so a link opens the same log view.
+  const [container, setContainer] = useParam<string>("container", r.containers[0]?.uuid ?? "", r.containers.map((c) => c.uuid)), [filter, setFilter] = useParam<string>("grep", "")
   const logs = useQuery({ queryKey: ["logs", r.uuid, container], queryFn: () => api<{ logs: string }>(`/api/projects/${r.uuid}/logs?container=${encodeURIComponent(container)}`) })
   const all = logs.data?.logs ? logs.data.logs.split("\n") : [], q = filter.trim().toLowerCase(), visible = q ? all.filter((l) => l.toLowerCase().includes(q)) : all
   return (
@@ -169,10 +171,10 @@ function ModuleSection({ r }: { r: Resource }) {
 }
 
 /** Project details in a side sheet; closing with unsaved notes asks first. */
-export function ProjectSheet({ r, tab, onClose }: { r: Resource | undefined; tab: string; onClose: () => void }) {
+export function ProjectSheet({ r, tab, onTab, onClose }: { r: Resource | undefined; tab: string; onTab: (tab: string) => void; onClose: () => void }) {
   const confirm = useConfirm()
-  const [dirty, setDirty] = useState(false), [current, setCurrent] = useState(tab)
-  useEffect(() => { setCurrent(tab); setDirty(false) }, [r?.uuid, tab])
+  const [dirty, setDirty] = useState(false)
+  useEffect(() => { setDirty(false) }, [r?.uuid])
   const close = () => dirty ? confirm({ title: "Discard unsaved changes?", description: "Your display name or project notes haven’t been saved.", action: "Discard changes", destructive: true, run: async () => { setDirty(false); onClose() } }) : onClose()
   return (
     <Sheet open={!!r} onOpenChange={(o) => !o && close()}>
@@ -190,7 +192,7 @@ export function ProjectSheet({ r, tab, onClose }: { r: Resource | undefined; tab
                 {r.bot && <Button asChild size="sm"><a href="#tennis">Manage bot</a></Button>}
               </div>
             </SheetHeader>
-            <Tabs value={current} onValueChange={setCurrent} className="px-4 pb-6">
+            <Tabs value={["overview", "logs", "history"].includes(tab) ? tab : "overview"} onValueChange={onTab} className="px-4 pb-6">
               <TabsList><TabsTrigger value="overview">Overview</TabsTrigger><TabsTrigger value="logs"><Terminal /> Logs</TabsTrigger><TabsTrigger value="history">History</TabsTrigger></TabsList>
               <TabsContent value="overview" className="grid gap-6 pt-4">
                 {r.description && <p className="text-sm text-muted-foreground">{r.description}</p>}

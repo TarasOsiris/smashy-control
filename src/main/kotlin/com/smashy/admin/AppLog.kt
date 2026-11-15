@@ -647,9 +647,9 @@ fun Route.appLogRoutes(log: AppLog, db: Store, screens: ChangeScreens? = null) {
     fun ApplicationCall.id(): Long = parameters["id"]?.toLongOrNull() ?: throw IllegalArgumentException("Invalid id.")
     fun ApplicationCall.app(): Long? = request.queryParameters["app"]?.let { it.toLongOrNull() ?: throw IllegalArgumentException("Invalid app.") }
     get("/api/apps") { call.json(obj("apps" to log.apps(), "platforms" to AppLog.devices.keys.toList(), "imports" to log.importTimes())) }
-    post("/api/apps") { val a = log.create(call.input()); db.audit(db.owner().orEmpty(), "app:${a.str("slug")}", "app", "created"); call.json(a) }
-    post("/api/apps/{id}") { val a = log.update(call.id(), call.input()); db.audit(db.owner().orEmpty(), "app:${a.str("slug")}", "app", "saved"); call.json(a) }
-    post("/api/apps/{id}/delete") { val a = log.app(call.id()); log.delete(call.id()); db.audit(db.owner().orEmpty(), "app:${a.str("slug")}", "app", "deleted"); call.json(obj("ok" to true)) }
+    post("/api/apps") { val a = log.create(call.input()); db.audit(call.actor(db), "app:${a.str("slug")}", "app", "created"); call.json(a) }
+    post("/api/apps/{id}") { val a = log.update(call.id(), call.input()); db.audit(call.actor(db), "app:${a.str("slug")}", "app", "saved"); call.json(a) }
+    post("/api/apps/{id}/delete") { val a = log.app(call.id()); log.delete(call.id()); db.audit(call.actor(db), "app:${a.str("slug")}", "app", "deleted"); call.json(obj("ok" to true)) }
     get("/api/changes") {
         val changes = log.changes(call.app(), call.request.queryParameters["limit"]?.toIntOrNull() ?: 400)
         call.json(obj("changes" to (screens?.addTo(changes) ?: changes)))
@@ -669,6 +669,6 @@ fun Route.appLogRoutes(log: AppLog, db: Store, screens: ChangeScreens? = null) {
     post("/api/changes/{id}") {
         val input = call.input()
         // Members may only mark changes.
-        call.json(log.edit(call.id(), if (call.attributes.contains(memberKey)) JsonObject(input.filterKeys { it == "marked" }) else input))
+        call.json(log.edit(call.id(), if (call.appsOnly()) JsonObject(input.filterKeys { it == "marked" }) else input))
     }
 }

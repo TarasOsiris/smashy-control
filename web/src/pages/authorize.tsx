@@ -20,7 +20,7 @@ export const navigation = { leave: (url: string) => window.location.assign(url) 
 
 /**
  * The consent screen of a Claude connection (#authorize=…, from /oauth/authorize): who asks, where access goes, and what
- * the signed-in account lets it read. Members can only share the app log.
+ * the signed-in account lets it read. App-log members can only share the app log; admins can share everything.
  */
 export function AuthorizeClaude({ id, onDone }: { id: string; onDone: () => void }) {
   const { session } = useSession()

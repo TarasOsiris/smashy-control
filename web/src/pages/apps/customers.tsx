@@ -6,13 +6,13 @@ import {
 import { api, ApiError } from "@/lib/api"
 import { customerName, customerUrl, productName, type App, type CustomerEvent } from "@/lib/applog"
 import {
-  acquisition, activitySeries, breakdown, currentPlan, customerHref, customerState, deviceName, eventLabel, firstSeen, isPaying, journey, lastActive, overview, platformName, posthogCustomerLink, sentryCustomerLink, sentryIssueLink, shortDate, utcDay,
+  acquisition, activitySeries, breakdown, currentPlan, customerState, deviceName, eventLabel, firstSeen, isPaying, journey, lastActive, overview, platformName, posthogCustomerLink, sentryCustomerLink, sentryIssueLink, shortDate, utcDay,
   type Customer, type CustomerIssue, type CustomerLinks, type JourneyItem, type Session, atRisk, contact, grantEnds, isGrant, place, readAnalysis, usesNow, type AnalysisAction, type AnalysisSection, type CustomerAnalysis, type Finding, type FindingTone } from "@/lib/customers"
 import { clock, dateTime, dayLabel, money, number, plural, relative, time } from "@/lib/format"
 import { AdsSection } from "./reviews"
 import { isFailure } from "@/lib/health"
 import { useCustomer, useCustomerAnalysis, useCustomers } from "@/lib/queries"
-import { useRoute } from "@/lib/router"
+import { hrefWith, useParam, useRoute } from "@/lib/router"
 import { cn } from "@/lib/utils"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
@@ -73,10 +73,10 @@ function Sparkline({ c }: { c: Customer }) {
 }
 
 type Marks = { payments: CustomerEvent[]; errors: number; crash: boolean }
-const RANGES = [30, 90, 180]
+const RANGES = ["30", "90", "180"] as const
 /** Events per day with what happened that day underneath: payments, cancellations and errors. Hover or arrow keys read a day. */
 function ActivityChart({ c, events }: { c: Customer; events: CustomerEvent[] }) {
-  const [range, setRange] = useState(90), [at, setAt] = useState<number | null>(null)
+  const [rangeParam, setRange] = useParam("range", "90", RANGES), range = Number(rangeParam), [at, setAt] = useState<number | null>(null)
   const series = activitySeries(c.posthog?.daily, range), max = Math.max(1, ...series.map((d) => d.events))
   const marks = new Map<string, Marks>()
   const mark = (day: string) => { if (!marks.has(day)) marks.set(day, { payments: [], errors: 0, crash: false }); return marks.get(day)! }
@@ -88,7 +88,7 @@ function ActivityChart({ c, events }: { c: Customer; events: CustomerEvent[] }) 
   const move = (delta: number) => setAt((i) => Math.min(series.length - 1, Math.max(0, (i ?? series.length - 1) + delta)))
   return (
     <Section title="Activity" description={`${number(total)} events on ${plural(activeDays, "day")} in the last ${range} days`}
-      action={<ToggleGroup type="single" variant="outline" size="sm" value={String(range)} onValueChange={(v) => { if (v) { setRange(Number(v)); setAt(null) } }} aria-label="Range">{RANGES.map((r) => <ToggleGroupItem key={r} value={String(r)}>{r}d</ToggleGroupItem>)}</ToggleGroup>}>
+      action={<ToggleGroup type="single" variant="outline" size="sm" value={String(range)} onValueChange={(v) => { if (v) { setRange(v as typeof rangeParam); setAt(null) } }} aria-label="Range">{RANGES.map((r) => <ToggleGroupItem key={r} value={r}>{r}d</ToggleGroupItem>)}</ToggleGroup>}>
       <div className="activity-chart relative outline-none focus-visible:ring-2 focus-visible:ring-ring/50" tabIndex={0} role="group" aria-label={`Events per day, last ${range} days. Use the arrow keys to read a day.`}
         onKeyDown={(e) => { if (e.key === "ArrowLeft") { e.preventDefault(); move(-1) } else if (e.key === "ArrowRight") { e.preventDefault(); move(1) } }}
         onFocus={() => setAt((i) => i ?? series.length - 1)} onBlur={() => setAt(null)} onPointerLeave={() => setAt(null)}>
@@ -153,7 +153,8 @@ function RankedBars({ rows }: { rows: { key: string; label: ReactNode; value: nu
 
 /* ---------- The list ---------- */
 
-type Filter = "paying" | "risk" | "trials" | "lapsed" | "all"
+const FILTERS = ["paying", "risk", "trials", "lapsed", "all"] as const
+type Filter = (typeof FILTERS)[number]
 type Sort = "spent" | "active" | "newest" | "errors"
 const SORTS: Record<Sort, [string, (a: Customer, b: Customer) => number]> = {
   spent: ["Most spent", (a, b) => b.spent - a.spent || lastActive(b) - lastActive(a)],
@@ -187,10 +188,10 @@ function CustomerRow({ app, c }: { app: App; c: Customer }) {
   const state = customerState(c), plan = currentPlan(c), rc = c.revenuecat, buy = rc?.purchases?.[0]
   const product = productName(plan?.product || buy?.product || "", app.name), store = plan?.store || buy?.store || ""
   const country = rc?.country || ""
-  const seen = lastActive(c), risk = atRisk(c), who = contact(c)
+  const seen = lastActive(c), risk = atRisk(c), who = contact(c), route = useRoute()
   return (
     <li>
-      <a href={customerHref(app.slug, c.id)} data-customer={c.id} className="customer-item grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-4 py-3 transition-colors hover:bg-muted/40 md:grid-cols-[minmax(0,1fr)_6rem_6rem_5.5rem]">
+      <a href={hrefWith({ customer: c.id }, route)} data-customer={c.id} className="customer-item grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-4 py-3 transition-colors hover:bg-muted/40 md:grid-cols-[minmax(0,1fr)_6rem_6rem_5.5rem]">
         <span className="min-w-0">
           <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="text-base leading-none" title={country ? countryName(country) : undefined}>{flag(country) || <User className="size-4 text-muted-foreground" />}</span>
@@ -259,7 +260,8 @@ function Overview({ list }: { list: Customer[] }) {
 export function CustomersTab({ app }: { app: App }) {
   const { params } = useRoute(), selected = params.get("customer")
   const query = useCustomers(app.id)
-  const [filter, setFilter] = useState<Filter>("paying"), [sort, setSort] = useState<Sort>("spent"), [search, setSearch] = useState("")
+  // The list's filter, sort and search live in the address, so a link (and the way back from a portrait) keeps them.
+  const [filter, setFilter] = useParam<Filter>("show", "paying", FILTERS), [sort, setSort] = useParam<Sort>("sort", "spent", Object.keys(SORTS) as Sort[]), [search, setSearch] = useParam<string>("q", "")
   if (selected) return <CustomerPortrait app={app} id={selected} />
   if (!query.data) {
     if (query.error) return <Alert variant="destructive"><OctagonAlert /><AlertDescription>{query.error.message}</AlertDescription></Alert>
@@ -693,7 +695,8 @@ function CustomerPortrait({ app, id }: { app: App; id: string }) {
     finally { setAsking(false) }
   }
   const a = analysis.data, working = a?.status === "queued" || a?.status === "running", hasAnalysis = !!a?.analysis?.result
-  const back = <a href={customerHref(app.slug)} className="mb-4 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" />All customers</a>
+  const route = useRoute()
+  const back = <a href={hrefWith({ customer: null, range: null }, route)} className="mb-4 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" />All customers</a>
   if (!query.data) {
     if (query.error instanceof ApiError && query.error.status === 404) return <>{back}<Empty className="border"><EmptyHeader><EmptyTitle>No portrait yet</EmptyTitle><EmptyDescription>This customer is new to the panel. Their portrait arrives with the next hourly import.</EmptyDescription></EmptyHeader></Empty></>
     if (query.error) return <>{back}<Alert variant="destructive"><OctagonAlert /><AlertDescription>{query.error.message}</AlertDescription></Alert></>

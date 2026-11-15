@@ -104,11 +104,13 @@ class Store(path: String) : AutoCloseable {
     @Synchronized fun sessionUser(token: String, now: Long = System.currentTimeMillis()): JsonObject? =
         if (token.length != 43) null else rows("SELECT s.member_id member, m.name, m.role FROM sessions s LEFT JOIN members m ON m.id=s.member_id WHERE s.hash=? AND s.expires>? AND (s.member_id IS NULL OR m.id IS NOT NULL)",digest(token),now).firstOrNull()
     @Synchronized fun session(token: String, now: Long = System.currentTimeMillis()): Boolean = sessionUser(token,now) != null
+    /** "apps": the app log only. "admin": everything except the owner's own password, two-factor and recovery key. */
+    val memberRoles = setOf("apps","admin")
     private val memberName = Regex("[A-Za-z0-9._%+@-]{3,80}")
     /** Create or re-invite a member. A re-invite resets their password and signs them out. Returns the single-use invite token. */
     @Synchronized fun inviteMember(name: String, role: String, now: Long = System.currentTimeMillis()): String {
         require(name.matches(memberName)) { "Use an email-style username of 3–80 characters." }
-        require(role in setOf("apps")) { "Unknown role." }
+        require(role in memberRoles) { "Unknown role: use apps or admin." }
         require(!equal(name,owner().orEmpty())) { "That is the owner account." }
         val token = randomToken()
         atomic {
@@ -135,6 +137,11 @@ class Store(path: String) : AutoCloseable {
     @Synchronized fun removeMember(name: String): Boolean = atomic {
         execute("DELETE FROM sessions WHERE member_id=(SELECT id FROM members WHERE name=?)",name)
         (execute("DELETE FROM members WHERE name=?",name) == 1).also { if (it) audit(owner().orEmpty(),"member:$name","member","removed") }
+    }
+    /** Change a member's role. It applies to their next request, sessions and Claude connections included. */
+    @Synchronized fun setMemberRole(name: String, role: String): Boolean {
+        require(role in memberRoles) { "Unknown role: use apps or admin." }
+        return (execute("UPDATE members SET role=? WHERE name=?",role,name) == 1).also { if (it) audit(owner().orEmpty(),"member:$name","role",role) }
     }
     @Synchronized fun members(): List<JsonObject> = rows("SELECT name, role, created, password<>'' active, invite_expires inviteExpires FROM members ORDER BY name")
     @Synchronized fun logout(token: String) { execute("DELETE FROM sessions WHERE hash=?",digest(token)) }

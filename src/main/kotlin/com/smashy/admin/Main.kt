@@ -23,6 +23,15 @@ import java.nio.file.attribute.PosixFilePermissions
 private val sessionKey = AttributeKey<String>("owner-session")
 /** Set when the request comes from a member account rather than the owner. */
 val memberKey = AttributeKey<Long>("member")
+/** The member's role: "admin" (everything but the owner's own account) or "apps" (the app log). */
+val roleKey = AttributeKey<String>("role")
+/** Who is asking, for the audit trail: `member:<email>` for members. */
+val actorKey = AttributeKey<String>("actor")
+fun ApplicationCall.actor(store: Store) = attributes.getOrNull(actorKey) ?: store.owner().orEmpty()
+/** A member limited to the app log ("apps" role). */
+fun ApplicationCall.appsOnly() = attributes.contains(memberKey) && attributes.getOrNull(roleKey) != "admin"
+/** The owner's own account: password, two-factor, recovery codes and the backup recovery key. Not even an admin member may use these. */
+private val ownerAccount = Regex("/api/(password|security(/.*)?)")
 /** What a member ("apps" role) may call: the app log, and marking changes. Everything else is owner-only. */
 private val memberAllowed = listOf(
     HttpMethod.Get to Regex("/api/(apps|changes|releases|purchases|analytics|reviews)"),
@@ -76,8 +85,10 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
                 val user = store.sessionUser(token) ?: throw ApiError(HttpStatusCode.Unauthorized,"Please sign in.")
                 call.attributes.put(sessionKey,token)
                 (user["member"] as? JsonPrimitive)?.longOrNull?.let { member ->
-                    if (memberAllowed.none { (method,pattern) -> call.request.httpMethod == method && pattern.matches(path) }) throw ApiError(HttpStatusCode.Forbidden,"This account can only use the app log.")
-                    call.attributes.put(memberKey,member)
+                    val role=user.str("role")
+                    if (role == "admin") { if (ownerAccount.matches(path)) throw ApiError(HttpStatusCode.Forbidden,"Only the owner can change the owner account.") }
+                    else if (memberAllowed.none { (method,pattern) -> call.request.httpMethod == method && pattern.matches(path) }) throw ApiError(HttpStatusCode.Forbidden,"This account can only use the app log.")
+                    call.attributes.put(memberKey,member); call.attributes.put(roleKey,role); call.attributes.put(actorKey,"member:${user.str("name")}")
                 }
                 if (call.request.httpMethod !in listOf(HttpMethod.Get,HttpMethod.Head) && !equal(call.request.headers["X-CSRF-Token"].orEmpty(),digest("csrf:$token")))
                     throw ApiError(HttpStatusCode.Forbidden,"Session check failed. Reload and try again.")
@@ -100,7 +111,7 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
     fun ApplicationCall.setSession(token: String) { response.cookies.append(Cookie("admin_session",token,path="/",maxAge=43200,httpOnly=true,secure=secureCookies,extensions=mapOf("SameSite" to "Strict"))) }
     suspend fun ApplicationCall.operation(target: String, action: String, block: suspend () -> Unit) {
         val requestId=request.headers["X-Request-ID"].orEmpty()
-        if (!store.beginAction(store.owner().orEmpty(),target,action,requestId)) throw ApiError(HttpStatusCode.Conflict,"This action was already submitted. Refresh to see its result.")
+        if (!store.beginAction(actor(store),target,action,requestId)) throw ApiError(HttpStatusCode.Conflict,"This action was already submitted. Refresh to see its result.")
         try { block(); store.finishAction(requestId,"accepted") }
         catch(e: Exception) { store.finishAction(requestId,"failed-or-uncertain"); throw e }
     }
@@ -163,7 +174,7 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
         }
         post("/api/logout") {
             store.logout(call.attributes[sessionKey]); call.response.cookies.append(Cookie("admin_session","",path="/",maxAge=0,secure=secureCookies,httpOnly=true,extensions=mapOf("SameSite" to "Strict")))
-            store.audit(store.owner().orEmpty(),"account","logout","completed"); call.json(obj("ok" to true))
+            store.audit(call.actor(store),"account","logout","completed"); call.json(obj("ok" to true))
         }
         post("/api/password") {
             val body=call.input()
@@ -176,7 +187,7 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
         post("/api/projects/{uuid}/metadata") {
             val uuid=call.parameters["uuid"].orEmpty()
             if (projects.projects().getValue("resources").jsonArray.none { it.jsonObject.str("uuid") == uuid }) throw NoSuchElementException("Project not found.")
-            store.saveMeta(uuid,call.input()); store.audit(store.owner().orEmpty(),uuid,"project-details","saved"); call.json(obj("ok" to true))
+            store.saveMeta(uuid,call.input()); store.audit(call.actor(store),uuid,"project-details","saved"); call.json(obj("ok" to true))
         }
         post("/api/projects/{uuid}/actions/{action}") {
             val uuid=call.parameters["uuid"].orEmpty(); val action=call.parameters["action"].orEmpty()
@@ -184,7 +195,7 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
         }
         get("/api/projects/{uuid}/logs") {
             val logs=redactLogs(projects.logs(call.parameters["uuid"].orEmpty(),call.request.queryParameters["container"].orEmpty()),secrets)
-            store.audit(store.owner().orEmpty(),call.parameters["uuid"].orEmpty(),"logs","read")
+            store.audit(call.actor(store),call.parameters["uuid"].orEmpty(),"logs","read")
             call.json(obj("logs" to logs))
         }
         get("/api/bot") { call.json(bot.overview()) }
@@ -234,8 +245,8 @@ fun main(args: Array<String>) {
         store.execute("INSERT INTO operations(id,uuid,action,at,updated,status,detail) VALUES(?,?,?,?,?,?,?)",java.util.UUID.randomUUID().toString(),env["SELF_RESOURCE_UUID"].orEmpty(),"auto-deploy",System.currentTimeMillis(),System.currentTimeMillis(),b.str("status"),"${b.str("commit").take(12)}: ${b.str("detail").take(400)}");store.close();return
     }
     if(args.firstOrNull()=="--invite-member"){
-        require(args.size==2){"Usage: --invite-member EMAIL"}
-        val token=store.inviteMember(args[1],"apps")
+        require(args.size in 2..3){"Usage: --invite-member EMAIL [apps|admin]"}
+        val token=store.inviteMember(args[1],args.getOrElse(2){"apps"})
         val file=Path.of(path).toAbsolutePath().parent.resolve("member-invite.url")
         val temp=Files.createTempFile(file.parent,".invite-",".url",PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
         Files.writeString(temp,"$origin/#invite=$token\n");Files.move(temp,file,java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING)
@@ -243,6 +254,7 @@ fun main(args: Array<String>) {
     }
     if(args.firstOrNull()=="--remove-member"){require(args.size==2);println(if(store.removeMember(args[1]))"Removed ${args[1]}." else "No member ${args[1]}.");store.close();return}
     if(args.firstOrNull()=="--host-token"){println(store.setting("host_token").orEmpty());store.close();return}
+    if(args.firstOrNull()=="--member-role"){require(args.size==3){"Usage: --member-role EMAIL apps|admin"};println(if(store.setMemberRole(args[1],args[2]))"${args[1]} is now ${args[2]}." else "No member ${args[1]}.");store.close();return}
     if(args.firstOrNull()=="--members"){println(obj("members" to store.members()));store.close();return}
     if(args.firstOrNull()=="--app-repos"){println(obj("repos" to AppLog(store).repos()));store.close();return}
     if(args.firstOrNull()=="--app-icon"){AppLog(store).setIcon(Json.parseToJsonElement(readln()).jsonObject);store.close();return}

@@ -83,13 +83,13 @@ function AppCard({ app, data }: { app: App; data: AppsData }) {
 }
 
 function Dashboard({ data }: { data: AppsData }) {
-  const { isOwner } = useSession()
+  const { fullAccess } = useSession()
   const keys = PLATFORM_ORDER.filter((k) => data.apps.some((a) => a.platformKeys.includes(k)))
   const { platform, view, set } = useLogParams(keys)
   const apps = data.apps.filter((a) => platform === "all" || a.platformKeys.includes(platform)), ids = new Set(apps.map((a) => a.id)), analytics = useAnalytics().data
   return (
     <>
-      <PageHeader title="Apps" actions={<><RefreshButton />{isOwner && <AppFormDialog trigger={<Button aria-label="Add app"><Plus /><span className="hidden sm:inline">Add app</span></Button>} />}</>} />
+      <PageHeader title="Apps" actions={<><RefreshButton />{fullAccess && <AppFormDialog trigger={<Button aria-label="Add app"><Plus /><span className="hidden sm:inline">Add app</span></Button>} />}</>} />
       <nav aria-label="Apps" className="mb-6 flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none] sm:flex-wrap sm:overflow-visible sm:pb-0">{apps.map((a) => <AppCard key={a.id} app={a} data={data} />)}</nav>
       <LogToolbar platforms={keys} platform={platform} view={view} onPlatform={(p) => set({ platform: p })} onView={(v) => set({ show: v })} />
       <DailyLog key={`${platform}-${view}`} items={timeline(data, ids, platform, view, analytics)} data={data} perApp view={view} platform={platform} appIds={ids} analytics={analytics} />
@@ -125,13 +125,13 @@ function LinkButton({ url, label, icon, text }: { url: string; label: string; ic
 }
 
 function AppDetail({ app, data }: { app: App; data: AppsData }) {
-  const { isOwner } = useSession(), { params } = useRoute()
+  const { fullAccess } = useSession(), { params } = useRoute()
   const { platform, view, set } = useLogParams(app.platformKeys), ids = new Set([app.id]), analytics = useAnalytics().data
-  // Everyone sees the log, versions and the testing queue; only the owner sees the app's customers.
+  // Everyone sees the log, versions and the testing queue; only the owner and admins see the app's customers.
   const asked = params.get("tab") ?? "log"
-  const tab = asked === "versions" || asked === "testing" || asked === "reviews" || (isOwner && asked === "customers") ? asked : "log"
+  const tab = asked === "versions" || asked === "testing" || asked === "reviews" || (fullAccess && asked === "customers") ? asked : "log"
   const waiting = testingQueue(data, app).filter((i) => !i.change.marked).length, low = useLowReviews(app), ratings = ratingsFor(useReviews(app.id).data, app.id)
-  const customers = useCustomers(app.id, isOwner).data?.customers
+  const customers = useCustomers(app.id, fullAccess).data?.customers
   const paying = customers?.filter(isPaying).length
   const actions = (
     <>
@@ -139,7 +139,7 @@ function AppDetail({ app, data }: { app: App; data: AppsData }) {
       {app.appStore && <LinkButton url={app.appStore} label="App Store" icon={<Apple />} />}
       {app.playStore && <LinkButton url={app.playStore} label="Google Play" icon={<Play />} />}
       {app.repos.map((r) => <LinkButton key={r} url={`https://github.com/${r}`} label={r} icon={<FolderGit2 />} text={r.split("/")[1]} />)}
-      {isOwner && <AppFormDialog app={app} trigger={<Button variant="outline" size="icon-sm" aria-label="Edit app"><Pencil /></Button>} />}
+      {fullAccess && <AppFormDialog app={app} trigger={<Button variant="outline" size="icon-sm" aria-label="Edit app"><Pencil /></Button>} />}
     </>
   )
   const log = (
@@ -159,13 +159,13 @@ function AppDetail({ app, data }: { app: App; data: AppsData }) {
           <TabsTrigger value="versions">Versions</TabsTrigger>
           <TabsTrigger value="testing">Testing{waiting > 0 && <span className="text-xs tabular-nums text-muted-foreground">{waiting}</span>}</TabsTrigger>
           <TabsTrigger value="reviews">Reviews{low > 0 && <span className="text-xs tabular-nums text-destructive" title="1–2 star reviews in the last 30 days">{low}</span>}</TabsTrigger>
-          {isOwner && <TabsTrigger value="customers">Customers{paying !== undefined && <span className="text-xs tabular-nums text-muted-foreground">{paying}</span>}</TabsTrigger>}
+          {fullAccess && <TabsTrigger value="customers">Customers{paying !== undefined && <span className="text-xs tabular-nums text-muted-foreground">{paying}</span>}</TabsTrigger>}
         </TabsList>
         <TabsContent value="log">{log}</TabsContent>
         <TabsContent value="versions"><VersionsTab app={app} data={data} analytics={analytics} /></TabsContent>
         <TabsContent value="testing"><TestingTab app={app} data={data} /></TabsContent>
         <TabsContent value="reviews"><ReviewsTab app={app} /></TabsContent>
-        {isOwner && <TabsContent value="customers"><CustomersTab app={app} /></TabsContent>}
+        {fullAccess && <TabsContent value="customers"><CustomersTab app={app} /></TabsContent>}
       </Tabs>
     </>
   )

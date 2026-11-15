@@ -79,4 +79,37 @@ class MembersTest {
             assertEquals(HttpStatusCode.Unauthorized, client.get("/api/apps") { header(HttpHeaders.Cookie, cookie) }.status)
         }
     }
+
+    @Test fun `admin members can do everything except change the owner account, and are audited by name`() = testApplication {
+        Store(":memory:").use { db ->
+            val t = randomToken(); db.prepareSetup(t); check(db.setup(t, "owner", ownerPassword))
+            val p = Projects()
+            application { adminModule(db, p, Bot(), "https://admin.test") }
+            val id = assertNotNull(db.acceptInvite(db.inviteMember("partner@example.com", "apps"), memberPassword))
+            assertFailsWith<IllegalArgumentException> { db.setMemberRole("partner@example.com", "owner") }
+            assertFalse(db.setMemberRole("nobody@example.com", "admin"))
+            val token = db.newSession(member = id); val cookie = "admin_session=$token"; val csrf = digest("csrf:$token")
+            assertEquals(HttpStatusCode.Forbidden, client.get("/api/customers?app=1") { header(HttpHeaders.Cookie, cookie) }.status)
+            // Promoting an existing member applies to the session they already have.
+            assertTrue(db.setMemberRole("partner@example.com", "admin"))
+            fun HttpRequestBuilder.write() {
+                header("Origin", "https://admin.test"); header("X-Admin-Request", "1"); contentType(ContentType.Application.Json)
+                header(HttpHeaders.Cookie, cookie); header("X-CSRF-Token", csrf)
+            }
+            val session = Json.parseToJsonElement(client.get("/api/session") { header(HttpHeaders.Cookie, cookie) }.bodyAsText()).jsonObject
+            assertEquals("admin", session.str("role"))
+            for (path in listOf("/api/apps", "/api/projects", "/api/bot", "/api/projects/x/logs"))
+                assertEquals(HttpStatusCode.OK, client.get(path) { header(HttpHeaders.Cookie, cookie) }.status, path)
+            for (path in listOf("/api/customers?app=1", "/api/customer?app=1&id=x")) assertNotEquals(HttpStatusCode.Forbidden, client.get(path) { header(HttpHeaders.Cookie, cookie) }.status, path)
+            val created = client.post("/api/apps") { write(); setBody(obj("name" to "Partner App", "platforms" to listOf("Mac")).toString()) }
+            assertEquals(HttpStatusCode.OK, created.status, created.bodyAsText())
+            assertEquals(HttpStatusCode.Accepted, client.post("/api/projects/x/actions/restart") { write(); header("X-Request-ID", java.util.UUID.randomUUID().toString()); setBody("{}") }.status)
+            assertEquals(1, p.calls)
+            for (path in listOf("/api/password", "/api/security/key", "/api/security/enroll", "/api/security/codes"))
+                assertEquals(HttpStatusCode.Forbidden, client.post(path) { write(); setBody("{}") }.status, path)
+            assertEquals(HttpStatusCode.Forbidden, client.get("/api/security") { header(HttpHeaders.Cookie, cookie) }.status)
+            val actors = db.rows("SELECT actor, action FROM audit").map { it.str("actor") to it.str("action") }
+            assertTrue(("member:partner@example.com" to "app") in actors && ("member:partner@example.com" to "restart") in actors, actors.toString())
+        }
+    }
 }

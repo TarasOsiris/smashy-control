@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useParam } from "@/lib/router"
 import { MessageSquareReply, Star } from "lucide-react"
 import type { App } from "@/lib/applog"
 import { money, number, time } from "@/lib/format"
@@ -12,7 +12,8 @@ import { countryName, flag, languageName } from "@/lib/countries"
 
 const STORE: Record<string, string> = { app_store: "App Store", play: "Google Play" }
 const PLATFORM: Record<string, string> = { ios: "App Store (iPhone and iPad)", mac: "Mac App Store" }
-type Filter = "all" | "low" | "mid" | "high"
+const RATINGS = ["all", "low", "mid", "high"] as const
+type Filter = (typeof RATINGS)[number]
 const FILTERS: Record<Filter, [string, (r: Review) => boolean]> = {
   all: ["All", () => true], low: ["1–2 ★", (r) => r.rating <= 2], mid: ["3 ★", (r) => r.rating === 3], high: ["4–5 ★", (r) => r.rating >= 4],
 }
@@ -25,7 +26,7 @@ export function useLowReviews(app: App) {
 
 /** Store ratings per platform and every review of the last six months, newest first. */
 export function ReviewsTab({ app }: { app: App }) {
-  const query = useReviews(app.id), [filter, setFilter] = useState<Filter>("all")
+  const query = useReviews(app.id), [filter, setFilter] = useParam<Filter>("rating", "all", RATINGS)
   if (!query.data) return query.error ? <p role="alert" className="text-sm text-destructive">{query.error.message}</p> : <Skeleton className="h-48 rounded-lg" />
   const summary = (query.data.summary ?? []).filter((s) => s.appId === app.id), reviews = (query.data.reviews ?? []).filter((r) => r.appId === app.id)
   if (!summary.length && !reviews.length) return (
@@ -102,7 +103,7 @@ function AdRows({ rows, label, currency }: { rows: { key: string; name: string; 
 
 /** Apple Ads spend by campaign and keyword next to the trials, payers and revenue they brought (owner only). */
 export function AdsSection({ app }: { app: App }) {
-  const ads = useAds(app.id).data as AdsData | undefined, [level, setLevel] = useState<"campaigns" | "keywords">("campaigns")
+  const ads = useAds(app.id).data as AdsData | undefined, [level, setLevel] = useParam<"campaigns" | "keywords">("ads", "campaigns", ["campaigns", "keywords"])
   if (!ads?.since || !ads.campaigns?.length) return null
   const spend = ads.campaigns.reduce((n, c) => n + c.spend, 0), revenue = ads.campaigns.reduce((n, c) => n + c.revenue, 0)
   const rows = level === "campaigns"

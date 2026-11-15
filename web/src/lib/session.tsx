@@ -2,8 +2,9 @@ import { createContext, useContext, useEffect, type ReactNode } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { api, onSessionExpired, setCsrf } from "./api"
 
-export type Session = { authenticated: boolean; setupRequired: boolean; owner: string | null; role: "owner" | "apps" | null; csrf: string | null }
-type Ctx = { session: Session; isOwner: boolean; refresh: () => Promise<unknown>; signOut: () => Promise<void> }
+export type Session = { authenticated: boolean; setupRequired: boolean; owner: string | null; role: "owner" | "admin" | "apps" | null; csrf: string | null }
+/** isOwner: the owner account itself (password, two-factor). fullAccess: the owner or an admin member, who see and do everything else. */
+type Ctx = { session: Session; isOwner: boolean; fullAccess: boolean; refresh: () => Promise<unknown>; signOut: () => Promise<void> }
 const SessionContext = createContext<Ctx | null>(null)
 
 export function useSessionQuery() {
@@ -17,6 +18,7 @@ export function SessionProvider({ session, children }: { session: Session; child
   const value: Ctx = {
     session,
     isOwner: !session.role || session.role === "owner",
+    fullAccess: !session.role || session.role === "owner" || session.role === "admin",
     refresh: () => client.invalidateQueries({ queryKey: ["session"] }),
     signOut: async () => { await api("/api/logout", { method: "POST" }); setCsrf(null); client.clear(); await client.invalidateQueries({ queryKey: ["session"] }) },
   }

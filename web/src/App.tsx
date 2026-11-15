@@ -17,10 +17,10 @@ const OWNER_PAGES: Record<string, () => React.ReactElement> = {
 }
 
 function Pages() {
-  const { page } = useRoute(), { isOwner } = useSession()
-  // Members only have the app log; any other page falls back to it.
-  const Page = isOwner ? OWNER_PAGES[page] : undefined
-  useEffect(() => { if (!isOwner && page !== "apps") navigate("#apps", true) }, [isOwner, page])
+  const { page } = useRoute(), { fullAccess } = useSession()
+  // App-log members only have the app log; any other page falls back to it.
+  const Page = fullAccess ? OWNER_PAGES[page] : undefined
+  useEffect(() => { if (!fullAccess && page !== "apps") navigate("#apps", true) }, [fullAccess, page])
   useEffect(() => { document.getElementById("main")?.focus({ preventScroll: true }) }, [page])
   return <AppShell>{Page ? <Page /> : <AppsPage />}</AppShell>
 }

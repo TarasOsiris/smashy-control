@@ -3,7 +3,7 @@ import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { ApiError } from "@/lib/api"
 import { json, mockApi, renderApp } from "./harness"
-import { member, owner, routes, SUBSCRIBER } from "./fixtures"
+import { admin, member, owner, routes, SUBSCRIBER } from "./fixtures"
 
 describe("sign-in", () => {
   it("asks for the second factor after a correct password", async () => {
@@ -183,6 +183,42 @@ describe("apps", () => {
     expect(calls.some((c) => c.path.startsWith("/api/customer"))).toBe(false)
   })
 
+  it("gives admin members everything but the owner's own password and two-factor", async () => {
+    const calls = mockApi(routes(admin))
+    await renderApp("#apps?app=captions-bro&tab=customers")
+    expect(await screen.findByRole("tab", { name: /Customers/ })).toHaveAttribute("aria-selected", "true")
+    expect(screen.getByRole("button", { name: "Edit app" })).toBeInTheDocument()
+    expect(screen.getByText("Infrastructure")).toBeInTheDocument()
+    await waitFor(() => expect(calls.some((c) => c.path.startsWith("/api/customers"))).toBe(true))
+    await renderApp("#settings")
+    expect(await screen.findByRole("heading", { name: "Settings" })).toBeInTheDocument()
+    expect(location.hash).toBe("#settings")
+    expect(screen.getByText("Table Tennis Bot", { selector: "main span" })).toBeInTheDocument()
+    expect(screen.queryByLabelText(/Current password/)).toBeNull()
+    expect(calls.some((c) => c.path === "/api/security")).toBe(false)
+  })
+
+  it("keeps the customer list's filter, sort and search in the URL, through a portrait and back", async () => {
+    mockApi(routes())
+    await renderApp("#apps?app=captions-bro&tab=customers&show=all&q=e2348a")
+    const user = userEvent.setup()
+    expect(await screen.findByRole("radio", { name: /All 4/ })).toHaveAttribute("aria-checked", "true")
+    expect(screen.getByRole("textbox", { name: /Find a customer/ })).toHaveValue("e2348a")
+    await waitFor(() => expect(document.querySelectorAll(".customer-item")).toHaveLength(1))
+    await user.click(screen.getByRole("radio", { name: /Trials/ }))
+    expect(location.hash).toContain("show=trials")
+    await user.click(screen.getByRole("radio", { name: /All 4/ }))
+    expect(location.hash).not.toContain("show=trials")
+    await user.click(document.querySelector(`[data-customer="${SUBSCRIBER}"]`) as HTMLElement)
+    await waitFor(() => expect(document.querySelector(".customer-portrait")).not.toBeNull())
+    await user.click(screen.getByRole("radio", { name: "30d" }))
+    expect(location.hash).toContain("range=30"); expect(location.hash).toContain("show=all")
+    await user.click(screen.getByRole("link", { name: /All customers/ }))
+    expect(location.hash).not.toMatch(/customer=|range=/)
+    expect(await screen.findByRole("radio", { name: /All 4/ })).toHaveAttribute("aria-checked", "true")
+    expect(screen.getByRole("textbox", { name: /Find a customer/ })).toHaveValue("e2348a")
+  })
+
   it("shows an app's customers and a portrait of each from RevenueCat, PostHog and Sentry", async () => {
     const calls = mockApi(routes())
     await renderApp("#apps?app=captions-bro&tab=customers")
@@ -290,6 +326,25 @@ describe("AI analysis", () => {
 })
 
 describe("infrastructure", () => {
+  it("opens a project's logs tab, container and line filter from the URL", async () => {
+    mockApi(routes())
+    await renderApp("#projects?open=stopped")
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole("tab", { name: /Logs/ }))
+    expect(location.hash).toContain("tab=logs")
+    await user.type(await screen.findByPlaceholderText("Filter log lines…"), "error")
+    expect(location.hash).toContain("grep=error")
+  })
+
+  it("keeps the list or grid view in the URL", async () => {
+    mockApi(routes())
+    await renderApp("#projects?view=grid")
+    expect(await screen.findByRole("radio", { name: "Grid" })).toHaveAttribute("aria-checked", "true")
+    expect(document.querySelector(".resource-card")).not.toBeNull()
+    await userEvent.setup().click(screen.getByRole("radio", { name: "List" }))
+    expect(location.hash).toContain("view=list")
+  })
+
   it("restores project filters from the URL", async () => {
     mockApi(routes())
     await renderApp("#projects?status=attention")

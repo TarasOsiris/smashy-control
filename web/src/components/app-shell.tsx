@@ -24,7 +24,7 @@ const infra = [
 ]
 
 function AppSidebar() {
-  const { page, params } = useRoute(), { isOwner, session, signOut } = useSession(), toast = useToast()
+  const { page, params } = useRoute(), { fullAccess, session, signOut } = useSession(), toast = useToast()
   const { data } = useAppsData(), appSlug = page === "apps" ? params.get("app") : null
   return (
     <Sidebar collapsible="icon">
@@ -45,7 +45,7 @@ function AppSidebar() {
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
-        {isOwner && (
+        {fullAccess && (
           <>
             <SidebarGroup>
               <SidebarGroupLabel>Infrastructure</SidebarGroupLabel>
@@ -71,7 +71,7 @@ function AppSidebar() {
       </SidebarContent>
       <SidebarFooter>
         <SidebarMenu>
-          {isOwner && <SidebarMenuItem><SidebarMenuButton asChild isActive={page === "settings"} tooltip="Settings"><a href="#settings"><Settings /><span>Settings</span></a></SidebarMenuButton></SidebarMenuItem>}
+          {fullAccess && <SidebarMenuItem><SidebarMenuButton asChild isActive={page === "settings"} tooltip="Settings"><a href="#settings"><Settings /><span>Settings</span></a></SidebarMenuButton></SidebarMenuItem>}
           <SidebarMenuItem>
             <SidebarMenuButton tooltip={`Sign out ${session.owner ?? ""}`} onClick={() => signOut().catch((e) => toast(e.message, true))}><LogOut /><span className="truncate">Sign out</span></SidebarMenuButton>
           </SidebarMenuItem>

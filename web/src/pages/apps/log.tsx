@@ -466,9 +466,9 @@ function CustomerHistory({ c, data, app }: { c: CustomerEvent; data: AppsData; a
 }
 
 function CustomerRow({ c, data, app, perApp, last }: { c: CustomerEvent; data: AppsData; app?: App; perApp: boolean; last?: boolean }) {
-  const [open, setOpen] = useState(false), { isOwner } = useSession()
-  // The owner opens the customer's portrait in the app's Customers tab; members, who can't see portraits, go to RevenueCat.
-  const portrait = isOwner && app ? customerHref(app.slug, c.customer) : null
+  const [open, setOpen] = useState(false), { fullAccess } = useSession()
+  // The owner and admins open the customer's portrait in the app's Customers tab; app-log members, who can't see portraits, go to RevenueCat.
+  const portrait = fullAccess && app ? customerHref(app.slug, c.customer) : null
   const [label, Icon, tint, dated] = CUSTOMER[c.kind] ?? CUSTOMER.purchase
   const product = productName(c.product, app?.name)
   const period = c.period && !product.toLowerCase().includes(c.period.replace(/^\d+ /, "").replace(/s$/, "")) ? c.period : ""
