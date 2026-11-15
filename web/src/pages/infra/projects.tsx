@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react"
 import { useQueryClient } from "@tanstack/react-query"
-import { ArrowRight, CircleAlert, ExternalLink, LayoutGrid, List, Plus, RefreshCw, Search, Star, Terminal } from "lucide-react"
+import { ArrowRight, Bell, CircleAlert, CircleCheck, ExternalLink, Layers, LayoutGrid, List, Plus, RefreshCw, Search, Star, Terminal, TriangleAlert, type LucideIcon } from "lucide-react"
 import { api } from "@/lib/api"
 import { number } from "@/lib/format"
 import { attention, display, domain, running, useBot, useProjects, useRefreshAll, type Projects, type Resource } from "@/lib/queries"
@@ -86,8 +86,8 @@ function Unavailable({ title, error }: { title: string; error: Error }) {
   return <><PageHeader title={title} actions={<InfraRefresh />} /><Alert variant="destructive"><CircleAlert /><AlertDescription>Coolify is unavailable. {error.message}</AlertDescription></Alert></>
 }
 
-function Stat({ label, value, foot, href: link }: { label: string; value: React.ReactNode; foot: string; href?: string }) {
-  const body = <Card className="gap-1 p-4 transition-colors hover:border-foreground/20"><span className="text-sm text-muted-foreground">{label}</span><span className="text-2xl font-semibold tabular-nums">{value}</span><span className="text-xs text-muted-foreground">{foot}</span></Card>
+function Stat({ label, value, foot, href: link, icon: Icon, tone }: { label: string; value: React.ReactNode; foot: string; href?: string; icon: LucideIcon; tone?: string }) {
+  const body = <Card className="gap-1 p-4 transition-colors hover:border-foreground/20"><span className="flex items-center gap-1.5 text-sm text-muted-foreground"><Icon className={cn("size-4 shrink-0", tone)} aria-hidden />{label}</span><span className="text-2xl font-semibold tabular-nums">{value}</span><span className="text-xs text-muted-foreground">{foot}</span></Card>
   return link ? <a href={link}>{body}</a> : body
 }
 
@@ -99,10 +99,10 @@ export function Overview() {
     <>
       <PageHeader title="Overview" actions={<><InfraRefresh /><Button asChild><a href={COOLIFY} target="_blank" rel="noopener noreferrer"><Plus /> Add project</a></Button></>} />
       <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat label="Projects" value={all.length} foot={`${projects.data.groups.length} Coolify groups`} href="#projects" />
-        <Stat label="Running" value={all.filter(running).length} foot="In Coolify" href={href("projects", { status: "running" })} />
-        <Stat label="Needs attention" value={needs.length} foot={needs.length ? "Stopped or unhealthy" : "All running"} href={href("projects", { status: "attention" })} />
-        <Stat label="Bot subscribers" value={b ? number(b.stats.subscribedChats) : "—"} foot={b ? `${number(b.stats.subscriptions)} player subscriptions` : "Bot unavailable"} href="#tennis" />
+        <Stat icon={Layers} label="Projects" value={all.length} foot={`${projects.data.groups.length} Coolify groups`} href="#projects" />
+        <Stat icon={CircleCheck} tone="text-emerald-600 dark:text-emerald-400" label="Running" value={all.filter(running).length} foot="In Coolify" href={href("projects", { status: "running" })} />
+        <Stat icon={TriangleAlert} tone={needs.length ? "text-amber-600 dark:text-amber-400" : undefined} label="Needs attention" value={needs.length} foot={needs.length ? "Stopped or unhealthy" : "All running"} href={href("projects", { status: "attention" })} />
+        <Stat icon={Bell} label="Bot subscribers" value={b ? number(b.stats.subscribedChats) : "—"} foot={b ? `${number(b.stats.subscriptions)} player subscriptions` : "Bot unavailable"} href="#tennis" />
       </div>
       <div className="mb-6 grid gap-4 lg:grid-cols-2">
         <Card>

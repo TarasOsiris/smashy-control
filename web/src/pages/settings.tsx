@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { Copy, Download, ExternalLink, KeyRound, ShieldCheck, Sparkles } from "lucide-react"
+import { Copy, Download, ExternalLink, KeyRound, Link2, Plug, ShieldCheck, Sparkles } from "lucide-react"
 import { api, ApiError, download } from "@/lib/api"
 import { useBot, useProjects } from "@/lib/queries"
 import { useSession } from "@/lib/session"
@@ -36,7 +36,7 @@ function PasswordCard() {
   }
   return (
     <Card>
-      <CardHeader><CardTitle>Password</CardTitle><CardDescription>Signed in as {session.owner}. Changing it signs out every other session.</CardDescription></CardHeader>
+      <CardHeader><CardTitle className="flex items-center gap-2"><KeyRound className="size-5" /> Password</CardTitle><CardDescription>Signed in as {session.owner}. Changing it signs out every other session.</CardDescription></CardHeader>
       <CardContent>
         <form id="password-form" className="grid gap-3" onSubmit={submit}>
           <Label className="grid gap-2">Current password<Input name="current" type="password" autoComplete="current-password" maxLength={256} required /></Label>
@@ -125,7 +125,7 @@ function ConnectionsCard() {
   const row = (label: string, ok: boolean, bad: string) => <div className="flex items-center justify-between text-sm"><span>{label}</span>{ok ? <Badge variant="secondary">Connected</Badge> : <Badge variant="destructive">{bad}</Badge>}</div>
   return (
     <Card>
-      <CardHeader><CardTitle>Connections</CardTitle></CardHeader>
+      <CardHeader><CardTitle className="flex items-center gap-2"><Plug className="size-5" /> Connections</CardTitle></CardHeader>
       <CardContent className="grid gap-3">
         {row("Coolify", !!projects.data && !projects.error, "Sync failed")}
         {row("Table Tennis Bot", !!bot.data && !bot.error, "Unavailable")}
@@ -167,7 +167,7 @@ function ClaudeCard() {
           <Button variant="ghost" size="icon" aria-label="Copy the Claude Code command" onClick={() => copy(command)}><Copy /></Button>
         </div>
         <div className="grid gap-2">
-          <h3 className="text-sm font-medium">Connections</h3>
+          <h3 className="flex items-center gap-1.5 text-sm font-medium"><Link2 className="size-4 text-muted-foreground" />Connections</h3>
           {data.error && <p role="alert" className="text-sm text-destructive">{(data.error as Error).message}</p>}
           {!data.error && !connections.length && <p className="text-sm text-muted-foreground">{data.isLoading ? "Loading…" : "None yet."}</p>}
           {connections.map((c) => (

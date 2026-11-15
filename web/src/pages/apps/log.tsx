@@ -1,8 +1,8 @@
 import { createContext, useContext, useState, type ReactNode } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import {
-  Apple, ArrowDown, ArrowRight, ArrowUp, BadgeCheck, BadgeDollarSign, BookOpen, Bot, Bug, CheckCheck, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleAlert, CircleCheck, ClipboardList, Code, CreditCard, Download, ExternalLink, FlaskConical, Gauge, GitCommitHorizontal, MapPin,
-  Hourglass, Languages, Layers, Megaphone, OctagonAlert, Palette, Plane, Play, Repeat, RotateCcw, Rocket, Search, ShoppingBag, Sparkles, Tag, TestTubeDiagonal, TimerOff, TriangleAlert, Undo2, User, UserMinus, UserPlus, Users, UserX, Wrench,
+  Apple, ArrowDown, ArrowRight, ArrowUp, BadgeCheck, BadgeDollarSign, BookOpen, Bot, Bug, CheckCheck, CircleDollarSign, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleAlert, CircleCheck, ClipboardList, Code, CreditCard, Download, ExternalLink, FlaskConical, Gauge, GitCommitHorizontal, MapPin,
+  History, Hourglass, Languages, Layers, Megaphone, OctagonAlert, Palette, Plane, Play, Repeat, RotateCcw, Rocket, Search, ShoppingBag, Sparkles, Tag, TestTubeDiagonal, TimerOff, TriangleAlert, Undo2, User, UserMinus, UserPlus, Users, UserX, Wrench,
   type LucideIcon,
 } from "lucide-react"
 import { api } from "@/lib/api"
@@ -28,7 +28,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { AppIcon } from "@/components/app-icon"
 import { PlatformChip, StatusPill, TypeChip } from "@/components/chips"
-import { PlatformIcon } from "@/components/platform-icon"
+import { PlatformIcon, StoreIcon } from "@/components/platform-icon"
 import { useToast } from "@/components/toaster"
 
 const MUTED = "bg-muted text-muted-foreground ring-border"
@@ -491,9 +491,9 @@ function CustomerRow({ c, data, app, perApp, last }: { c: CustomerEvent; data: A
             </a>
           )}
           {c.country && <span title={countryName(c.country)}>{flag(c.country)} {countryName(c.country)}</span>}
-          {c.store && <span>{RC_STORES[c.store] ?? c.store}</span>}
-          <button type="button" aria-expanded={open} aria-label={`${open ? "Hide" : "Show"} customer history`} onClick={() => setOpen(!open)} className="inline-flex items-center gap-0.5 rounded hover:text-foreground">
-            History<ChevronDown className={cn("size-3.5 transition-transform", open && "rotate-180")} />
+          {c.store && <span className="inline-flex items-center gap-1"><StoreIcon store={c.store} />{RC_STORES[c.store] ?? c.store}</span>}
+          <button type="button" aria-expanded={open} aria-label={`${open ? "Hide" : "Show"} customer history`} onClick={() => setOpen(!open)} className="inline-flex items-center gap-1 rounded hover:text-foreground">
+            <History className="size-3.5" />History<ChevronDown className={cn("size-3.5 transition-transform", open && "rotate-180")} />
           </button>
         </div>
         {open && <CustomerHistory c={c} data={data} app={app} />}
@@ -575,10 +575,10 @@ export function LogToolbar({ platforms, platform, view, onPlatform, onView }: { 
   return (
     <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
       <ToggleGroup type="single" variant="outline" size="sm" value={view} onValueChange={(v) => v && onView(v as LogView)} aria-label="Show">
-        <ToggleGroupItem value="all">All</ToggleGroupItem>
-        <ToggleGroupItem value="changes">Changes</ToggleGroupItem>
-        <ToggleGroupItem value="releases">Releases</ToggleGroupItem>
-        <ToggleGroupItem value="purchases">Purchases</ToggleGroupItem>
+        <ToggleGroupItem value="all"><Layers />All</ToggleGroupItem>
+        <ToggleGroupItem value="changes"><GitCommitHorizontal />Changes</ToggleGroupItem>
+        <ToggleGroupItem value="releases"><Rocket />Releases</ToggleGroupItem>
+        <ToggleGroupItem value="purchases"><CircleDollarSign />Purchases</ToggleGroupItem>
       </ToggleGroup>
       {platforms.length > 1 && (
         <>

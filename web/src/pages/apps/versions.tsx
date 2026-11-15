@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { useParam } from "@/lib/router"
-import { ArrowDown, ArrowUp, Check, ChevronDown, ExternalLink, FlaskConical, Package } from "lucide-react"
+import { ArrowDown, ArrowUp, Check, ChevronDown, CircleDollarSign, ExternalLink, FlaskConical, Layers, Package, Repeat, Star, UserPlus, Wallet, type LucideIcon } from "lucide-react"
 import { PLATFORMS, splitGuide, STORES, statusLabel, statusTone, TRACKS, type App, type AppsData } from "@/lib/applog"
 import { money, number, plural, time } from "@/lib/format"
 import type { Analytics } from "@/lib/health"
@@ -25,6 +25,7 @@ function figure(k: Kpi) {
 }
 
 /** The app at a glance: recurring revenue, the last week's revenue and subscribers, rating and crash-free users per platform. */
+const KPI_ICON: Record<string, LucideIcon> = { mrr: CircleDollarSign, actives: Repeat, revenue: Wallet, subscriptions: UserPlus, rating: Star }
 export function KpiStrip({ app, data, analytics, ratings }: { app: App; data: AppsData; analytics?: Analytics; ratings?: Rating[] }) {
   const kpis = appKpis(data, app, analytics, ratings)
   if (!kpis.length) return null
@@ -32,7 +33,7 @@ export function KpiStrip({ app, data, analytics, ratings }: { app: App; data: Ap
     <dl className="kpi-strip mb-5 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
       {kpis.map((k) => (
         <div key={k.key} data-kpi={k.key} className="rounded-lg border bg-card px-3 py-2">
-          <dt className="truncate text-xs text-muted-foreground" title={k.label}>{k.label}</dt>
+          <dt className="flex items-center gap-1.5 text-xs text-muted-foreground" title={k.label}>{(() => { const Icon = KPI_ICON[k.key]; return Icon ? <Icon className={cn("size-3.5 shrink-0", k.key === "rating" && "text-amber-500")} aria-hidden /> : null })()}<span className="truncate">{k.label}</span></dt>
           <dd className="mt-0.5 text-lg font-semibold tabular-nums">{figure(k)}</dd>
           {(k.change != null || k.note) && (
             <dd className="flex flex-wrap items-center gap-x-1 text-xs text-muted-foreground">
@@ -203,7 +204,7 @@ export function TestingTab({ app, data }: { app: App; data: AppsData }) {
       <div className="flex flex-wrap items-center gap-2">
         {app.platformKeys.length > 1 && (
           <ToggleGroup type="single" variant="outline" size="sm" value={platform} onValueChange={(v) => v && setPlatform(v)} aria-label="Platform">
-            <ToggleGroupItem value="all">All platforms</ToggleGroupItem>
+            <ToggleGroupItem value="all"><Layers />All platforms</ToggleGroupItem>
             {app.platformKeys.map((p) => <ToggleGroupItem key={p} value={p}><PlatformIcon platform={p} />{PLATFORMS[p] ?? p}</ToggleGroupItem>)}
           </ToggleGroup>
         )}

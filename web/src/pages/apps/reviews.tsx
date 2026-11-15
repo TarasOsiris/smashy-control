@@ -1,5 +1,6 @@
 import { useParam } from "@/lib/router"
-import { MessageSquareReply, Star } from "lucide-react"
+import { Clock, KeyRound, Languages, Megaphone, Meh, MessageSquare, MessageSquareReply, Tag, ThumbsDown, ThumbsUp, type LucideIcon } from "lucide-react"
+import { PlatformIcon, StoreIcon } from "@/components/platform-icon"
 import type { App } from "@/lib/applog"
 import { money, number, time } from "@/lib/format"
 import { stars, type AdsData, type Review } from "@/lib/insights"
@@ -14,8 +15,8 @@ const STORE: Record<string, string> = { app_store: "App Store", play: "Google Pl
 const PLATFORM: Record<string, string> = { ios: "App Store (iPhone and iPad)", mac: "Mac App Store" }
 const RATINGS = ["all", "low", "mid", "high"] as const
 type Filter = (typeof RATINGS)[number]
-const FILTERS: Record<Filter, [string, (r: Review) => boolean]> = {
-  all: ["All", () => true], low: ["1–2 ★", (r) => r.rating <= 2], mid: ["3 ★", (r) => r.rating === 3], high: ["4–5 ★", (r) => r.rating >= 4],
+const FILTERS: Record<Filter, [string, (r: Review) => boolean, LucideIcon]> = {
+  all: ["All", () => true, MessageSquare], low: ["1–2 ★", (r) => r.rating <= 2, ThumbsDown], mid: ["3 ★", (r) => r.rating === 3, Meh], high: ["4–5 ★", (r) => r.rating >= 4, ThumbsUp],
 }
 
 /** Recent store reviews with low ratings counted, for the tab's label. */
@@ -40,7 +41,7 @@ export function ReviewsTab({ app }: { app: App }) {
         <div className="grid gap-2 sm:grid-cols-2">
           {summary.map((s) => (
             <div key={s.platform} data-rating={s.platform} className="rating-card rounded-lg border bg-card px-4 py-3">
-              <div className="text-xs text-muted-foreground">{PLATFORM[s.platform] ?? s.platform} · <span title={s.countries.map(countryName).join(", ")}>{s.countries.map((c) => flag(c) || c.toUpperCase()).join(" ")}</span>{s.countries.length === 1 && ` ${countryName(s.countries[0])}`}</div>
+              <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground"><PlatformIcon platform={s.platform} />{PLATFORM[s.platform] ?? s.platform} · <span title={s.countries.map(countryName).join(", ")}>{s.countries.map((c) => flag(c) || c.toUpperCase()).join(" ")}</span>{s.countries.length === 1 && ` ${countryName(s.countries[0])}`}</div>
               <div className="mt-1 flex items-baseline gap-2"><span className="text-2xl font-semibold tabular-nums">{s.rating !== null ? s.rating.toFixed(2) : "—"}</span>
                 <span className="text-amber-500" aria-hidden>{s.rating !== null && stars(s.rating)}</span><span className="text-sm text-muted-foreground">{number(s.count)} ratings</span></div>
               {s.version && s.versionCount > 0 && <div className="mt-1 text-xs text-muted-foreground">Version {s.version}: {s.versionRating !== null ? `${s.versionRating.toFixed(2)} ★` : "—"} from {number(s.versionCount)} ratings</div>}
@@ -50,7 +51,7 @@ export function ReviewsTab({ app }: { app: App }) {
       )}
       <div className="flex flex-wrap items-center gap-2">
         <ToggleGroup type="single" variant="outline" size="sm" value={filter} onValueChange={(v) => v && setFilter(v as Filter)} aria-label="Ratings">
-          {(Object.keys(FILTERS) as Filter[]).map((f) => <ToggleGroupItem key={f} value={f}>{FILTERS[f][0]} {reviews.filter(FILTERS[f][1]).length}</ToggleGroupItem>)}
+          {(Object.keys(FILTERS) as Filter[]).map((f) => { const Icon = FILTERS[f][2]; return <ToggleGroupItem key={f} value={f}><Icon />{FILTERS[f][0]} {reviews.filter(FILTERS[f][1]).length}</ToggleGroupItem> })}
         </ToggleGroup>
       </div>
       {shown.length ? (
@@ -64,10 +65,11 @@ export function ReviewsTab({ app }: { app: App }) {
               </div>
               {r.body && <p className="mt-1 text-sm whitespace-pre-line">{r.body}</p>}
               <div className="mt-1 flex flex-wrap gap-x-3 text-xs text-muted-foreground">
-                <span>{time(r.at)}</span><span>{STORE[r.store] ?? r.store}</span>
+                <span className="inline-flex items-center gap-1"><Clock className="size-3 shrink-0" />{time(r.at)}</span>
+                <span className="inline-flex items-center gap-1"><StoreIcon store={r.store === "play" ? "play_store" : r.store} className="size-3" />{STORE[r.store] ?? r.store}</span>
                 {r.territory && <span className="review-country">{flag(r.territory)} {countryName(r.territory)}</span>}
-                {!r.territory && r.language && <span className="review-language" title="Google Play gives the reviewer's language, not their country">{languageName(r.language)}</span>}
-                {r.version && <span>Version {r.version}</span>}
+                {!r.territory && r.language && <span className="review-language inline-flex items-center gap-1" title="Google Play gives the reviewer's language, not their country"><Languages className="size-3 shrink-0" />{languageName(r.language)}</span>}
+                {r.version && <span className="inline-flex items-center gap-1"><Tag className="size-3 shrink-0" />Version {r.version}</span>}
               </div>
             </li>
           ))}
@@ -112,10 +114,10 @@ export function AdsSection({ app }: { app: App }) {
   return (
     <section className="ads-section mb-4 rounded-lg border bg-card p-4">
       <div className="mb-2 flex flex-wrap items-center gap-2">
-        <h3 className="flex items-center gap-1.5 font-semibold"><Star className="size-4 text-muted-foreground" />Apple Ads</h3>
+        <h3 className="flex items-center gap-1.5 font-semibold"><Megaphone className="size-4 text-muted-foreground" />Apple Ads</h3>
         <span className="text-sm text-muted-foreground">since {ads.since}: {money(spend, ads.currency)} spent, {money(revenue, "USD")} from the customers it brought</span>
         <ToggleGroup type="single" variant="outline" size="sm" value={level} onValueChange={(v) => v && setLevel(v as typeof level)} aria-label="Group by" className="ml-auto">
-          <ToggleGroupItem value="campaigns">Campaigns</ToggleGroupItem><ToggleGroupItem value="keywords">Keywords</ToggleGroupItem>
+          <ToggleGroupItem value="campaigns"><Megaphone />Campaigns</ToggleGroupItem><ToggleGroupItem value="keywords"><KeyRound />Keywords</ToggleGroupItem>
         </ToggleGroup>
       </div>
       <AdRows rows={rows} label={level === "campaigns" ? "Campaign" : "Keyword"} currency={ads.currency} />

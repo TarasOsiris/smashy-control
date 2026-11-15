@@ -1,7 +1,9 @@
 import { useState, type ReactNode } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import {
-  Activity, ArrowLeft, Bug, ChevronDown, CircleCheck, CircleDollarSign, CircleHelp, Copy, Dot, Info, ExternalLink, Fingerprint, Leaf, LoaderCircle, Mail, Megaphone, MonitorSmartphone, OctagonAlert, Phone, RefreshCw, Search, Smartphone, Sparkles, TriangleAlert, User, Users,
+  Activity, ArrowDownWideNarrow, ArrowLeft, Bug, CalendarClock, CalendarDays, CalendarPlus, ChevronDown, CircleCheck, CircleDollarSign, CircleHelp, CircleSlash, Clock, Copy, Cpu, CreditCard, Dot, Download, Flag, Gift, Globe, Hash, History,
+  Hourglass, Image, Info, ExternalLink, Fingerprint, FlaskConical, KeyRound, Layers, LayoutTemplate, Leaf, Lightbulb, ListChecks, LoaderCircle, Mail, MapPin, Megaphone, MonitorSmartphone, MousePointer2, MousePointerClick, OctagonAlert, Package,
+  Phone, RefreshCw, Repeat, Route, Search, ShieldCheck, ShoppingBag, SlidersHorizontal, Smartphone, Sparkles, Tag, TrendingUp, TriangleAlert, User, UserMinus, Users, UserX, type LucideIcon,
 } from "lucide-react"
 import { api, ApiError } from "@/lib/api"
 import { customerName, customerUrl, productName, type App, type CustomerEvent } from "@/lib/applog"
@@ -23,6 +25,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Skeleton } from "@/components/ui/skeleton"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { StatusPill } from "@/components/chips"
+import { StoreIcon } from "@/components/platform-icon"
 import { useToast } from "@/components/toaster"
 import { countryName, CUSTOMER, flag, Hint, Price, RC_STORES } from "./log"
 
@@ -31,11 +34,11 @@ const DAY = 86400000
 const QUIET = new Set(["$set", "$identify", "$create_alias", "$groupidentify", "$feature_flag_called", "Application Opened", "Application Backgrounded"])
 const days = (ms: number) => Math.max(1, Math.round(ms / DAY))
 
-function Section({ title, description, action, children, className }: { title: string; description?: ReactNode; action?: ReactNode; children: ReactNode; className?: string }) {
+function Section({ title, icon: Icon, description, action, children, className }: { title: string; icon?: LucideIcon; description?: ReactNode; action?: ReactNode; children: ReactNode; className?: string }) {
   return (
     <section className={cn("rounded-lg border bg-card", className)}>
       <header className="flex flex-wrap items-start justify-between gap-2 border-b px-4 py-3">
-        <div className="min-w-0"><h2 className="text-sm font-semibold">{title}</h2>{description && <p className="mt-0.5 text-xs text-muted-foreground">{description}</p>}</div>
+        <div className="min-w-0"><h2 className="flex items-center gap-1.5 text-sm font-semibold">{Icon && <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />}{title}</h2>{description && <p className="mt-0.5 text-xs text-muted-foreground">{description}</p>}</div>
         {action}
       </header>
       <div className="px-4 py-3">{children}</div>
@@ -43,10 +46,11 @@ function Section({ title, description, action, children, className }: { title: s
   )
 }
 
-function Stat({ label, value, note }: { label: string; value: ReactNode; note?: ReactNode }) {
+const TONE = { warn: "text-amber-600 dark:text-amber-400", bad: "text-destructive", good: "text-emerald-600 dark:text-emerald-400" }
+function Stat({ label, value, note, icon: Icon, tone }: { label: string; value: ReactNode; note?: ReactNode; icon?: LucideIcon; tone?: keyof typeof TONE }) {
   return (
     <div className="stat min-w-0 rounded-lg border bg-card px-3 py-2.5">
-      <div className="truncate text-xs text-muted-foreground">{label}</div>
+      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">{Icon && <Icon className={cn("size-3.5 shrink-0", tone && TONE[tone])} aria-hidden />}<span className="truncate">{label}</span></div>
       <div className="mt-0.5 truncate text-xl font-semibold tracking-tight">{value}</div>
       {note && <div className="mt-0.5 truncate text-xs text-muted-foreground">{note}</div>}
     </div>
@@ -87,7 +91,7 @@ function ActivityChart({ c, events }: { c: Customer; events: CustomerEvent[] }) 
   const total = series.reduce((n, d) => n + d.events, 0), activeDays = series.filter((d) => d.events).length
   const move = (delta: number) => setAt((i) => Math.min(series.length - 1, Math.max(0, (i ?? series.length - 1) + delta)))
   return (
-    <Section title="Activity" description={`${number(total)} events on ${plural(activeDays, "day")} in the last ${range} days`}
+    <Section title="Activity" icon={Activity} description={`${number(total)} events on ${plural(activeDays, "day")} in the last ${range} days`}
       action={<ToggleGroup type="single" variant="outline" size="sm" value={String(range)} onValueChange={(v) => { if (v) { setRange(v as typeof rangeParam); setAt(null) } }} aria-label="Range">{RANGES.map((r) => <ToggleGroupItem key={r} value={r}>{r}d</ToggleGroupItem>)}</ToggleGroup>}>
       <div className="activity-chart relative outline-none focus-visible:ring-2 focus-visible:ring-ring/50" tabIndex={0} role="group" aria-label={`Events per day, last ${range} days. Use the arrow keys to read a day.`}
         onKeyDown={(e) => { if (e.key === "ArrowLeft") { e.preventDefault(); move(-1) } else if (e.key === "ArrowRight") { e.preventDefault(); move(1) } }}
@@ -117,10 +121,11 @@ function ActivityChart({ c, events }: { c: Customer; events: CustomerEvent[] }) 
         <div className="mt-1 flex justify-between text-[11px] text-muted-foreground"><span>{dayLabel(series[0].day)}</span><span>Today</span></div>
         {shown && (
           <div className="chart-readout pointer-events-none absolute top-5 z-10 w-56 rounded-md border bg-popover px-3 py-2 text-xs shadow-md" style={at! > series.length / 2 ? { right: `${100 - ((at! + 0.5) / series.length) * 100}%` } : { left: `${((at! + 0.5) / series.length) * 100}%` }}>
-            <div className="font-medium">{dayLabel(shown.day)}</div>
-            <div className="mt-1"><b className="font-semibold tabular-nums">{number(shown.events)}</b> <span className="text-muted-foreground">events in {plural(shown.sessions, "session")}</span></div>
-            {shownMarks?.payments.map((p) => <div key={p.id} className="mt-0.5 flex items-center gap-1.5"><span className="text-muted-foreground">{(CUSTOMER[p.kind] ?? CUSTOMER.purchase)[0]}</span><Price c={p} /></div>)}
-            {!!shownMarks?.errors && <div className="mt-0.5 text-muted-foreground">{plural(shownMarks.errors, "error")}{shownMarks.crash && ", with a crash"}</div>}
+            <div className="flex items-center gap-1.5 font-medium"><CalendarDays className="size-3.5 text-muted-foreground" />{dayLabel(shown.day)}</div>
+            <div className="mt-1 flex items-center gap-1.5"><MousePointerClick className="size-3.5 text-muted-foreground" /><span><b className="font-semibold tabular-nums">{number(shown.events)}</b> <span className="text-muted-foreground">events in {plural(shown.sessions, "session")}</span></span></div>
+            {shownMarks?.payments.map((p) => { const [label, Icon] = CUSTOMER[p.kind] ?? CUSTOMER.purchase
+              return <div key={p.id} className="mt-0.5 flex items-center gap-1.5"><Icon className="size-3.5 text-muted-foreground" /><span className="text-muted-foreground">{label}</span><Price c={p} /></div> })}
+            {!!shownMarks?.errors && <div className={cn("mt-0.5 flex items-center gap-1.5", shownMarks.crash ? "text-destructive" : "text-muted-foreground")}>{shownMarks.crash ? <OctagonAlert className="size-3.5" /> : <Bug className="size-3.5" />}{plural(shownMarks.errors, "error")}{shownMarks.crash && ", with a crash"}</div>}
           </div>
         )}
       </div>
@@ -156,11 +161,11 @@ function RankedBars({ rows }: { rows: { key: string; label: ReactNode; value: nu
 const FILTERS = ["paying", "risk", "trials", "lapsed", "all"] as const
 type Filter = (typeof FILTERS)[number]
 type Sort = "spent" | "active" | "newest" | "errors"
-const SORTS: Record<Sort, [string, (a: Customer, b: Customer) => number]> = {
-  spent: ["Most spent", (a, b) => b.spent - a.spent || lastActive(b) - lastActive(a)],
-  active: ["Recently active", (a, b) => lastActive(b) - lastActive(a)],
-  newest: ["Newest", (a, b) => firstSeen(b) - firstSeen(a)],
-  errors: ["Most errors", (a, b) => errorCount(b) - errorCount(a) || b.spent - a.spent],
+const SORTS: Record<Sort, [string, (a: Customer, b: Customer) => number, LucideIcon]> = {
+  spent: ["Most spent", (a, b) => b.spent - a.spent || lastActive(b) - lastActive(a), CircleDollarSign],
+  active: ["Recently active", (a, b) => lastActive(b) - lastActive(a), Activity],
+  newest: ["Newest", (a, b) => firstSeen(b) - firstSeen(a), CalendarPlus],
+  errors: ["Most errors", (a, b) => errorCount(b) - errorCount(a) || b.spent - a.spent, Bug],
 }
 const errorCount = (c: Customer) => (c.sentry?.issues ?? []).reduce((n, i) => n + (Number(i.events) || 0), 0)
 function matches(c: Customer, filter: Filter) {
@@ -184,6 +189,11 @@ function ErrorBadge({ c }: { c: Customer }) {
   return <span className={cn("inline-flex items-center gap-1 text-xs", crash ? "text-destructive" : "text-muted-foreground")}>{crash ? <OctagonAlert className="size-3.5" /> : <Bug className="size-3.5" />}{plural(issues.length, crash ? "issue" : "error")}{crash && ", crashed"}</span>
 }
 
+/** A small fact with its icon, for the dense lines under a name. */
+function Meta({ icon: Icon, children }: { icon: LucideIcon; children: ReactNode }) {
+  return <span className="inline-flex items-center gap-1"><Icon className="size-3.5 shrink-0" aria-hidden />{children}</span>
+}
+
 function CustomerRow({ app, c }: { app: App; c: Customer }) {
   const state = customerState(c), plan = currentPlan(c), rc = c.revenuecat, buy = rc?.purchases?.[0]
   const product = productName(plan?.product || buy?.product || "", app.name), store = plan?.store || buy?.store || ""
@@ -201,17 +211,17 @@ function CustomerRow({ app, c }: { app: App; c: Customer }) {
             <SourceBadge c={c} />
           </span>
           <span className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
-            {product && <span>{product}</span>}
-            {store && <span>{RC_STORES[store] ?? store}</span>}
-            {rc?.platform && <span>{platformName(rc.platform)}{rc.appVersion && ` · ${rc.appVersion}`}</span>}
-            {state.note && <span>{state.note}</span>}
-            {risk && <span className="at-risk font-medium text-amber-700 dark:text-amber-300">{risk.reason}{risk.monthly > 0 && ` · ${money(risk.monthly, "USD")}/month`}</span>}
+            {product && <Meta icon={plan ? Repeat : Package}>{product}</Meta>}
+            {store && <span className="inline-flex items-center gap-1"><StoreIcon store={store} />{RC_STORES[store] ?? store}</span>}
+            {rc?.platform && <Meta icon={Smartphone}>{platformName(rc.platform)}{rc.appVersion && ` · ${rc.appVersion}`}</Meta>}
+            {state.note && <Meta icon={CalendarClock}>{state.note}</Meta>}
+            {risk && <span className="at-risk inline-flex items-center gap-1 font-medium text-amber-700 dark:text-amber-300"><TriangleAlert className="size-3.5 shrink-0" />{risk.reason}{risk.monthly > 0 && ` · ${money(risk.monthly, "USD")}/month`}</span>}
             <ErrorBadge c={c} />
           </span>
         </span>
         <span className="text-right"><b className="font-semibold tabular-nums">{money(c.spent, "USD")}</b></span>
         <span className="hidden md:block"><Sparkline c={c} /></span>
-        <span className="col-span-2 text-xs text-muted-foreground md:col-span-1 md:text-right">{seen ? `Active ${relative(seen)}` : "Never seen in the app"}</span>
+        <span className="col-span-2 inline-flex items-center gap-1 text-xs text-muted-foreground md:col-span-1 md:justify-end"><Clock className="size-3 shrink-0" />{seen ? `Active ${relative(seen)}` : "Never seen in the app"}</span>
       </a>
     </li>
   )
@@ -235,22 +245,22 @@ function Overview({ list }: { list: Customer[] }) {
   return (
     <>
       <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
-        <Stat label="Customers who paid" value={number(o.paying)} note={`${money(o.revenue, "USD")} in total`} />
-        <Stat label="Subscribed now" value={number(o.subscribers)} note={o.trials ? `and ${number(o.trials)} in a trial` : "no one in a trial"} />
-        <Stat label="At risk" value={number(o.atRisk)} note={o.atRisk ? `${money(o.atRiskMonthly, "USD")} a month at stake` : "no one is about to lapse"} />
-        <Stat label="Used the app this week" value={number(o.active)} note={`of ${plural(list.length, "customer")}`} />
-        <Stat label="Came from ads" value={number(o.fromAds)} note={o.attributed ? `${Math.round((o.fromAds / Math.max(1, o.attributed)) * 100)}% of ${number(o.attributed)} with a known source` : "no attribution data"} />
-        <Stat label="Hit an error" value={number(o.withErrors)} note={o.crashed ? `${number(o.crashed)} had a crash` : "no crashes"} />
+        <Stat icon={CircleDollarSign} tone="good" label="Customers who paid" value={number(o.paying)} note={`${money(o.revenue, "USD")} in total`} />
+        <Stat icon={Repeat} label="Subscribed now" value={number(o.subscribers)} note={o.trials ? `and ${number(o.trials)} in a trial` : "no one in a trial"} />
+        <Stat icon={TriangleAlert} tone={o.atRisk ? "warn" : undefined} label="At risk" value={number(o.atRisk)} note={o.atRisk ? `${money(o.atRiskMonthly, "USD")} a month at stake` : "no one is about to lapse"} />
+        <Stat icon={Activity} label="Used the app this week" value={number(o.active)} note={`of ${plural(list.length, "customer")}`} />
+        <Stat icon={Megaphone} label="Came from ads" value={number(o.fromAds)} note={o.attributed ? `${Math.round((o.fromAds / Math.max(1, o.attributed)) * 100)}% of ${number(o.attributed)} with a known source` : "no attribution data"} />
+        <Stat icon={Bug} tone={o.crashed ? "bad" : undefined} label="Hit an error" value={number(o.withErrors)} note={o.crashed ? `${number(o.crashed)} had a crash` : "no crashes"} />
       </div>
       <div className="mb-4 grid gap-3 md:grid-cols-3">
-        <Section title="Where they came from">
+        <Section title="Where they came from" icon={Route}>
           <RankedBars rows={breakdown(list, source).map((b) => ({ key: b.label, label: <span className="inline-flex items-center gap-1.5">{b.label === "Unknown" ? <CircleHelp className="size-3.5 text-muted-foreground" /> : b.label === "Organic" ? <Leaf className="size-3.5 text-muted-foreground" /> : <Megaphone className="size-3.5 text-muted-foreground" />}{b.label}</span>, value: b.customers, figure: figure(b) }))} />
         </Section>
-        <Section title="Countries">
+        <Section title="Countries" icon={Globe}>
           <RankedBars rows={breakdown(list, country).map((b) => ({ key: b.label, label: b.label === "Unknown" || b.label === "Other" ? b.label : <>{flag(b.label)} {countryName(b.label)}</>, value: b.customers, figure: figure(b) }))} />
         </Section>
-        <Section title="Plans">
-          <RankedBars rows={breakdown(list, plan).map((b) => ({ key: b.label, label: b.label, value: b.customers, figure: figure(b) }))} />
+        <Section title="Plans" icon={Package}>
+          <RankedBars rows={breakdown(list, plan).map((b) => ({ key: b.label, label: <span className="inline-flex items-center gap-1.5">{b.label === "No plan" ? <CircleSlash className="size-3.5 text-muted-foreground" /> : /lifetime/i.test(b.label) ? <ShoppingBag className="size-3.5 text-muted-foreground" /> : <Repeat className="size-3.5 text-muted-foreground" />}{b.label}</span>, value: b.customers, figure: figure(b) }))} />
         </Section>
       </div>
     </>
@@ -285,15 +295,15 @@ export function CustomersTab({ app }: { app: App }) {
       <AdsSection app={app} />
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <ToggleGroup type="single" variant="outline" size="sm" value={filter} onValueChange={(v) => v && setFilter(v as Filter)} aria-label="Show">
-          <ToggleGroupItem value="paying">Paying {count("paying")}</ToggleGroupItem>
-          <ToggleGroupItem value="risk">At risk {count("risk")}</ToggleGroupItem>
-          <ToggleGroupItem value="trials">Trials {count("trials")}</ToggleGroupItem>
-          <ToggleGroupItem value="lapsed">Lapsed {count("lapsed")}</ToggleGroupItem>
-          <ToggleGroupItem value="all">All {customers.length}</ToggleGroupItem>
+          <ToggleGroupItem value="paying"><CircleDollarSign />Paying {count("paying")}</ToggleGroupItem>
+          <ToggleGroupItem value="risk"><TriangleAlert />At risk {count("risk")}</ToggleGroupItem>
+          <ToggleGroupItem value="trials"><Hourglass />Trials {count("trials")}</ToggleGroupItem>
+          <ToggleGroupItem value="lapsed"><UserMinus />Lapsed {count("lapsed")}</ToggleGroupItem>
+          <ToggleGroupItem value="all"><Users />All {customers.length}</ToggleGroupItem>
         </ToggleGroup>
         <Select value={sort} onValueChange={(v) => setSort(v as Sort)} disabled={filter === "risk"}>
-          <SelectTrigger size="sm" aria-label="Sort"><SelectValue /></SelectTrigger>
-          <SelectContent>{(Object.keys(SORTS) as Sort[]).map((s) => <SelectItem key={s} value={s}>{SORTS[s][0]}</SelectItem>)}</SelectContent>
+          <SelectTrigger size="sm" aria-label="Sort"><ArrowDownWideNarrow className="text-muted-foreground" /><SelectValue /></SelectTrigger>
+          <SelectContent>{(Object.keys(SORTS) as Sort[]).map((s) => { const Icon = SORTS[s][2]; return <SelectItem key={s} value={s}><Icon />{SORTS[s][0]}</SelectItem> })}</SelectContent>
         </Select>
         <div className="relative ml-auto w-full sm:w-56">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -303,30 +313,36 @@ export function CustomersTab({ app }: { app: App }) {
       {shown.length ? (
         <ul className="customer-list divide-y rounded-lg border bg-card">{shown.map((c) => <CustomerRow key={c.id} app={app} c={c} />)}</ul>
       ) : <p className="rounded-lg border px-4 py-6 text-center text-sm text-muted-foreground">No customers match.</p>}
-      <p className="mt-3 text-xs text-muted-foreground">Updated {relative(Math.max(...customers.map((c) => c.updated)))}. App activity covers 180 days and errors 90. Revenue is what the stores charged, before fees.</p>
+      <p className="mt-3 flex items-center gap-1.5 text-xs text-muted-foreground"><RefreshCw className="size-3 shrink-0" />Updated {relative(Math.max(...customers.map((c) => c.updated)))}. App activity covers 180 days and errors 90. Revenue is what the stores charged, before fees.</p>
     </div>
   )
 }
 
 /* ---------- One customer ---------- */
 
-function Facts({ rows }: { rows: [string, ReactNode][] }) {
+type Fact = [string, ReactNode] | [string, ReactNode, LucideIcon]
+function Facts({ rows }: { rows: Fact[] }) {
   const shown = rows.filter(([, v]) => v !== "" && v !== null && v !== undefined && v !== false)
   if (!shown.length) return null
   return (
     <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm">
-      {shown.map(([k, v]) => <div key={k} className="contents"><dt className="text-muted-foreground">{k}</dt><dd className="min-w-0 break-words">{v}</dd></div>)}
+      {shown.map(([k, v, Icon]) => <div key={k} className="contents"><dt className="flex items-center gap-1.5 text-muted-foreground">{Icon && <Icon className="size-3.5 shrink-0" aria-hidden />}{k}</dt><dd className="min-w-0 break-words">{v}</dd></div>)}
     </dl>
   )
+}
+/** Icons for the attribution details RevenueCat and the app record. */
+const ATTRIBUTION_ICON: Record<string, LucideIcon> = {
+  Campaign: Megaphone, "Campaign ID": Hash, "Ad group": Layers, "Ad group ID": Hash, Keyword: KeyRound, "Keyword ID": Hash, Ad: Image, Creative: Image,
+  "Ad country": Flag, Placement: LayoutTemplate, "Ad tapped": MousePointer2, Install: Download,
 }
 
 function Acquisition({ c }: { c: Customer }) {
   const a = acquisition(c), att = c.revenuecat?.attributes?.$attConsentStatus
   const Icon = a.ads ? Megaphone : a.known ? Leaf : CircleHelp
   return (
-    <Section title="Where they came from">
+    <Section title="Where they came from" icon={Route}>
       <div className="mb-2 flex items-center gap-2 text-base font-semibold"><Icon className="size-4 text-muted-foreground" />{a.source === "Unknown" ? "Source unknown" : a.source}</div>
-      <Facts rows={[...a.details, ["Tracking permission", att ? att.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (x) => x.toUpperCase()) : ""]]} />
+      <Facts rows={[...a.details.map(([k, v]): Fact => [k, v, ATTRIBUTION_ICON[k] ?? Info]), ["Tracking permission", att ? att.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (x) => x.toUpperCase()) : "", ShieldCheck]]} />
       {!a.known && <p className="mt-2 text-xs text-muted-foreground">Neither RevenueCat nor the app recorded an ad or campaign for this customer.</p>}
     </Section>
   )
@@ -336,23 +352,23 @@ const SUB_STATUS: Record<string, string> = { active: "Active", trialing: "In tri
 function Plans({ c, app, events, project }: { c: Customer; app: App; events: CustomerEvent[]; project?: string }) {
   const rc = c.revenuecat, payments = events.filter((e) => e.usd > 0 && e.kind !== "refund").length
   return (
-    <Section title="Plans and payments" description={`${money(c.spent, "USD")} paid${payments ? ` in ${plural(payments, "payment")}` : ""}`}
+    <Section title="Plans and payments" icon={CreditCard} description={`${money(c.spent, "USD")} paid${payments ? ` in ${plural(payments, "payment")}` : ""}`}
       action={project ? <a href={customerUrl({ project, customer: c.id })} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs font-medium hover:underline">RevenueCat <ExternalLink className="size-3" /></a> : undefined}>
       <ul className="space-y-3">
         {(rc?.subscriptions ?? []).map((s, i) => isGrant(s) ? (
           <li key={i} className="text-sm">
-            <div className="flex flex-wrap items-center gap-x-2"><b className="font-medium">{productName(s.product, app.name) || "Free access"}</b><span className="text-muted-foreground">granted in RevenueCat</span></div>
-            <div className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-x-2"><Gift className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden /><b className="font-medium">{productName(s.product, app.name) || "Free access"}</b><span className="text-muted-foreground">granted in RevenueCat</span></div>
+            <div className="mt-0.5 flex flex-wrap gap-x-3 pl-6 text-xs text-muted-foreground">
               {s.startsAt > 0 && <span>since {shortDate(s.startsAt)}</span>}
               {s.access ? <span>{grantEnds(s.periodEndsAt || s.endsAt)}</span> : (s.endsAt || s.periodEndsAt) > 0 && <span>ended {shortDate(s.endsAt || s.periodEndsAt)}</span>}
             </div>
           </li>
         ) : (
           <li key={i} className="text-sm">
-            <div className="flex flex-wrap items-center gap-x-2"><b className="font-medium">{productName(s.product, app.name) || "Subscription"}</b>{s.period && <span className="text-muted-foreground">per {s.period}</span>}<span className="ml-auto tabular-nums">{money(s.usd, "USD")}</span></div>
-            <div className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-x-2"><Repeat className={cn("size-4 shrink-0", s.access ? "text-sky-600 dark:text-sky-400" : "text-muted-foreground")} aria-hidden /><b className="font-medium">{productName(s.product, app.name) || "Subscription"}</b>{s.period && <span className="text-muted-foreground">per {s.period}</span>}<span className="ml-auto tabular-nums">{money(s.usd, "USD")}</span></div>
+            <div className="mt-0.5 flex flex-wrap gap-x-3 pl-6 text-xs text-muted-foreground">
               <span>{SUB_STATUS[s.status] ?? s.status}{s.access && s.autoRenew === "will_not_renew" ? ", won’t renew" : ""}</span>
-              <span>{RC_STORES[s.store] ?? s.store}</span>
+              <span className="inline-flex items-center gap-1"><StoreIcon store={s.store} />{RC_STORES[s.store] ?? s.store}</span>
               {s.startsAt > 0 && <span>since {shortDate(s.startsAt)}</span>}
               {s.access && s.periodEndsAt > 0 && <span>{s.autoRenew === "will_not_renew" ? "ends" : s.status === "trialing" ? "pays" : "renews"} {shortDate(s.periodEndsAt)}</span>}
               {!s.access && s.endsAt > 0 && <span>ended {shortDate(s.endsAt)}</span>}
@@ -361,14 +377,14 @@ function Plans({ c, app, events, project }: { c: Customer; app: App; events: Cus
         ))}
         {(rc?.purchases ?? []).map((p, i) => (
           <li key={`p${i}`} className="text-sm">
-            <div className="flex flex-wrap items-center gap-x-2"><b className="font-medium">{productName(p.product, app.name) || "Purchase"}</b><span className="text-muted-foreground">one-time</span><span className="ml-auto tabular-nums">{money(p.usd, "USD")}</span></div>
-            <div className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-muted-foreground"><span>{p.status === "refunded" ? "Refunded" : "Owned"}</span><span>{RC_STORES[p.store] ?? p.store}</span>{p.at > 0 && <span>{shortDate(p.at)}</span>}</div>
+            <div className="flex flex-wrap items-center gap-x-2"><ShoppingBag className={cn("size-4 shrink-0", p.status === "refunded" ? "text-muted-foreground" : "text-emerald-600 dark:text-emerald-400")} aria-hidden /><b className="font-medium">{productName(p.product, app.name) || "Purchase"}</b><span className="text-muted-foreground">one-time</span><span className="ml-auto tabular-nums">{money(p.usd, "USD")}</span></div>
+            <div className="mt-0.5 flex flex-wrap gap-x-3 pl-6 text-xs text-muted-foreground"><span>{p.status === "refunded" ? "Refunded" : "Owned"}</span><span className="inline-flex items-center gap-1"><StoreIcon store={p.store} />{RC_STORES[p.store] ?? p.store}</span>{p.at > 0 && <span>{shortDate(p.at)}</span>}</div>
           </li>
         ))}
         {!rc && <li className="text-sm text-muted-foreground">RevenueCat details arrive with the next hourly import.</li>}
       </ul>
       {!!rc?.entitlements?.length && <div className="mt-3 flex flex-wrap gap-1.5">{rc.entitlements.map((e) => <span key={e} className="inline-flex items-center gap-1 rounded bg-emerald-500/10 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 ring-1 ring-emerald-500/20 ring-inset dark:text-emerald-300"><Sparkles className="size-3" />{e}</span>)}</div>}
-      {rc?.experiment?.name && <p className="mt-2 text-xs text-muted-foreground">In the experiment “{rc.experiment.name}”{rc.experiment.variant && `, variant ${rc.experiment.variant}`}.</p>}
+      {rc?.experiment?.name && <p className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground"><FlaskConical className="size-3.5 shrink-0" />In the experiment “{rc.experiment.name}”{rc.experiment.variant && `, variant ${rc.experiment.variant}`}.</p>}
     </Section>
   )
 }
@@ -377,7 +393,7 @@ function Errors({ c, links }: { c: Customer; links: CustomerLinks }) {
   const issues = c.sentry?.issues ?? []
   const empty = links.sentryMatched ? "No errors or crashes in the last 90 days." : links.sentry ? "This app’s Sentry events don’t carry the RevenueCat ID, so errors can’t be matched to customers." : "This app has no Sentry project linked."
   return (
-    <Section title="Errors and crashes" description={issues.length ? `${plural(issues.length, "issue")} in the last 90 days` : undefined}
+    <Section title="Errors and crashes" icon={Bug} description={issues.length ? `${plural(issues.length, "issue")} in the last 90 days` : undefined}
       action={issues.length ? <a href={sentryCustomerLink(c.id)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs font-medium hover:underline">Sentry <ExternalLink className="size-3" /></a> : undefined}>
       {issues.length ? (
         <ul className="space-y-2.5">{issues.map((i) => <IssueLine key={i.id} issue={i} customer={c.id} />)}</ul>
@@ -411,7 +427,7 @@ function TopActions({ c }: { c: Customer }) {
   const top = (c.posthog?.top ?? []).filter(([e]) => !QUIET.has(e)).slice(0, 12)
   if (!top.length) return null
   return (
-    <Section title="What they do most" description="Events in the last 180 days">
+    <Section title="What they do most" icon={MousePointerClick} description="Events in the last 180 days">
       <RankedBars rows={top.map(([event, n, last]) => ({ key: event, value: n, bad: isFailure(event), figure: <Hint tip={`Last ${time(last)}`}>{number(n)}</Hint>,
         label: <span className={cn("inline-flex items-center gap-1.5", isFailure(event) && "text-destructive")}>{isFailure(event) && <TriangleAlert className="size-3.5" />}{eventLabel(event)}</span> }))} />
     </Section>
@@ -422,17 +438,17 @@ function Device({ c }: { c: Customer }) {
   const p = c.posthog, rc = c.revenuecat, props = p?.properties ?? {}
   const where = place(props.$geoip_city_name, props.$geoip_subdivision_1_name, props.$geoip_country_name || (rc?.country ? countryName(rc.country) : "")), now = usesNow(c)
   return (
-    <Section title="Device and app">
+    <Section title="Device and app" icon={Smartphone}>
       <Facts rows={[
-        ["Location", where ? <>{flag(props.$geoip_country_code || rc?.country || "")} {where}</> : ""],
-        ["Time zone", props.$geoip_time_zone ?? ""],
-        ["Device", deviceName(p?.device, p?.os)],
-        ["System", now.system],
-        ["App version", now.version],
-        ["Started on", p?.firstVersion && p.firstVersion !== p.appVersion ? p.firstVersion : ""],
-        ["Versions used", (p?.versions?.length ?? 0) > 1 ? p!.versions!.join(", ") : ""],
-        ["First seen", firstSeen(c) ? time(firstSeen(c)) : ""],
-        ["Other IDs", rc?.aliases?.length ? <Hint tip={rc.aliases.join(", ")}>{plural(rc.aliases.length, "ID")}</Hint> : ""],
+        ["Location", where ? <>{flag(props.$geoip_country_code || rc?.country || "")} {where}</> : "", MapPin],
+        ["Time zone", props.$geoip_time_zone ?? "", Clock],
+        ["Device", deviceName(p?.device, p?.os), Smartphone],
+        ["System", now.system, Cpu],
+        ["App version", now.version, Tag],
+        ["Started on", p?.firstVersion && p.firstVersion !== p.appVersion ? p.firstVersion : "", History],
+        ["Versions used", (p?.versions?.length ?? 0) > 1 ? p!.versions!.join(", ") : "", Layers],
+        ["First seen", firstSeen(c) ? time(firstSeen(c)) : "", CalendarPlus],
+        ["Other IDs", rc?.aliases?.length ? <Hint tip={rc.aliases.join(", ")}>{plural(rc.aliases.length, "ID")}</Hint> : "", Fingerprint],
       ]} />
     </Section>
   )
@@ -450,7 +466,7 @@ function Properties({ c }: { c: Customer }) {
     </div>
   )
   return (
-    <Section title="Everything else they told us" description={`${plural(custom.length, "app setting")}, ${plural(attributes.length, "RevenueCat attribute")} and ${number(system.length)} PostHog ${system.length === 1 ? "property" : "properties"}`}>
+    <Section title="Everything else they told us" icon={SlidersHorizontal} description={`${plural(custom.length, "app setting")}, ${plural(attributes.length, "RevenueCat attribute")} and ${number(system.length)} PostHog ${system.length === 1 ? "property" : "properties"}`}>
       {group("Settings and flags the app recorded", custom)}
       <Collapsible open={open} onOpenChange={setOpen}>
         <CollapsibleTrigger asChild><button type="button" className="mt-3 inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground">{open ? "Hide" : "Show"} RevenueCat attributes and PostHog properties<ChevronDown className={cn("size-3.5 transition-transform", open && "rotate-180")} /></button></CollapsibleTrigger>
@@ -547,17 +563,17 @@ function Journey({ c, events, links }: { c: Customer; events: CustomerEvent[]; l
   const groups = journey(c, events)
   const ph = posthogCustomerLink(links.posthog, c.posthog?.persons)
   return (
-    <Section title="Journey" description="Payments, app sessions and errors, newest first. Sessions show the latest 400 things they did."
+    <Section title="Journey" icon={Route} description="Payments, app sessions and errors, newest first. Sessions show the latest 400 things they did."
       action={ph ? <a href={ph} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs font-medium hover:underline">All events in PostHog <ExternalLink className="size-3" /></a> : undefined}>
       {groups.length ? (
         <div className="journey space-y-4">
           {groups.slice(0, shown).map((g) => (
             <div key={g.day}>
-              <h3 className="mb-2 text-xs font-semibold text-muted-foreground">{dayLabel(g.day)}</h3>
+              <h3 className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-muted-foreground"><CalendarDays className="size-3.5" />{dayLabel(g.day)}</h3>
               <ol className="space-y-2.5 text-sm">{g.items.map((x, i) => <JourneyRow key={`${x.kind}-${x.at}-${i}`} x={x} customer={c.id} />)}</ol>
             </div>
           ))}
-          {groups.length > shown && <Button variant="outline" size="sm" onClick={() => setShown(shown + JOURNEY_PAGE)}>Show older days</Button>}
+          {groups.length > shown && <Button variant="outline" size="sm" onClick={() => setShown(shown + JOURNEY_PAGE)}><History />Show older days</Button>}
         </div>
       ) : <p className="text-sm text-muted-foreground">Nothing recorded yet.</p>}
     </Section>
@@ -568,7 +584,7 @@ function NoActivity({ links, app }: { links: CustomerLinks; app: App }) {
   const text = !links.posthog ? `${app.name} has no PostHog project named after it, so there is no app activity.`
     : !links.posthogMatched ? `PostHog doesn’t know ${app.name}’s customers by their RevenueCat ID. Identify people with the RevenueCat app user ID, or set it as the rc_user_id person property, and their activity appears here.`
     : "PostHog has no events from this customer in the last 180 days."
-  return <Section title="Activity"><p className="text-sm text-muted-foreground">{text}</p></Section>
+  return <Section title="Activity" icon={Activity}><p className="text-sm text-muted-foreground">{text}</p></Section>
 }
 
 /** Text with its key numbers and phrases (marked **like this** by the analysis) in bold. */
@@ -576,11 +592,11 @@ function Marked({ text }: { text: string }) {
   return <>{text.split(/\*\*(.+?)\*\*/g).map((part, i) => (i % 2 ? <strong key={i} className="font-semibold text-foreground">{part}</strong> : part))}</>
 }
 /** How the analysis reads the customer's future, as a banner color and label. */
-const OUTLOOK: Record<string, { label: string; box: string; text: string }> = {
-  "likely to stay": { label: "Likely to stay", box: "border-emerald-600/70 bg-emerald-500/10", text: "text-emerald-800 dark:text-emerald-300" },
-  "at risk": { label: "At risk", box: "border-amber-500/80 bg-amber-500/10", text: "text-amber-800 dark:text-amber-300" },
-  "already gone": { label: "Already gone", box: "border-destructive/70 bg-destructive/10", text: "text-destructive" },
-  "too early to tell": { label: "Too early to tell", box: "border-border bg-muted/50", text: "text-muted-foreground" },
+const OUTLOOK: Record<string, { label: string; icon: LucideIcon; box: string; text: string }> = {
+  "likely to stay": { label: "Likely to stay", icon: TrendingUp, box: "border-emerald-600/70 bg-emerald-500/10", text: "text-emerald-800 dark:text-emerald-300" },
+  "at risk": { label: "At risk", icon: TriangleAlert, box: "border-amber-500/80 bg-amber-500/10", text: "text-amber-800 dark:text-amber-300" },
+  "already gone": { label: "Already gone", icon: UserX, box: "border-destructive/70 bg-destructive/10", text: "text-destructive" },
+  "too early to tell": { label: "Too early to tell", icon: Hourglass, box: "border-border bg-muted/50", text: "text-muted-foreground" },
 }
 const FINDING: Record<FindingTone, [typeof CircleCheck, string, string]> = {
   bad: [OctagonAlert, "text-destructive", "Problem"], warning: [TriangleAlert, "text-amber-600 dark:text-amber-400", "Worth watching"],
@@ -606,7 +622,7 @@ function AnalysisBody({ raw }: { raw: unknown }) {
   return (
     <div className="analysis-result space-y-4 text-sm">
       <div className={cn("analysis-outlook rounded-md border-l-4 px-4 py-3", outlook.box)}>
-        <p className={cn("text-xs font-semibold tracking-wide uppercase", outlook.text)}>{outlook.label}</p>
+        <p className={cn("flex items-center gap-1.5 text-xs font-semibold tracking-wide uppercase", outlook.text)}><outlook.icon className="size-4" aria-hidden />{outlook.label}</p>
         <p className="mt-1 text-base leading-snug font-semibold"><Marked text={r.headline} /></p>
         {r.outlook.why && <p className="mt-1"><Marked text={r.outlook.why} /></p>}
         {r.summary && <p className="mt-2 leading-relaxed text-muted-foreground"><Marked text={r.summary} /></p>}
@@ -615,13 +631,13 @@ function AnalysisBody({ raw }: { raw: unknown }) {
         <div className="grid gap-4 md:grid-cols-2">
           {r.highlights.length > 0 && (
             <div className="analysis-highlights min-w-0">
-              <h3 className="mb-2 font-semibold">What matters most</h3>
+              <h3 className="mb-2 flex items-center gap-1.5 font-semibold"><Lightbulb className="size-4 text-muted-foreground" />What matters most</h3>
               <Findings items={r.highlights} />
             </div>
           )}
           {r.actions.length > 0 && (
             <div className="analysis-actions min-w-0">
-              <h3 className="mb-2 font-semibold">What you could do</h3>
+              <h3 className="mb-2 flex items-center gap-1.5 font-semibold"><ListChecks className="size-4 text-muted-foreground" />What you could do</h3>
               <ol className="space-y-1.5">
                 {r.actions.map((a, i) => (
                   <li key={i} className="flex items-start gap-2">
@@ -664,7 +680,7 @@ function AiAnalysis({ a, c, onRun, busy }: { a: CustomerAnalysis; c: Customer; o
   if (!written && !working && a.status !== "failed") return null
   const generated = written?.generated ?? 0, job = a.job
   return (
-    <Section title="AI analysis" className="ai-analysis mb-4"
+    <Section title="AI analysis" icon={Sparkles} className="ai-analysis mb-4"
       description={written ? <>Generated <time className="analysis-date font-medium text-foreground" dateTime={new Date(generated).toISOString()}>{dateTime(generated)}</time> ({relative(generated)}) by Codex{written.model ? ` ${written.model}` : ""}, without their name or contact details</> : undefined}
       action={written ? <Button variant="outline" size="sm" onClick={onRun} disabled={busy || working}>{working ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}{working ? "Refreshing…" : "Refresh"}</Button> : undefined}>
       {working && (
@@ -721,8 +737,9 @@ function CustomerPortrait({ app, id }: { app: App; id: string }) {
             <StatusPill tone={state.tone}>{state.label}</StatusPill>
             {state.note && <span className="text-sm text-muted-foreground">{state.note}</span>}
           </div>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {[place(city, country ? countryName(country) : ""), deviceName(p?.device, p?.os), now.system, now.version && `version ${now.version}`].filter(Boolean).join(" · ")}
+          <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-sm text-muted-foreground">
+            {([[MapPin, place(city, country ? countryName(country) : "")], [Smartphone, deviceName(p?.device, p?.os)], [Cpu, now.system], [Tag, now.version && `version ${now.version}`]] as [LucideIcon, string][])
+              .filter(([, text]) => text).map(([Icon, text]) => <Meta key={text} icon={Icon}>{text}</Meta>)}
           </p>
           {(who.email || who.phone) && (
             <p className="customer-contact mt-0.5 flex flex-wrap gap-x-3 text-sm">
@@ -730,7 +747,7 @@ function CustomerPortrait({ app, id }: { app: App; id: string }) {
               {who.phone && <a href={`tel:${who.phone.replace(/[^\d+]/g, "")}`} className="inline-flex items-center gap-1 hover:underline"><Phone className="size-3.5 text-muted-foreground" />{who.phone}</a>}
             </p>
           )}
-          {since > 0 && <p className="mt-0.5 text-sm text-muted-foreground">With you for {plural(days(Date.now() - since), "day")}, since {shortDate(since)}</p>}
+          {since > 0 && <p className="mt-0.5 flex items-center gap-1 text-sm text-muted-foreground"><CalendarDays className="size-3.5 shrink-0" />With you for {plural(days(Date.now() - since), "day")}, since {shortDate(since)}</p>}
         </div>
         <div className="flex flex-wrap gap-2">
           {!hasAnalysis && <Button size="sm" onClick={analyze} disabled={asking || working || !a}>{working ? <LoaderCircle className="animate-spin" /> : <Sparkles />}{working ? "Analyzing…" : "Analyze with AI"}</Button>}
@@ -741,12 +758,12 @@ function CustomerPortrait({ app, id }: { app: App; id: string }) {
         </div>
       </div>
       <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
-        <Stat label="Paid" value={money(c.spent, "USD")} note={payments ? plural(payments, "payment") : c.spent > 0 ? "before fees" : c.status === "trialing" ? "in a free trial" : "nothing yet"} />
-        <Stat label="Days in the app" value={p ? number(p.days) : "—"} note={p && since ? `of ${plural(days(Date.now() - Math.max(since, Date.now() - 180 * DAY)), "day")}` : "no activity data"} />
-        <Stat label="Sessions" value={p ? number(p.sessions) : "—"} note={p ? `${number(p.events)} events` : undefined} />
-        <Stat label="Last active" value={seen ? relative(seen) : "—"} note={seen ? time(seen) : undefined} />
-        <Stat label="Errors" value={number(issues.length)} note={issues.length ? (crashes ? plural(crashes, "crash") : "no crashes") : links.sentryMatched ? "none in 90 days" : "not linked"} />
-        <Stat label="Source" value={acquisition(c).source} note={acquisition(c).details[0]?.[1]} />
+        <Stat icon={CircleDollarSign} tone={c.spent > 0 ? "good" : undefined} label="Paid" value={money(c.spent, "USD")} note={payments ? plural(payments, "payment") : c.spent > 0 ? "before fees" : c.status === "trialing" ? "in a free trial" : "nothing yet"} />
+        <Stat icon={CalendarDays} label="Days in the app" value={p ? number(p.days) : "—"} note={p && since ? `of ${plural(days(Date.now() - Math.max(since, Date.now() - 180 * DAY)), "day")}` : "no activity data"} />
+        <Stat icon={MonitorSmartphone} label="Sessions" value={p ? number(p.sessions) : "—"} note={p ? `${number(p.events)} events` : undefined} />
+        <Stat icon={Clock} label="Last active" value={seen ? relative(seen) : "—"} note={seen ? time(seen) : undefined} />
+        <Stat icon={crashes ? OctagonAlert : Bug} tone={crashes ? "bad" : undefined} label="Errors" value={number(issues.length)} note={issues.length ? (crashes ? plural(crashes, "crash") : "no crashes") : links.sentryMatched ? "none in 90 days" : "not linked"} />
+        <Stat icon={acquisition(c).ads ? Megaphone : acquisition(c).known ? Leaf : CircleHelp} label="Source" value={acquisition(c).source} note={acquisition(c).details[0]?.[1]} />
       </div>
       {a && <AiAnalysis a={a} c={c} onRun={analyze} busy={asking} />}
       <div className="grid gap-4 lg:grid-cols-3">

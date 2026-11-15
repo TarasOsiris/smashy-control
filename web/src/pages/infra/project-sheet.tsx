@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { Copy, ExternalLink, Layers, Play, RefreshCw, RotateCcw, Square, Terminal } from "lucide-react"
+import { Copy, ExternalLink, History, LayoutDashboard, Layers, NotebookPen, Play, RefreshCw, Rocket, RotateCcw, SlidersHorizontal, Square, Terminal, Workflow, Wrench } from "lucide-react"
 import { api } from "@/lib/api"
 import { useParam } from "@/lib/router"
 import { number, time } from "@/lib/format"
@@ -127,9 +127,9 @@ function HistoryTab({ r }: { r: Resource }) {
   const history = useQuery({ queryKey: ["deployments", r.uuid], queryFn: () => api<History>(`/api/projects/${r.uuid}/deployments`) })
   return (
     <div className="grid gap-5">
-      <section><h3 className="mb-2 text-sm font-semibold">Operations</h3><OperationsTable items={module.data?.operations} names={() => display(r)} /></section>
+      <section><h3 className="mb-2 flex items-center gap-1.5 text-sm font-semibold"><Workflow className="size-4 text-muted-foreground" />Operations</h3><OperationsTable items={module.data?.operations} names={() => display(r)} /></section>
       <section>
-        <h3 className="mb-2 text-sm font-semibold">Coolify deployments</h3>
+        <h3 className="mb-2 flex items-center gap-1.5 text-sm font-semibold"><Rocket className="size-4 text-muted-foreground" />Coolify deployments</h3>
         {history.data?.history?.length ? (
           <Table><TableHeader><TableRow><TableHead>Commit</TableHead><TableHead>Status</TableHead><TableHead>Created</TableHead></TableRow></TableHeader>
             <TableBody>{history.data.history.map((d, i) => <TableRow key={i}><TableCell><code>{d.commit?.slice(0, 12)}</code></TableCell><TableCell>{d.status}</TableCell><TableCell>{d.created}</TableCell></TableRow>)}</TableBody></Table>
@@ -137,7 +137,7 @@ function HistoryTab({ r }: { r: Resource }) {
       </section>
       {!!history.data?.rollbacks?.length && (
         <section>
-          <h3 className="mb-2 text-sm font-semibold">Rollback images</h3>
+          <h3 className="mb-2 flex items-center gap-1.5 text-sm font-semibold"><RotateCcw className="size-4 text-muted-foreground" />Rollback images</h3>
           <div className="grid gap-2">{history.data.rollbacks.map((b) => (
             <div key={b.commit} className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2"><code className="text-xs">{b.commit}</code>
               <Button size="sm" variant="destructive" onClick={() => confirm({ title: "Roll back this application?", description: `Deploy the retained image for ${b.commit}. Current runtime configuration still applies.`, action: "Roll back", destructive: true,
@@ -158,7 +158,7 @@ function ModuleSection({ r }: { r: Resource }) {
   const value = type ?? module.data.module?.id ?? ""
   return (
     <section className="grid gap-2">
-      <h3 className="text-sm font-semibold">Administration</h3>
+      <h3 className="flex items-center gap-1.5 text-sm font-semibold"><Wrench className="size-4 text-muted-foreground" />Administration</h3>
       <p className="text-sm text-muted-foreground">{module.data.uptime == null ? "Collecting runtime health history" : `${Number(module.data.uptime).toFixed(1)}% running over 24 hours (${number(module.data.samples)} samples)`} · {number(module.data.errors)} new error lines</p>
       <div className="flex flex-wrap items-center gap-2">
         <Select value={value} onValueChange={setType}><SelectTrigger className="w-48" aria-label="Admin module"><SelectValue placeholder="Module" /></SelectTrigger>
@@ -193,11 +193,11 @@ export function ProjectSheet({ r, tab, onTab, onClose }: { r: Resource | undefin
               </div>
             </SheetHeader>
             <Tabs value={["overview", "logs", "history"].includes(tab) ? tab : "overview"} onValueChange={onTab} className="px-4 pb-6">
-              <TabsList><TabsTrigger value="overview">Overview</TabsTrigger><TabsTrigger value="logs"><Terminal /> Logs</TabsTrigger><TabsTrigger value="history">History</TabsTrigger></TabsList>
+              <TabsList><TabsTrigger value="overview"><LayoutDashboard /> Overview</TabsTrigger><TabsTrigger value="logs"><Terminal /> Logs</TabsTrigger><TabsTrigger value="history"><History /> History</TabsTrigger></TabsList>
               <TabsContent value="overview" className="grid gap-6 pt-4">
                 {r.description && <p className="text-sm text-muted-foreground">{r.description}</p>}
-                <section className="grid gap-2"><h3 className="text-sm font-semibold">Controls</h3><Controls r={r} /></section>
-                <section className="grid gap-2"><h3 className="text-sm font-semibold">Details</h3><Details key={r.uuid} r={r} onDirty={setDirty} /></section>
+                <section className="grid gap-2"><h3 className="flex items-center gap-1.5 text-sm font-semibold"><SlidersHorizontal className="size-4 text-muted-foreground" />Controls</h3><Controls r={r} /></section>
+                <section className="grid gap-2"><h3 className="flex items-center gap-1.5 text-sm font-semibold"><NotebookPen className="size-4 text-muted-foreground" />Details</h3><Details key={r.uuid} r={r} onDirty={setDirty} /></section>
                 <ModuleSection r={r} />
               </TabsContent>
               <TabsContent value="logs" className="pt-4"><Logs r={r} /></TabsContent>

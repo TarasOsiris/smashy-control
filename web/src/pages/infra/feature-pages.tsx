@@ -1,10 +1,11 @@
 import type { Uptime } from "@/lib/insights"
 import { useState, type FormEvent } from "react"
 import { useQueryClient } from "@tanstack/react-query"
-import { CircleAlert, Download, ShieldCheck } from "lucide-react"
+import { Bell, CalendarClock, CircleAlert, Cpu, DatabaseBackup, Download, Globe, HardDrive, HeartPulse, MemoryStick, ShieldCheck, Siren } from "lucide-react"
 import { api } from "@/lib/api"
 import { number, relative, time } from "@/lib/format"
 import { display, useFeature, useProjects } from "@/lib/queries"
+import { cn } from "@/lib/utils"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -66,9 +67,9 @@ export function MonitoringPage() {
       <PageHeader title="Monitoring" actions={<InfraRefresh />} />
       <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
         {(["cpu", "memory", "disk"] as const).map((k) => (
-          <Card key={k} className="gap-1 p-4"><span className="text-sm text-muted-foreground">{k.toUpperCase()}</span><span className="text-2xl font-semibold tabular-nums">{last ? `${Number(last[k]).toFixed(1)}%` : "—"}</span><span className="text-xs text-muted-foreground">{last ? relative(last.at) : "Waiting for collector"}</span></Card>
+          <Card key={k} className="gap-1 p-4"><span className="flex items-center gap-1.5 text-sm text-muted-foreground">{(() => { const Icon = { cpu: Cpu, memory: MemoryStick, disk: HardDrive }[k]; return <Icon className="size-4 shrink-0" aria-hidden /> })()}{k.toUpperCase()}</span><span className="text-2xl font-semibold tabular-nums">{last ? `${Number(last[k]).toFixed(1)}%` : "—"}</span><span className="text-xs text-muted-foreground">{last ? relative(last.at) : "Waiting for collector"}</span></Card>
         ))}
-        <Card className="gap-1 p-4"><span className="text-sm text-muted-foreground">Open incidents</span><span className="text-2xl font-semibold tabular-nums">{open}</span><span className="text-xs text-muted-foreground">After three failed samples</span></Card>
+        <Card className="gap-1 p-4"><span className="flex items-center gap-1.5 text-sm text-muted-foreground"><Siren className={cn("size-4 shrink-0", open > 0 && "text-destructive")} aria-hidden />Open incidents</span><span className="text-2xl font-semibold tabular-nums">{open}</span><span className="text-xs text-muted-foreground">After three failed samples</span></Card>
       </div>
       <div className="mb-6 grid gap-3 md:grid-cols-3">
         {(["cpu", "memory", "disk"] as const).map((k) => <Card key={k} className="gap-2 p-4"><span className="text-sm font-medium">{k.toUpperCase()} · last 7 days</span><Sparkline samples={d.metrics} metric={k} /></Card>)}
@@ -76,7 +77,7 @@ export function MonitoringPage() {
       <Card className="mb-6">
         <CardHeader className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
           <div>
-            <CardTitle>Incidents and alerts</CardTitle>
+            <CardTitle className="flex items-center gap-2"><Bell className="size-4 shrink-0 text-muted-foreground" aria-hidden />Incidents and alerts</CardTitle>
             <CardDescription>The bot’s administrators get each alert on Telegram once: new incidents, and app alerts for new crashes, unusual failure days, store releases, imports that stop and refunds. The weekly digest of every app goes out on Mondays after 08:00 UTC.</CardDescription>
           </div>
           <div className="flex shrink-0 flex-wrap gap-x-5 gap-y-2">
@@ -90,7 +91,7 @@ export function MonitoringPage() {
         </CardContent>
       </Card>
       <Card className="mb-6">
-        <CardHeader><CardTitle>Website uptime · 24 hours</CardTitle><CardDescription>Every public URL fetched from this server every two minutes: the answer, how fast, and when its certificate expires. Three failures in a row open an incident.</CardDescription></CardHeader>
+        <CardHeader><CardTitle className="flex items-center gap-2"><Globe className="size-4 shrink-0 text-muted-foreground" aria-hidden />Website uptime · 24 hours</CardTitle><CardDescription>Every public URL fetched from this server every two minutes: the answer, how fast, and when its certificate expires. Three failures in a row open an incident.</CardDescription></CardHeader>
         <CardContent className="grid gap-2">
           {d.uptime?.length ? [...d.uptime].sort((x, y) => Number(x.ok) - Number(y.ok) || x.successPct - y.successPct).map((u) => (
             <div key={u.uuid} data-uptime={u.uuid} className="uptime-row flex flex-wrap items-center justify-between gap-2 border-b pb-2 text-sm last:border-0">
@@ -106,7 +107,7 @@ export function MonitoringPage() {
         </CardContent>
       </Card>
       <Card>
-        <CardHeader><CardTitle>Runtime health · 24 hours</CardTitle><CardDescription>Sampled from Coolify every minute: whether each container runs and is healthy.</CardDescription></CardHeader>
+        <CardHeader><CardTitle className="flex items-center gap-2"><HeartPulse className="size-4 shrink-0 text-muted-foreground" aria-hidden />Runtime health · 24 hours</CardTitle><CardDescription>Sampled from Coolify every minute: whether each container runs and is healthy.</CardDescription></CardHeader>
         <CardContent className="grid gap-2">
           {d.health.length ? d.health.map((h) => (
             <div key={h.uuid} className="flex flex-wrap justify-between gap-2 border-b pb-2 text-sm last:border-0">
@@ -135,10 +136,10 @@ export function BackupsPage() {
   const b = backups.data
   return (
     <>
-      <PageHeader title="Backups" actions={<><InfraRefresh /><Button disabled={busy === "create"} onClick={() => run("create", () => api("/api/backups", { method: "POST" }), "Encrypted snapshot created and restore-verified.")}>{busy === "create" ? "Backing up…" : "Back up now"}</Button></>} />
+      <PageHeader title="Backups" actions={<><InfraRefresh /><Button disabled={busy === "create"} onClick={() => run("create", () => api("/api/backups", { method: "POST" }), "Encrypted snapshot created and restore-verified.")}><DatabaseBackup />{busy === "create" ? "Backing up…" : "Back up now"}</Button></>} />
       <Alert className="mb-6"><ShieldCheck /><AlertDescription>Snapshots are encrypted (AES-256-GCM), restore-checked before they are kept, and copied off-server to {b.destination.replace(/^Encrypted /, "")}. Keep the recovery key from Settings separately.</AlertDescription></Alert>
       <Card className="mb-6">
-        <CardHeader><CardTitle>Schedule</CardTitle></CardHeader>
+        <CardHeader><CardTitle className="flex items-center gap-2"><CalendarClock className="size-4 shrink-0 text-muted-foreground" aria-hidden />Schedule</CardTitle></CardHeader>
         <CardContent>
           <form id="backup-settings" className="flex flex-wrap items-end gap-3" onSubmit={saveSchedule}>
             <Label className="grid gap-2">Every (hours)<Input name="hours" type="number" min={1} max={168} defaultValue={Number(b.hours || 24)} required className="w-32" /></Label>

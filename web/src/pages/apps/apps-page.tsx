@@ -1,4 +1,4 @@
-import { Apple, CircleAlert, FolderGit2, Globe, Pencil, Play, Plus, RefreshCw } from "lucide-react"
+import { Apple, CircleAlert, FlaskConical, FolderGit2, Globe, Package, Pencil, Play, Plus, RefreshCw, ScrollText, Star, Users } from "lucide-react"
 import { LOG_VIEWS, PLATFORM_ORDER, PLATFORMS, liveVersion, releaseLines, staleImports, timeline, type App, type AppsData, type LogView } from "@/lib/applog"
 import { relative } from "@/lib/format"
 import { useAnalytics, useAppsData, useCustomers, useRefreshAll } from "@/lib/queries"
@@ -155,11 +155,11 @@ function AppDetail({ app, data }: { app: App; data: AppsData }) {
       <KpiStrip app={app} data={data} analytics={analytics} ratings={ratings} />
       <Tabs value={tab} onValueChange={(t) => navigate(href("apps", { app: app.slug, tab: t === "log" ? undefined : t }))} className="gap-4">
         <TabsList variant="line" aria-label={`${app.name} sections`}>
-          <TabsTrigger value="log">Log</TabsTrigger>
-          <TabsTrigger value="versions">Versions</TabsTrigger>
-          <TabsTrigger value="testing">Testing{waiting > 0 && <span className="text-xs tabular-nums text-muted-foreground">{waiting}</span>}</TabsTrigger>
-          <TabsTrigger value="reviews">Reviews{low > 0 && <span className="text-xs tabular-nums text-destructive" title="1–2 star reviews in the last 30 days">{low}</span>}</TabsTrigger>
-          {fullAccess && <TabsTrigger value="customers">Customers{paying !== undefined && <span className="text-xs tabular-nums text-muted-foreground">{paying}</span>}</TabsTrigger>}
+          <TabsTrigger value="log"><ScrollText />Log</TabsTrigger>
+          <TabsTrigger value="versions"><Package />Versions</TabsTrigger>
+          <TabsTrigger value="testing"><FlaskConical />Testing{waiting > 0 && <span className="text-xs tabular-nums text-muted-foreground">{waiting}</span>}</TabsTrigger>
+          <TabsTrigger value="reviews"><Star />Reviews{low > 0 && <span className="text-xs tabular-nums text-destructive" title="1–2 star reviews in the last 30 days">{low}</span>}</TabsTrigger>
+          {fullAccess && <TabsTrigger value="customers"><Users />Customers{paying !== undefined && <span className="text-xs tabular-nums text-muted-foreground">{paying}</span>}</TabsTrigger>}
         </TabsList>
         <TabsContent value="log">{log}</TabsContent>
         <TabsContent value="versions"><VersionsTab app={app} data={data} analytics={analytics} /></TabsContent>

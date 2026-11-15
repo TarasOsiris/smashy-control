@@ -244,7 +244,7 @@ describe("apps", () => {
     expect(location.hash).toContain("customer=%24RCAnonymousID%3A004264b7a623430aab5ad041d7e2348a")
     expect(calls.some((c) => c.path === `/api/customer?app=1&id=${encodeURIComponent(SUBSCRIBER)}`)).toBe(true)
     expect(portrait).toHaveTextContent(/#e2348a.*Subscriber.*renews/)
-    expect(portrait).toHaveTextContent(/Austin, United States · iPhone15,4 · iOS 26\.5 · version 1\.11/)
+    expect(portrait).toHaveTextContent(/Austin, United States.*iPhone15,4.*iOS 26\.5.*version 1\.11/)
     expect(within(portrait).getByRole("heading", { name: "Where they came from" }).closest("section")).toHaveTextContent(/Apple Search Ads.*Campaign.*Captions Bro US.*Keyword.*subtitles.*Tracking permission.*Not Determined/)
     expect(within(portrait).getByRole("heading", { name: "Plans and payments" }).closest("section")).toHaveTextContent(/\$39\.98 paid in 1 payment.*Yearly.*per year.*Active.*App Store/)
     const journey = document.querySelector(".journey") as HTMLElement

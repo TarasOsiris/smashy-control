@@ -1,5 +1,5 @@
 import type { SVGProps } from "react"
-import { Apple, Globe, Laptop, SquareTerminal } from "lucide-react"
+import { Apple, CreditCard, Globe, Laptop, ShoppingBag, SquareTerminal } from "lucide-react"
 import { cn } from "@/lib/utils"
 
 /** Android's robot head (Lucide has no brand marks). */
@@ -27,4 +27,12 @@ const ICONS: Record<string, (props: SVGProps<SVGSVGElement>) => React.ReactEleme
 export function PlatformIcon({ platform, className }: { platform: string; className?: string }) {
   const Icon = ICONS[platform]
   return Icon ? <Icon className={cn("size-3.5 shrink-0", className)} aria-hidden /> : null
+}
+
+/** A store's mark: Apple for the App Store and Mac App Store, the Android robot for Google Play, a card for web payments. */
+export function StoreIcon({ store, className }: { store: string; className?: string }) {
+  if (store === "app_store" || store === "mac_app_store") return <Apple className={cn("size-3.5 shrink-0", className)} aria-hidden />
+  if (store === "play_store") return <AndroidIcon className={cn("size-3.5 shrink-0", className)} />
+  if (store === "amazon") return <ShoppingBag className={cn("size-3.5 shrink-0", className)} aria-hidden />
+  return <CreditCard className={cn("size-3.5 shrink-0", className)} aria-hidden />
 }

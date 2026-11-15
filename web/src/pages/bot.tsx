@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { useQueryClient } from "@tanstack/react-query"
-import { CircleAlert, Download, ExternalLink, MessageSquareReply } from "lucide-react"
+import { Activity, BadgeCheck, Bell, CircleAlert, DatabaseBackup, Download, ExternalLink, HeartPulse, LayoutDashboard, MessageSquare, MessageSquareReply, MessagesSquare, MousePointerClick, RefreshCw, Send, Star, Tag, Trophy, UserCheck, Users, type LucideIcon } from "lucide-react"
 import { api, download } from "@/lib/api"
 import { number, time } from "@/lib/format"
 import { useBot } from "@/lib/queries"
@@ -21,8 +21,8 @@ import { PageHeader } from "@/components/page-header"
 import { useToast } from "@/components/toaster"
 import { InfraRefresh } from "./infra/projects"
 
-function Stat({ label, value, foot }: { label: string; value: unknown; foot: string }) {
-  return <Card className="gap-1 p-4"><span className="text-sm text-muted-foreground">{label}</span><span className="text-2xl font-semibold tabular-nums">{value == null ? "—" : number(value)}</span><span className="text-xs text-muted-foreground">{foot}</span></Card>
+function Stat({ label, value, foot, icon: Icon }: { label: string; value: unknown; foot: string; icon: LucideIcon }) {
+  return <Card className="gap-1 p-4"><span className="flex items-center gap-1.5 text-sm text-muted-foreground"><Icon className="size-4 shrink-0" aria-hidden />{label}</span><span className="text-2xl font-semibold tabular-nums">{value == null ? "—" : number(value)}</span><span className="text-xs text-muted-foreground">{foot}</span></Card>
 }
 
 export function BotPage() {
@@ -44,23 +44,23 @@ export function BotPage() {
       {stale && <Alert variant="destructive" className="mb-4"><CircleAlert /><AlertDescription>Couldn’t refresh the bot; showing its last data. {bot.error?.message}</AlertDescription></Alert>}
       <Tabs value={tab} onValueChange={(t) => navigate(href("tennis", { tab: t === "overview" ? null : t }), true)}>
         <TabsList className="mb-4">
-          <TabsTrigger value="overview">Overview</TabsTrigger>
-          <TabsTrigger value="claims">Claims {s.pendingClaims ? <Badge variant="secondary" className="ml-1">{number(s.pendingClaims)}</Badge> : null}</TabsTrigger>
-          <TabsTrigger value="profiles">Profiles</TabsTrigger>
-          <TabsTrigger value="feedback">Feedback</TabsTrigger>
+          <TabsTrigger value="overview"><LayoutDashboard />Overview</TabsTrigger>
+          <TabsTrigger value="claims"><UserCheck />Claims {s.pendingClaims ? <Badge variant="secondary" className="ml-1">{number(s.pendingClaims)}</Badge> : null}</TabsTrigger>
+          <TabsTrigger value="profiles"><Users />Profiles</TabsTrigger>
+          <TabsTrigger value="feedback"><MessageSquare />Feedback</TabsTrigger>
         </TabsList>
         <TabsContent value="overview" className="grid gap-6">
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
-            <Stat label="Chats" value={s.chats} foot={`${number(s.privateChats)} private · ${number(s.groupChats)} group`} />
-            <Stat label="Active · 7 days" value={s.active7d} foot={`${number(s.active1d)} in 24 hours`} />
-            <Stat label="Subscriptions" value={s.subscriptions} foot={`${number(s.subscribedChats)} chats`} />
-            <Stat label="Ranked players" value={b.players} foot={`${number(s.playersFollowed)} followed`} />
-            <Stat label="Pending claims" value={s.pendingClaims} foot="Awaiting review" />
-            <Stat label="Alert queue" value={s.pending} foot="Waiting for delivery" />
+            <Stat icon={MessagesSquare} label="Chats" value={s.chats} foot={`${number(s.privateChats)} private · ${number(s.groupChats)} group`} />
+            <Stat icon={Activity} label="Active · 7 days" value={s.active7d} foot={`${number(s.active1d)} in 24 hours`} />
+            <Stat icon={Bell} label="Subscriptions" value={s.subscriptions} foot={`${number(s.subscribedChats)} chats`} />
+            <Stat icon={Trophy} label="Ranked players" value={b.players} foot={`${number(s.playersFollowed)} followed`} />
+            <Stat icon={UserCheck} label="Pending claims" value={s.pendingClaims} foot="Awaiting review" />
+            <Stat icon={Send} label="Alert queue" value={s.pending} foot="Waiting for delivery" />
           </div>
           <div className="grid gap-4 lg:grid-cols-[2fr_1fr]">
             <Card>
-              <CardHeader><CardTitle>Activity · 7 days</CardTitle><CardDescription>Commands and button actions, Kyiv time. Admin activity excluded.</CardDescription></CardHeader>
+              <CardHeader><CardTitle className="flex items-center gap-2"><Activity className="size-4 shrink-0 text-muted-foreground" aria-hidden />Activity · 7 days</CardTitle><CardDescription>Commands and button actions, Kyiv time. Admin activity excluded.</CardDescription></CardHeader>
               <CardContent className="grid gap-6">
                 {days.some((d) => d.count) ? (
                   <div className="flex h-40 items-end gap-2" role="img" aria-label={`Daily interactions: ${days.map((d) => `${d.day}: ${d.count}`).join(", ")}`}>
@@ -68,20 +68,20 @@ export function BotPage() {
                   </div>
                 ) : <p className="text-sm text-muted-foreground">No activity recorded this week.</p>}
                 <div className="grid gap-2">
-                  <h3 className="text-sm font-medium">Most used</h3>
+                  <h3 className="flex items-center gap-1.5 text-sm font-medium"><MousePointerClick className="size-4 text-muted-foreground" />Most used</h3>
                   {usage.length ? usage.slice(0, 6).map((u) => <div key={u.event} className="grid gap-1"><div className="flex justify-between text-sm"><span>{u.event}</span><span className="tabular-nums text-muted-foreground">{number(u.count)}</span></div><Progress value={(u.count / usageMax) * 100} className="h-1.5" aria-hidden /></div>) : <p className="text-sm text-muted-foreground">No usage yet.</p>}
                 </div>
               </CardContent>
             </Card>
             <div className="grid content-start gap-4">
               <Card>
-                <CardHeader className="flex flex-row items-center justify-between"><CardTitle>Health</CardTitle>{b.ready ? <Badge variant="secondary">Ready</Badge> : <Badge variant="destructive">Degraded</Badge>}</CardHeader>
+                <CardHeader className="flex flex-row items-center justify-between"><CardTitle className="flex items-center gap-2"><HeartPulse className="size-4 shrink-0 text-muted-foreground" aria-hidden />Health</CardTitle>{b.ready ? <Badge variant="secondary">Ready</Badge> : <Badge variant="destructive">Degraded</Badge>}</CardHeader>
                 <CardContent className="grid gap-2 text-sm">
-                  {[["Ranking refreshed", b.lastRefresh || "Waiting"], ["Version", b.version], ["Verified profiles", number(s.linkedChats)], ["Last daily backup", b.lastBackup || "Not available"]].map(([k, v]) => <div key={k} className="flex justify-between gap-3"><span className="text-muted-foreground">{k}</span><span className="text-right">{v}</span></div>)}
+                  {([["Ranking refreshed", b.lastRefresh || "Waiting", RefreshCw], ["Version", b.version, Tag], ["Verified profiles", number(s.linkedChats), BadgeCheck], ["Last daily backup", b.lastBackup || "Not available", DatabaseBackup]] as [string, string, LucideIcon][]).map(([k, v, Icon]) => <div key={k} className="flex justify-between gap-3"><span className="flex items-center gap-1.5 text-muted-foreground"><Icon className="size-3.5 shrink-0" aria-hidden />{k}</span><span className="text-right">{v}</span></div>)}
                 </CardContent>
               </Card>
               <Card>
-                <CardHeader><CardTitle>Most followed</CardTitle></CardHeader>
+                <CardHeader><CardTitle className="flex items-center gap-2"><Star className="size-4 shrink-0 text-muted-foreground" aria-hidden />Most followed</CardTitle></CardHeader>
                 <CardContent className="grid gap-2 text-sm">{b.popular.length ? b.popular.slice(0, 6).map((p) => <div key={p.name} className="flex justify-between"><span>{p.name}</span><span className="tabular-nums text-muted-foreground">{number(p.followers)}</span></div>) : <p className="text-muted-foreground">No subscriptions yet.</p>}</CardContent>
               </Card>
             </div>
