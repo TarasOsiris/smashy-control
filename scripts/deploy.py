@@ -30,6 +30,8 @@ else:call('PATCH','/services/'+uuid,payload)
 call('PATCH',f'/services/{uuid}/envs/bulk',{'data':[
  {'key':'COOLIFY_API_TOKEN','value':(secret_dir/'coolify-runtime-token.secret').read_text().strip(),'is_literal':True},
  {'key':'BOT_ADMIN_TOKEN','value':(secret_dir/'bot-admin-token.secret').read_text().strip(),'is_literal':True},
+ {'key':'ALERT_TELEGRAM_BOT_TOKEN','value':(secret_dir/'alert-telegram-bot-token.secret').read_text().strip(),'is_literal':True},
+ {'key':'ALERT_TELEGRAM_CHAT_ID','value':(secret_dir/'alert-telegram-chat-id.secret').read_text().strip(),'is_literal':True},
  {'key':'SELF_RESOURCE_UUID','value':uuid,'is_literal':True},
 ]})
 if a.start:call('POST',f'/services/{uuid}/'+('start' if new_service else 'restart'))

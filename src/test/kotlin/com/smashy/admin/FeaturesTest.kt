@@ -19,7 +19,7 @@ class FeaturesTest {
         override suspend fun action(uuid:String,action:String){calls++}
         override suspend fun logs(uuid:String,container:String)="INFO fine\nERROR unique failure"
     }
-    private class Bot:BotControl {var alerts=0;override suspend fun overview()=obj();override suspend fun decide(id:Long,decision:String)=obj();override suspend fun backup()=byteArrayOf();override suspend fun operatorAlert(text:String){alerts++}}
+    private class Bot:BotControl,Notifier {var alerts=0;override suspend fun overview()=obj();override suspend fun decide(id:Long,decision:String)=obj();override suspend fun backup()=byteArrayOf();override suspend fun send(text:String){alerts++}}
     @Test fun `totp follows RFC vector and rejects replay`() {
         val secret=Totp.encode("12345678901234567890".toByteArray())
         assertEquals("94287082",Totp.code(secret,1,8));assertEquals(1L,Totp.match(secret,"287082",59000));assertNull(Totp.match(secret,"287082",59000,last=1))
@@ -104,7 +104,7 @@ class FeaturesTest {
     }
     @Test fun `operation outcome checks and alert deduplication use observed state`()=runBlocking {
         val dir=Files.createTempDirectory("features-test")
-        Store(":memory:").use {db->val p=Projects();val bot=Bot();val f=Features(db,p,bot,Backups(db,Vault(ByteArray(32){1}),dir))
+        Store(":memory:").use {db->val p=Projects();val bot=Bot();val f=Features(db,p,bot,Backups(db,Vault(ByteArray(32){1}),dir),notifier=bot)
             f.submit("one","app","start");f.reconcile();assertEquals("succeeded",f.operations().first().str("status"));assertEquals(1,p.calls)
             f.submit("two","app","restart");db.execute("UPDATE operations SET at=? WHERE id='two'",System.currentTimeMillis()-20000);f.reconcile();assertEquals("healthy",f.operations().first{it.str("id")=="two"}.str("status"))
             p.state="exited:unhealthy";repeat(3){f.sample();Thread.sleep(2)};assertEquals(1,bot.alerts);f.sample();assertEquals(1,bot.alerts)

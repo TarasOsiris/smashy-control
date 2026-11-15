@@ -308,12 +308,15 @@ fun main(args: Array<String>) {
     val botToken=requireNotNull(env["BOT_ADMIN_TOKEN"]) { "BOT_ADMIN_TOKEN is required" }
     val coolify=Coolify(Remote(http,env["COOLIFY_API_URL"] ?: "http://coolify:8080/api/v1",coolifyToken,"Coolify"),store,env["COOLIFY_DASHBOARD_URL"] ?: "https://coolify.tleskiv.xyz",env["SELF_RESOURCE_UUID"].orEmpty(),env["BOT_RESOURCE_UUID"]?:"jhm1k4lidqg7uwd1jue1twzb")
     val bot=TennisBot(Remote(http,env["BOT_ADMIN_URL"] ?: "http://ranking-bot-jhm1k4lidqg7uwd1jue1twzb:8080",botToken,"Table tennis bot"))
-    val features=Features(store,coolify,bot,backups)
+    val alertToken=env["ALERT_TELEGRAM_BOT_TOKEN"]?.trim().orEmpty();val alertChat=env["ALERT_TELEGRAM_CHAT_ID"]?.trim().orEmpty()
+    val notifier=if(alertToken.isNotEmpty()&&alertChat.isNotEmpty())TelegramNotifier(http,alertToken,alertChat)
+        else Notifier.Off.also{org.slf4j.LoggerFactory.getLogger("Alerts").warn("ALERT_TELEGRAM_BOT_TOKEN or ALERT_TELEGRAM_CHAT_ID is missing; Telegram alerts are off")}
+    val features=Features(store,coolify,bot,backups,notifier=notifier)
     val account=AccountSecurity(store,vault)
     val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     scope.launch {while(isActive){try{features.reconcile()}catch(_:Exception){};delay(10000)}}
     scope.launch {while(isActive){try{features.sample()}catch(e:Exception){org.slf4j.LoggerFactory.getLogger("Maintenance").warn("Background maintenance failed ({})",e.javaClass.simpleName)};delay(60000)}}
-    val alerts=Alerts(store,AppLog(store),bot,origin)
+    val alerts=Alerts(store,AppLog(store),notifier,origin)
     scope.launch {while(isActive){try{alerts.run()}catch(e:Exception){org.slf4j.LoggerFactory.getLogger("Alerts").warn("App alerts failed ({})",e.javaClass.simpleName)};delay(600000)}}
     scope.launch {while(isActive){try{if(backups.due())backups.create()}catch(e:Exception){org.slf4j.LoggerFactory.getLogger("Backups").warn("Scheduled backup failed ({})",e.javaClass.simpleName)};delay(60000)}}
     val server=embeddedServer(Netty,host="0.0.0.0",port=env["PORT"]?.toInt() ?: 8080) {

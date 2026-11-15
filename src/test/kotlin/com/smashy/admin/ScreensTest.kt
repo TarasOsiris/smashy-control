@@ -118,5 +118,5 @@ private class MembersTestProjects : ProjectControl {
 }
 private class MembersTestBot : BotControl {
     override suspend fun overview() = obj(); override suspend fun decide(id: Long, decision: String) = obj()
-    override suspend fun backup() = byteArrayOf(); override suspend fun operatorAlert(text: String) {}
+    override suspend fun backup() = byteArrayOf()
 }

@@ -16,10 +16,10 @@ class InsightsTest {
         override suspend fun action(uuid: String, action: String) {}
         override suspend fun logs(uuid: String, container: String) = ""
     }
-    private class Bot : BotControl {
+    private class Bot : BotControl, Notifier {
         var alerts = mutableListOf<String>()
         override suspend fun overview() = obj(); override suspend fun decide(id: Long, decision: String) = obj()
-        override suspend fun backup() = byteArrayOf(); override suspend fun operatorAlert(text: String) { alerts += text }
+        override suspend fun backup() = byteArrayOf(); override suspend fun send(text: String) { alerts += text }
     }
     private fun captions(log: AppLog) = log.apps().first { it.str("name") == "Captions Bro" }.long("id")
     private val today get() = java.time.LocalDate.now(java.time.ZoneOffset.UTC).toString()
@@ -73,7 +73,7 @@ class InsightsTest {
     @Test fun `uptime checks open an incident after three failures, resolve it on success and warn once about certificates`() = kotlinx.coroutines.runBlocking {
         val dir = java.nio.file.Files.createTempDirectory("uptime-test")
         try { Store(":memory:").use { db ->
-            val bot = Bot(); val features = Features(db, Projects(), bot, Backups(db, Vault(ByteArray(32) { 2 }), dir)); val insights = features.insights
+            val bot = Bot(); val features = Features(db, Projects(), bot, Backups(db, Vault(ByteArray(32) { 2 }), dir), notifier = bot); val insights = features.insights
             var at = System.currentTimeMillis() - 60 * 60_000L
             fun check(ok: Boolean, status: Int = if (ok) 200 else 502, ms: Int = 120, certDays: Int? = 60, error: String = if (ok) "" else "HTTP 502", uuid: String = "y8xo61qmapsr0i8q0cc755z3") =
                 obj("uuid" to uuid, "name" to "captions-bro-site", "url" to "https://captionsbro.app", "at" to (at++), "ok" to ok, "status" to status, "ms" to ms, "certDays" to certDays, "error" to error)

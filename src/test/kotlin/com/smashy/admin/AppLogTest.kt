@@ -114,7 +114,7 @@ class AppLogTest {
                 override suspend fun action(uuid: String, action: String) {}
                 override suspend fun logs(uuid: String, container: String) = ""
             }, object : BotControl {
-                override suspend fun overview() = obj(); override suspend fun decide(id: Long, decision: String) = obj(); override suspend fun backup() = byteArrayOf(); override suspend fun operatorAlert(text: String) {}
+                override suspend fun overview() = obj(); override suspend fun decide(id: Long, decision: String) = obj(); override suspend fun backup() = byteArrayOf()
             }, "https://admin.test") }
             assertEquals(HttpStatusCode.Unauthorized, client.get("/api/apps").status)
             assertEquals(HttpStatusCode.Unauthorized, client.get("/api/changes").status)

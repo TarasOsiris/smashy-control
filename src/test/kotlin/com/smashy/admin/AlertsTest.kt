@@ -14,10 +14,11 @@ import kotlin.test.*
 
 class AlertsTest {
     /** Records what would go to Telegram; nothing leaves the test. */
-    private class Bot : BotControl {
+    /** The owner's Telegram: what the panel sent, and whether Telegram takes it. */
+    private class Bot : BotControl, Notifier {
         val sent = mutableListOf<String>(); var down = false
         override suspend fun overview() = obj(); override suspend fun decide(id: Long, decision: String) = obj(); override suspend fun backup() = byteArrayOf()
-        override suspend fun operatorAlert(text: String) { check(!down) { "Bot unavailable" }; sent += text }
+        override suspend fun send(text: String) { check(!down) { "Telegram unavailable" }; sent += text }
     }
     private class Fixture(val db: Store) {
         val log = AppLog(db); val bot = Bot(); var now = System.currentTimeMillis()
@@ -172,7 +173,7 @@ class AlertsTest {
                 override suspend fun action(uuid: String, action: String) {}
                 override suspend fun logs(uuid: String, container: String) = ""
             }
-            val vault = Vault(ByteArray(32) { 5 }); val bot = Bot(); val f = Features(db, projects, bot, Backups(db, vault, dir))
+            val vault = Vault(ByteArray(32) { 5 }); val bot = Bot(); val f = Features(db, projects, bot, Backups(db, vault, dir), notifier = bot)
             application { adminModule(db, projects, bot, "https://admin.test", features = f, account = AccountSecurity(db, vault), vault = vault) }
             val token = db.newSession()
             suspend fun save(body: JsonObject) = client.post("/api/monitoring/settings") {

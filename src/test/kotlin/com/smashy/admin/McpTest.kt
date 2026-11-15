@@ -34,7 +34,7 @@ class McpTest {
         val replies = mutableListOf<String>()
         override suspend fun reply(id: Long, text: String) { replies += "$id:$text" }
         override suspend fun overview() = obj("users" to 5)
-        override suspend fun decide(id: Long, decision: String) = obj(); override suspend fun backup() = byteArrayOf(); override suspend fun operatorAlert(text: String) {}
+        override suspend fun decide(id: Long, decision: String) = obj(); override suspend fun backup() = byteArrayOf()
     }
 
     private fun owner(db: Store) { val t = randomToken(); db.prepareSetup(t); check(db.setup(t, "owner", password)) }

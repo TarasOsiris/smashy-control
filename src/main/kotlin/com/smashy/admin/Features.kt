@@ -57,7 +57,7 @@ class StandardModule(override val id:String,override val title:String):ProjectMo
     override fun describe(resource:JsonObject)=obj("id" to id,"title" to title,"domain" to resource.str("url"),"containers" to resource["containers"],"businessAdmin" to if(id=="table-tennis")"tennis" else null)
 }
 /** Uptime checks of public URLs come from the host through [Insights], which shares the incidents table this class alerts from. */
-class Features(val db:Store,val projects:ProjectControl,val bot:BotControl,val backups:Backups,val insights:Insights=Insights(db)) {
+class Features(val db:Store,val projects:ProjectControl,val bot:BotControl,val backups:Backups,val insights:Insights=Insights(db),val notifier:Notifier=Notifier.Off) {
     val modules=listOf(StandardModule("website","Website"),StandardModule("service","Service"),StandardModule("table-tennis","Table Tennis Bot")).associateBy{it.id}
     init {
         db.execute("CREATE TABLE IF NOT EXISTS project_modules(uuid TEXT PRIMARY KEY,type TEXT NOT NULL)")
@@ -124,7 +124,7 @@ class Features(val db:Store,val projects:ProjectControl,val bot:BotControl,val b
         }
         if(db.setting("monitor_alerts")!="off")for(incident in db.rows("SELECT * FROM incidents WHERE resolved=0 AND notified=0"))try {
             if(db.rows("SELECT id FROM incidents WHERE uuid=? AND notified>?",incident.str("uuid"),now-1800000).isNotEmpty())continue
-            bot.operatorAlert("Smashy Control: ${incident.str("detail")}. Open https://admin.smashyapps.com/#monitoring")
+            notifier.send("Smashy Control: ${incident.str("detail")}. Open https://admin.smashyapps.com/#monitoring")
             db.execute("UPDATE incidents SET notified=? WHERE id=?",now,incident.long("id"))
         }catch(_:Exception){}
         val cutoff=now-7*86400000L

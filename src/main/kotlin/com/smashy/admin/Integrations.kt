@@ -140,7 +140,28 @@ interface BotControl {
     suspend fun backup(): ByteArray
     suspend fun reply(id:Long,text:String) {throw IllegalArgumentException("Feedback replies are not connected")}
     suspend fun unlink(chatId:Long) {throw IllegalArgumentException("Profile management is not connected")}
-    suspend fun operatorAlert(text:String) {throw IllegalArgumentException("Operator alerts are not connected")}
+}
+
+/**
+ * The panel's own Telegram alerts (incidents, app alerts, the weekly digest), sent to the owner's chat through the
+ * owner's personal bot. Never through the table tennis bot: its administrators' chat is for the bot's players.
+ */
+fun interface Notifier {
+    suspend fun send(text: String)
+    companion object {
+        /** No bot configured: every send fails, so callers keep the alert for a later run. */
+        val Off = Notifier { throw IllegalStateException("Telegram alerts are not connected") }
+    }
+}
+
+/** Sends plain text with link previews off; [token] and [chat] come from ALERT_TELEGRAM_BOT_TOKEN and ALERT_TELEGRAM_CHAT_ID. */
+class TelegramNotifier(private val http: HttpClient, private val token: String, private val chat: String, private val api: String = "https://api.telegram.org") : Notifier {
+    override suspend fun send(text: String) {
+        require(text.isNotBlank() && text.length <= 4096)
+        val body = obj("chat_id" to chat, "text" to text, "link_preview_options" to obj("is_disabled" to true))
+        val response = http.post("${api.trimEnd('/')}/bot$token/sendMessage") { contentType(ContentType.Application.Json); setBody(body.toString()) }
+        if (response.status.value !in 200..299) throw UpstreamFailure("Telegram", response.status.value)
+    }
 }
 class TennisBot(private val remote: Remote) : BotControl {
     override suspend fun overview() = remote.json("/internal/admin/overview")
@@ -150,6 +171,5 @@ class TennisBot(private val remote: Remote) : BotControl {
     }
     override suspend fun reply(id:Long,text:String) {require(id>0 && text.isNotBlank() && text.length<=3500);remote.json("/internal/admin/feedback/$id/reply",HttpMethod.Post,obj("text" to text))}
     override suspend fun unlink(chatId:Long) {require(chatId>0);remote.json("/internal/admin/profiles/$chatId/unlink",HttpMethod.Post)}
-    override suspend fun operatorAlert(text:String) {remote.json("/internal/admin/operator-alert",HttpMethod.Post,obj("text" to text))}
     override suspend fun backup(): ByteArray = remote.response("/internal/admin/backup",HttpMethod.Post).readRawBytes()
 }

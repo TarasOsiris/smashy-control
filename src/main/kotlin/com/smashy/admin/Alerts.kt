@@ -13,13 +13,13 @@ import kotlin.math.abs
 import kotlin.math.roundToLong
 
 /**
- * Telegram alerts for app events and a weekly digest, sent to the table tennis bot's administrators through the same
- * operator alerts as incidents. Every run (each 10 minutes) asks each detector what is worth telling now (new or
+ * Telegram alerts for app events and a weekly digest, sent to the owner's chat through the panel's [Notifier], like
+ * incidents. Every run (each 10 minutes) asks each detector what is worth telling now (new or
  * escalating crashes, unusual failure days, store releases, stopped imports, refunds), each under a stable key;
  * app_alerts remembers the keys, so an alert goes out once. The first run, and runs while app alerts are off, only
  * remember what they find, so turning alerts on never floods Telegram with the past.
  */
-class Alerts(private val db: Store, private val log: AppLog, private val bot: BotControl, origin: String, private val clock: () -> Long = System::currentTimeMillis) {
+class Alerts(private val db: Store, private val log: AppLog, private val notifier: Notifier, origin: String, private val clock: () -> Long = System::currentTimeMillis) {
     /** One Telegram message; [key] stays the same across runs, so it is sent once. */
     class Alert(val key: String, val message: String)
     /** A source of alerts, given the time of the run. More (store reviews, uptime) are added to [detectors]. */
@@ -75,7 +75,7 @@ class Alerts(private val db: Store, private val log: AppLog, private val bot: Bo
                 if (!quiet) {
                     // Left unrecorded, an alert over the limit or one the bot could not take goes out on a later run.
                     if (down || sent >= PER_RUN) continue
-                    try { bot.operatorAlert(alert.message.take(MAX_MESSAGE)); sent++ }
+                    try { notifier.send(alert.message.take(MAX_MESSAGE)); sent++ }
                     catch (e: CancellationException) { throw e } catch (e: Exception) { logger.warn("App alert not sent ({})", e.javaClass.simpleName); down = true; continue }
                 }
                 db.execute("INSERT OR IGNORE INTO app_alerts(key,at,sent) VALUES(?,?,?)", alert.key, now, if (quiet) 0 else 1)
@@ -157,7 +157,7 @@ class Alerts(private val db: Store, private val log: AppLog, private val bot: Bo
         // Off, or the very first run: this week's digest is skipped rather than sent once it is turned on.
         if (baseline || db.setting("weekly_digest") == "off") { db.setting("weekly_digest_week", week); return }
         for ((n, message) in weekly(monday).withIndex()) {
-            try { bot.operatorAlert(message) } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            try { notifier.send(message) } catch (e: CancellationException) { throw e } catch (e: Exception) {
                 logger.warn("Weekly digest not sent ({})", e.javaClass.simpleName)
                 // Nothing out yet: the next run tries again. Once part of it is out the week counts as sent, so nothing repeats.
                 if (n == 0) return else continue

@@ -16,6 +16,8 @@ services:
       BOT_RESOURCE_UUID: ${BOT_RESOURCE_UUID:-jhm1k4lidqg7uwd1jue1twzb}
       BOT_ADMIN_URL: http://ranking-bot-jhm1k4lidqg7uwd1jue1twzb:8080
       BOT_ADMIN_TOKEN: ${BOT_ADMIN_TOKEN}
+      ALERT_TELEGRAM_BOT_TOKEN: ${ALERT_TELEGRAM_BOT_TOKEN}
+      ALERT_TELEGRAM_CHAT_ID: ${ALERT_TELEGRAM_CHAT_ID}
       JAVA_OPTS: "-Xms32m -Xmx256m"
     volumes:
       - admin-data:/data

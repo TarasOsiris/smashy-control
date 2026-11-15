@@ -78,7 +78,7 @@ export function MonitoringPage() {
         <CardHeader className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
           <div>
             <CardTitle className="flex items-center gap-2"><Bell className="size-4 shrink-0 text-muted-foreground" aria-hidden />Incidents and alerts</CardTitle>
-            <CardDescription>The bot’s administrators get each alert on Telegram once: new incidents, and app alerts for new crashes, unusual failure days, store releases, imports that stop and refunds. The weekly digest of every app goes out on Mondays after 08:00 UTC.</CardDescription>
+            <CardDescription>Your own Telegram bot sends you each alert once: new incidents, and app alerts for new crashes, unusual failure days, store releases, imports that stop and refunds. The weekly digest of every app goes out on Mondays after 08:00 UTC.</CardDescription>
           </div>
           <div className="flex shrink-0 flex-wrap gap-x-5 gap-y-2">
             {([["alerts", "Incident alerts"], ["appAlerts", "App alerts"], ["weeklyDigest", "Weekly digest"]] as const).map(([key, label]) => (
