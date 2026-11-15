@@ -11,7 +11,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { PlatformChip, StatusPill } from "@/components/chips"
-import { PlatformIcon } from "@/components/platform-icon"
+import { PlatformIcon, StoreIcon } from "@/components/platform-icon"
 import { GuideCard, HealthDetails, Screens, TypeBadge, useMark } from "./log"
 
 /* ---------- Headline figures ---------- */
@@ -73,7 +73,7 @@ function VersionCard({ v, app, open }: { v: VersionInfo; app: App; open: boolean
         <PlatformChip platform={v.platform} />
         {live && v.liveRelease && (
           <span className="live-badge inline-flex items-center gap-1.5 rounded-full bg-emerald-700 px-2.5 py-0.5 text-xs font-semibold text-white dark:bg-emerald-400 dark:text-emerald-950">
-            <span aria-hidden className="size-1.5 rounded-full bg-current" />Live on {LIVE_WHERE[v.liveRelease.store] ?? v.liveRelease.store}
+            <span aria-hidden className="size-1.5 rounded-full bg-current" />Live on <StoreIcon store={v.liveRelease.store} />{LIVE_WHERE[v.liveRelease.store] ?? v.liveRelease.store}
           </span>
         )}
         {v.stage === "next" && <StatusPill tone="ready">Next</StatusPill>}
@@ -88,7 +88,7 @@ function VersionCard({ v, app, open }: { v: VersionInfo; app: App; open: boolean
           const isLiveEntry = r.id === v.liveRelease?.id, shipped = live && !!r.build && r.build === v.shippedBuild && r.store !== "play"
           return (
             <span key={r.id} data-live-entry={isLiveEntry || undefined} className={cn("inline-flex items-center gap-1.5", isLiveEntry && "font-medium")}>
-              <span className={isLiveEntry ? "text-foreground" : "text-muted-foreground"}>{r.store === "play" ? TRACKS[r.track] ?? r.track : STORES[r.store] ?? r.store}{r.build && <span className="tabular-nums"> ({r.build})</span>}</span>
+              <span className={cn("inline-flex items-center gap-1", isLiveEntry ? "text-foreground" : "text-muted-foreground")}><StoreIcon store={r.store} />{r.store === "play" ? TRACKS[r.track] ?? r.track : STORES[r.store] ?? r.store}{r.build && <span className="tabular-nums"> ({r.build})</span>}</span>
               <StatusPill tone={statusTone(r.status, r)}>{statusLabel(r.status)}</StatusPill>
               {shipped && <span className="text-xs font-medium text-emerald-700 dark:text-emerald-300">shipped build</span>}
               {r.url && <a href={r.url} target="_blank" rel="noopener noreferrer" className="text-muted-foreground hover:text-foreground" aria-label="Open in the store console"><ExternalLink className="size-3.5" /></a>}
@@ -125,7 +125,7 @@ function VersionCard({ v, app, open }: { v: VersionInfo; app: App; open: boolean
             <ol className="mt-1.5 grid gap-1 text-xs">
               {v.events.map((e) => (
                 <li key={e.id} className="flex flex-wrap gap-x-2"><span className="w-32 shrink-0 tabular-nums text-muted-foreground">{e.dated === 1 ? time(e.at) : `≈ ${time(e.at)}`}</span>
-                  <span>{e.store === "play" ? TRACKS[e.track] ?? e.track : STORES[e.store] ?? e.store}{e.build && ` (${e.build})`}: {statusLabel(e.status)}</span></li>
+                  <span className="inline-flex items-center gap-1"><StoreIcon store={e.store} className="size-3" />{e.store === "play" ? TRACKS[e.track] ?? e.track : STORES[e.store] ?? e.store}{e.build && ` (${e.build})`}: {statusLabel(e.status)}</span></li>
               ))}
             </ol>
           </CollapsibleContent>

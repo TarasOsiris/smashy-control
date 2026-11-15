@@ -353,7 +353,6 @@ function CrashRow({ crash: c, version }: { crash: CrashLine; version: string }) 
 }
 
 function MilestoneRow({ e, app, perApp, last, data, analytics }: { e: MergedRelease; app?: App; perApp: boolean; last?: boolean; data: AppsData; analytics?: Analytics }) {
-  const StoreIcon = STORE_ICONS[e.store] ?? Tag
   return (
     <Row at={e.at} approx={approxTime(e)} node={Rocket} tint="bg-emerald-600 text-white ring-emerald-600" last={last} label="Release">
       <div className="release-hero rounded-xl border border-emerald-500/30 bg-gradient-to-r from-emerald-500/10 to-transparent px-3.5 py-3">
@@ -364,7 +363,7 @@ function MilestoneRow({ e, app, perApp, last, data, analytics }: { e: MergedRele
         <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
           <PhoneTime />
           {e.platforms.map((p) => <PlatformChip key={p} platform={p} />)}
-          <span className="inline-flex items-center gap-1"><StoreIcon className="size-3.5" />{STORES[e.store] ?? e.store}</span>
+          <span className="inline-flex items-center gap-1"><StoreIcon store={e.store} />{STORES[e.store] ?? e.store}</span>
           <ReleaseLink e={e} />
         </div>
         <HealthBlock e={e} app={app} data={data} analytics={analytics} />
@@ -412,7 +411,7 @@ function ProgressRow({ steps, app, perApp, last }: { steps: MergedRelease[]; app
     <Row at={e.at} approx={approxTime(e)} node={Icon} tint={tint} last={last} label={STORES[e.store] ?? e.store}>
       <article className="release-row pt-1">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <strong className="font-medium">{STORES[e.store] ?? e.store} {releaseWhat(e)}</strong>
+          <strong className="inline-flex items-center gap-1.5 font-medium"><StoreIcon store={e.store} className="size-4" />{STORES[e.store] ?? e.store} {releaseWhat(e)}</strong>
           {e.store === "play" && tracks.length > 0 && <span className="text-sm text-muted-foreground">{tracks.map((t) => TRACKS[t] ?? t).join(" · ")}</span>}
           <ReleaseLink e={e} />
         </div>

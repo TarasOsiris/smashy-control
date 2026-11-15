@@ -1,4 +1,4 @@
-import { Apple, CircleAlert, FlaskConical, FolderGit2, Globe, Package, Pencil, Play, Plus, RefreshCw, ScrollText, Star, Users } from "lucide-react"
+import { CircleAlert, FlaskConical, FolderGit2, Globe, Package, Pencil, Plus, RefreshCw, ScrollText, Star, Users } from "lucide-react"
 import { LOG_VIEWS, PLATFORM_ORDER, PLATFORMS, liveVersion, releaseLines, staleImports, timeline, type App, type AppsData, type LogView } from "@/lib/applog"
 import { relative } from "@/lib/format"
 import { useAnalytics, useAppsData, useCustomers, useRefreshAll } from "@/lib/queries"
@@ -11,6 +11,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { AppIcon } from "@/components/app-icon"
+import { AppStoreLogo, GooglePlayLogo } from "@/components/store-logos"
 import { PlatformChip } from "@/components/chips"
 import { PageHeader } from "@/components/page-header"
 import { useToast } from "@/components/toaster"
@@ -136,8 +137,8 @@ function AppDetail({ app, data }: { app: App; data: AppsData }) {
   const actions = (
     <>
       {app.website && <LinkButton url={app.website} label="Website" icon={<Globe />} />}
-      {app.appStore && <LinkButton url={app.appStore} label="App Store" icon={<Apple />} />}
-      {app.playStore && <LinkButton url={app.playStore} label="Google Play" icon={<Play />} />}
+      {app.appStore && <LinkButton url={app.appStore} label="App Store" icon={<AppStoreLogo />} />}
+      {app.playStore && <LinkButton url={app.playStore} label="Google Play" icon={<GooglePlayLogo />} />}
       {app.repos.map((r) => <LinkButton key={r} url={`https://github.com/${r}`} label={r} icon={<FolderGit2 />} text={r.split("/")[1]} />)}
       {fullAccess && <AppFormDialog app={app} trigger={<Button variant="outline" size="icon-sm" aria-label="Edit app"><Pencil /></Button>} />}
     </>

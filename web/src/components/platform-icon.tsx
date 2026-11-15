@@ -1,5 +1,6 @@
 import type { SVGProps } from "react"
-import { Apple, CreditCard, Globe, Laptop, ShoppingBag, SquareTerminal } from "lucide-react"
+import { Apple, CreditCard, Download, Globe, Laptop, Plane, ShoppingBag, SquareTerminal } from "lucide-react"
+import { AppStoreLogo, GooglePlayLogo } from "./store-logos"
 import { cn } from "@/lib/utils"
 
 /** Android's robot head (Lucide has no brand marks). */
@@ -29,10 +30,15 @@ export function PlatformIcon({ platform, className }: { platform: string; classN
   return Icon ? <Icon className={cn("size-3.5 shrink-0", className)} aria-hidden /> : null
 }
 
-/** A store's mark: Apple for the App Store and Mac App Store, the Android robot for Google Play, a card for web payments. */
+/**
+ * A store's mark, for RevenueCat stores (app_store, mac_app_store, play_store, …) and release stores (app_store, play,
+ * testflight, direct): the App Store and Google Play logos in color, a plane for TestFlight, a card for web payments.
+ */
 export function StoreIcon({ store, className }: { store: string; className?: string }) {
-  if (store === "app_store" || store === "mac_app_store") return <Apple className={cn("size-3.5 shrink-0", className)} aria-hidden />
-  if (store === "play_store") return <AndroidIcon className={cn("size-3.5 shrink-0", className)} />
+  if (store === "app_store" || store === "mac_app_store") return <AppStoreLogo className={cn("size-3.5 shrink-0", className)} />
+  if (store === "play_store" || store === "play") return <GooglePlayLogo className={cn("size-3.5 shrink-0", className)} />
+  if (store === "testflight") return <Plane className={cn("size-3.5 shrink-0", className)} aria-hidden />
+  if (store === "direct") return <Download className={cn("size-3.5 shrink-0", className)} aria-hidden />
   if (store === "amazon") return <ShoppingBag className={cn("size-3.5 shrink-0", className)} aria-hidden />
   return <CreditCard className={cn("size-3.5 shrink-0", className)} aria-hidden />
 }

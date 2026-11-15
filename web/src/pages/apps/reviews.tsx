@@ -66,7 +66,7 @@ export function ReviewsTab({ app }: { app: App }) {
               {r.body && <p className="mt-1 text-sm whitespace-pre-line">{r.body}</p>}
               <div className="mt-1 flex flex-wrap gap-x-3 text-xs text-muted-foreground">
                 <span className="inline-flex items-center gap-1"><Clock className="size-3 shrink-0" />{time(r.at)}</span>
-                <span className="inline-flex items-center gap-1"><StoreIcon store={r.store === "play" ? "play_store" : r.store} className="size-3" />{STORE[r.store] ?? r.store}</span>
+                <span className="inline-flex items-center gap-1"><StoreIcon store={r.store} className="size-3" />{STORE[r.store] ?? r.store}</span>
                 {r.territory && <span className="review-country">{flag(r.territory)} {countryName(r.territory)}</span>}
                 {!r.territory && r.language && <span className="review-language inline-flex items-center gap-1" title="Google Play gives the reviewer's language, not their country"><Languages className="size-3 shrink-0" />{languageName(r.language)}</span>}
                 {r.version && <span className="inline-flex items-center gap-1"><Tag className="size-3 shrink-0" />Version {r.version}</span>}
