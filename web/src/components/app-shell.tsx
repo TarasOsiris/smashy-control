@@ -12,12 +12,12 @@ import { BrandMark } from "./brand"
 import { PaddleIcon } from "./paddle-icon"
 import { ThemeToggle } from "./theme-toggle"
 import { CommandMenu } from "./command-menu"
+import { Breadcrumbs } from "./breadcrumbs"
 import { useToast } from "./toaster"
 
 export const PAGE_NAMES: Record<string, string> = {
   apps: "All apps", overview: "Overview", projects: "All projects", operations: "Operations", monitoring: "Monitoring", backups: "Backups", tennis: "Table Tennis Bot", settings: "Settings",
 }
-const SECTIONS: Record<string, string> = { apps: "Apps", overview: "Infrastructure", projects: "Infrastructure", operations: "Infrastructure", monitoring: "Infrastructure", backups: "Infrastructure", tennis: "Bots", settings: "Account" }
 const infra = [
   { page: "overview", label: "Overview", icon: Server }, { page: "projects", label: "All projects", icon: Layers }, { page: "operations", label: "Operations", icon: Workflow },
   { page: "monitoring", label: "Monitoring", icon: Activity }, { page: "backups", label: "Backups", icon: DatabaseBackup },
@@ -83,7 +83,6 @@ function AppSidebar() {
 }
 
 export function AppShell({ children }: { children: ReactNode }) {
-  const { page, params } = useRoute(), { data } = useAppsData()
   const [commandOpen, setCommandOpen] = useState(false)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -92,21 +91,14 @@ export function AppShell({ children }: { children: ReactNode }) {
     }
     document.addEventListener("keydown", onKey); return () => document.removeEventListener("keydown", onKey)
   }, [])
-  const app = page === "apps" && params.get("app") ? data?.apps.find((a) => a.slug === params.get("app")) : undefined
-  const crumb = app?.name ?? PAGE_NAMES[page] ?? "All apps"
-  useEffect(() => { document.title = `${crumb} — Smashy Control` }, [crumb])
   return (
     <SidebarProvider>
       <AppSidebar />
       <SidebarInset>
         <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center gap-2 border-b bg-background/80 px-4 backdrop-blur">
           <SidebarTrigger className="-ml-1" />
-          <Separator orientation="vertical" className="mr-1 data-[orientation=vertical]:h-4" />
-          <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-2 text-sm">
-            <span id="crumb-root" className="text-muted-foreground">{SECTIONS[page] ?? "Apps"}</span>
-            <span className="text-muted-foreground">/</span>
-            <span id="crumb" className="truncate font-medium">{crumb}</span>
-          </nav>
+          <Separator orientation="vertical" className="data-[orientation=vertical]:h-4" />
+          <Breadcrumbs />
           <div className="ml-auto flex items-center gap-1">
             <Button variant="outline" size="sm" className="hidden w-56 justify-start gap-2 text-muted-foreground sm:flex" onClick={() => setCommandOpen(true)}>
               <Search /> Search… <Kbd className="ml-auto">Ctrl K</Kbd>

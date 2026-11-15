@@ -198,6 +198,24 @@ describe("apps", () => {
     expect(calls.some((c) => c.path === "/api/security")).toBe(false)
   })
 
+  it("shows a clickable trail from all apps down to the open customer", async () => {
+    mockApi(routes())
+    await renderApp(`#apps?app=captions-bro&tab=customers&customer=${encodeURIComponent(SUBSCRIBER)}`)
+    const user = userEvent.setup()
+    const trail = await screen.findByRole("navigation", { name: "Breadcrumb" })
+    await waitFor(() => expect([...trail.querySelectorAll("a")].map((a) => a.textContent)).toEqual(["All apps", "Captions Bro", "Customers", "#e2348a"]))
+    expect(within(trail).getByRole("link", { name: "#e2348a" })).toHaveAttribute("aria-current", "page")
+    expect(document.title).toBe("#e2348a · Customers — Smashy Control")
+    await user.click(within(trail).getByRole("link", { name: "Customers" }))
+    expect(location.hash).toBe("#apps?app=captions-bro&tab=customers")
+    await user.click(within(trail).getByRole("link", { name: "Captions Bro" }))
+    expect(location.hash).toBe("#apps?app=captions-bro")
+    expect([...trail.querySelectorAll("a")].map((a) => a.textContent)).toEqual(["All apps", "Captions Bro"])
+    await renderApp("#projects?open=stopped")
+    const infra = await screen.findByRole("navigation", { name: "Breadcrumb" })
+    await waitFor(() => expect([...infra.querySelectorAll("a")].map((a) => a.textContent)).toEqual(["Overview", "All projects", "Legacy site"]))
+  })
+
   it("keeps the customer list's filter, sort and search in the URL, through a portrait and back", async () => {
     mockApi(routes())
     await renderApp("#apps?app=captions-bro&tab=customers&show=all&q=e2348a")
