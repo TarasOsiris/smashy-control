@@ -767,7 +767,7 @@ def sentry(state,now=None):
 PORTRAITS_EVERY=3600
 RC_DETAIL_EVERY=6*3600
 RC_DETAIL_BATCH=40
-RC_DISCOVERY_BATCH=200
+RC_DISCOVERY_BATCH=40
 PORTRAIT_LIMIT=5000
 # Raised when rc_detail keeps something new, so every cached customer is read again (RC_DETAIL_BATCH at a time).
 RC_DETAIL_VERSION=2
