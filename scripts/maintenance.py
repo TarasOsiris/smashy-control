@@ -908,7 +908,7 @@ def ph_people(key,project,owners):
   if c in out and EVENT_NAME.fullmatch(event):out[c]['top'].append([event,n,epoch_ms(last)])
  noise=', '.join(sql_text(e) for e in PH_NOISE)
  custom="toJSONString(arrayFilter(x -> NOT startsWith(x.1, '$'), JSONExtractKeysAndValuesRaw(properties)))"
- rows=q("SELECT "+who+", timestamp, event, "+text('$session_id')+", "+text('$app_version')+", "+text('$screen_name')+", "+custom+" "+scope+" AND event NOT IN ("+noise+") ORDER BY timestamp DESC LIMIT 400 BY customer LIMIT 50000")
+ rows=q("SELECT "+who+", timestamp, event, "+text('$session_id')+", "+text('$app_version')+", "+text('$screen_name')+", "+custom+", "+text('$os')+" "+scope+" AND event NOT IN ("+noise+") ORDER BY timestamp DESC LIMIT 400 BY customer LIMIT 50000")
  # Properties sent with most kinds of event (app version, build, distribution, ...) describe the app, not the action, and IDs
  # (session and request IDs) say nothing to a reader: both are left out.
  seen={};parsed=[]
@@ -919,10 +919,11 @@ def ph_people(key,project,owners):
   for k,_ in pairs:seen.setdefault(k,set()).add(row[2])
  kinds=len({row[2] for row in rows})
  context={k for k,events in seen.items() if len(events)>=max(4,0.6*kinds)}
- for (c,at,event,session,version,screen,_),pairs in zip(rows,parsed):
+ for row,pairs in zip(rows,parsed):
+  c,at,event,session,version,screen=row[:6];os_name=row[7] if len(row)>7 else ''
   if c not in out or not EVENT_NAME.fullmatch(event):continue
   detail={k[:40]:plain(v,80) for k,v in pairs if k not in context and not PRIVATE.match(k) and v not in (None,'') and not OPAQUE_ID.fullmatch(plain(v,80))}
-  out[c]['recent'].append([epoch_ms(at),event,session[:80],version[:40],screen[:80],dict(list(detail.items())[:8])])
+  out[c]['recent'].append([epoch_ms(at),event,session[:80],version[:40],screen[:80],dict(list(detail.items())[:8]),os_name[:30]])
  return out
 def sentry_pages(key,path,pages=10):
  """Rows of a paginated Sentry list, following its Link header."""

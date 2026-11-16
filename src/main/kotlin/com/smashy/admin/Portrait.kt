@@ -72,16 +72,38 @@ internal object Portrait {
     fun country(c: JsonObject) = c.child("posthog")?.child("properties")?.text("\$geoip_country_code") ?: c.child("revenuecat")?.text("country").orEmpty()
 
     private val platforms = mapOf("ios" to "iOS", "ipados" to "iPadOS", "android" to "Android", "macos" to "macOS", "uikitformac" to "Mac", "watchos" to "watchOS", "tvos" to "tvOS", "visionos" to "visionOS")
+    val platformLabels = linkedMapOf("ios" to "iOS", "android" to "Android", "mac" to "Mac", "windows" to "Windows", "linux" to "Linux", "web" to "Web", "other" to "Other", "unknown" to "Unknown platform")
+    fun normalizePlatform(raw: String?): String {
+        val value = raw.orEmpty().trim().lowercase().replace(Regex("[\\s_-]+"), "")
+        return when {
+            value in setOf("", "unknown", "null", "undefined") -> "unknown"
+            value in setOf("ios", "ipados", "iphone", "ipad") -> "ios"
+            value == "android" -> "android"
+            value in setOf("mac", "macos", "macosx", "osx", "darwin", "uikitformac", "maccatalyst") -> "mac"
+            value.startsWith("windows") -> "windows"
+            value == "linux" -> "linux"
+            value in setOf("web", "browser") -> "web"
+            else -> "other"
+        }
+    }
+    fun platform(c: JsonObject): String {
+        val ph = c.child("posthog"); val rc = c.child("revenuecat")
+        val p = normalizePlatform(ph?.text("os") ?: ph?.child("properties")?.text("\$os")); val r = normalizePlatform(rc?.text("platform"))
+        val (first, second) = if ((ph?.long("lastSeen") ?: 0) >= (rc?.long("lastSeen") ?: 0)) p to r else r to p
+        return if (first == "unknown") second else first
+    }
     /**
      * The app version and system they use now, from whichever of PostHog and RevenueCat saw them last: someone who stopped
      * sending PostHog events (or switched devices) can be on a newer version in RevenueCat.
      */
     fun usesNow(c: JsonObject): Pair<String?, String?> {
         val p = c.child("posthog"); val rc = c.child("revenuecat")
-        val ph = p?.text("appVersion") to p?.text("os")?.let { "$it ${p.str("osVersion")}".trim() }
+        val os = p?.text("os") ?: p?.child("properties")?.text("\$os")
+        val ph = p?.text("appVersion") to os?.let { "$it ${p?.str("osVersion").orEmpty()}".trim() }
         val r = rc?.text("appVersion") to rc?.text("platform")?.let { "${platforms[it.lowercase()] ?: it} ${Regex("\\d+(\\.\\d+)*").find(rc.str("platformVersion"))?.value.orEmpty()}".trim() }
         val (first, second) = if ((rc?.long("lastSeen") ?: 0) > (p?.long("lastSeen") ?: 0)) r to ph else ph to r
-        return (first.first ?: second.first) to (first.second ?: second.second)
+        val same = os == null || rc?.text("platform") == null || normalizePlatform(os) == normalizePlatform(rc.str("platform"))
+        return (first.first ?: second.first.takeIf { same }) to (first.second ?: second.second)
     }
     /** Who the customer is, when the app told RevenueCat: name, email and phone (null when it didn't). */
     data class Contact(val name: String?, val email: String?, val phone: String?)
@@ -136,11 +158,11 @@ internal object Portrait {
     }
     fun notable(event: String) = event !in quiet
 
-    /** One PostHog event: [time, event, session ID, app version, screen, properties]. */
-    private class Event(val at: Long, val name: String, val session: String, val version: String, val screen: String, val props: JsonObject?)
+    /** One PostHog event: [time, event, session ID, app version, screen, properties, optional OS]. */
+    private class Event(val at: Long, val name: String, val session: String, val version: String, val screen: String, val props: JsonObject?, val platform: String)
     private fun events(recent: JsonArray?) = recent.orEmpty().mapNotNull { it as? JsonArray }.filter { it.size >= 5 }.map { e ->
         Event(e[0].jsonPrimitive.longOrNull ?: 0L, e[1].jsonPrimitive.content, e[2].jsonPrimitive.contentOrNull.orEmpty(), e[3].jsonPrimitive.contentOrNull.orEmpty(),
-            e[4].jsonPrimitive.contentOrNull.orEmpty(), e.getOrNull(5) as? JsonObject)
+            e[4].jsonPrimitive.contentOrNull.orEmpty(), e.getOrNull(5) as? JsonObject, (e.getOrNull(6) as? JsonPrimitive)?.contentOrNull.orEmpty())
     }
     private fun clock(ms: Long) = Instant.ofEpochMilli(ms).atOffset(ZoneOffset.UTC).toLocalTime().withNano(0).toString()
 
@@ -150,12 +172,12 @@ internal object Portrait {
      * row become one step ("Tool used ×12"), with up to four of its properties.
      */
     fun sessions(recent: JsonArray?, limit: Int, maxSteps: Int = 60): List<JsonObject> {
-        class Session(val start: Long) { var end = start; var version = ""; val events = mutableListOf<Event>() }
+        class Session(val start: Long) { var end = start; var version = ""; var platform = ""; val events = mutableListOf<Event>() }
         val byId = linkedMapOf<String, Session>(); val loose = mutableListOf<Session>()
         for (e in events(recent).sortedBy { it.at }) {
             val s = (if (e.session.isNotEmpty()) byId[e.session] else (byId.values + loose).firstOrNull { e.at >= it.start && e.at <= it.end + 30 * 60_000 })
                 ?: Session(e.at).also { if (e.session.isNotEmpty()) byId[e.session] = it else loose += it }
-            s.events += e; s.end = maxOf(s.end, e.at); if (e.version.isNotEmpty()) s.version = e.version
+            s.events += e; s.end = maxOf(s.end, e.at); if (e.version.isNotEmpty()) s.version = e.version; if (e.platform.isNotEmpty()) s.platform = e.platform
         }
         return (byId.values + loose).sortedByDescending { it.start }.take(limit).map { s ->
             val screens = mutableListOf<String>()
@@ -166,7 +188,7 @@ internal object Portrait {
                 if (last != null && last.first.name == e.name && last.third == (if (e.name == "\$screen") e.screen else last.third)) steps[steps.size - 1] = Triple(last.first, last.second + 1, last.third)
                 else steps += Triple(e, 1, if (e.name == "\$screen") e.screen else "")
             }
-            o("start" to iso(s.start), "minutes" to ((s.end - s.start) / 60_000).takeIf { it > 0 }, "version" to s.version.ifEmpty { null }, "events" to s.events.size,
+            o("start" to iso(s.start), "minutes" to ((s.end - s.start) / 60_000).takeIf { it > 0 }, "version" to s.version.ifEmpty { null }, "platform" to s.platform.takeIf { it.isNotEmpty() }?.let { platformLabels[normalizePlatform(it)] }, "events" to s.events.size,
                 "failures" to s.events.count { failure.containsMatchIn(it.name) }.takeIf { it > 0 }, "screens" to screens.take(15),
                 "steps" to steps.take(maxSteps).map { (e, n, screen) ->
                     val detail = e.props?.entries?.take(4)?.joinToString(" · ") { (k, v) -> "${k.replace('_', ' ')}: ${(v as? JsonPrimitive)?.contentOrNull ?: v}" }.orEmpty()

@@ -392,6 +392,23 @@ class McpTest {
             val ios = overview["platforms"]!!.jsonArray.map { it.jsonObject }.first { it.str("platform") == "ios" }
             assertEquals("1.11", ios["live"]!!.jsonObject.str("version")); assertEquals("1.12", ios["next"]!!.jsonObject.str("version"))
             assertEquals(2L, overview["testing"]!!.jsonObject.long("toCheck")); assertEquals(1L, overview["customers"]!!.jsonObject.long("atRisk"))
+            log.importPortraits(obj("app" to app, "project" to "proj1234567", "customers" to listOf(
+                obj("id" to "android", "status" to "free", "spent" to 0, "revenuecat" to obj("platform" to "iOS", "lastSeen" to now - hour, "appVersion" to "1.0"),
+                    "posthog" to obj("os" to "Android", "lastSeen" to now, "recent" to listOf(listOf(now, "opened", "s1", "2.0", "Home", obj(), "Android")))),
+                obj("id" to "mac", "status" to "free", "spent" to 0, "revenuecat" to obj("platform" to "uikitformac", "lastSeen" to now)),
+                obj("id" to "ipad", "status" to "free", "spent" to 0, "revenuecat" to obj("platform" to "iPadOS", "lastSeen" to now)))))
+            val android = call("list_customers", obj("app" to "captions-bro", "platform" to "android"))
+            assertEquals(listOf("android"), android["customers"]!!.jsonArray.map { it.jsonObject.str("id") })
+            assertEquals(1, android["summary"]!!.jsonObject.long("customers")); assertEquals(0, android["summary"]!!.jsonObject.long("paying"))
+            assertEquals("Android", android["customers"]!!.jsonArray[0].jsonObject.str("platform"))
+            assertEquals("Android", android["summary"]!!.jsonObject["byPlatform"]!!.jsonArray[0].jsonObject.str("label"))
+            assertEquals("mac", call("list_customers", obj("app" to "captions-bro", "platform" to "mac"))["customers"]!!.jsonArray[0].jsonObject.str("id"))
+            assertEquals("ipad", call("list_customers", obj("app" to "captions-bro", "platform" to "ios"))["customers"]!!.jsonArray[0].jsonObject.str("id"))
+            val androidPortrait = call("get_customer", obj("app" to "captions-bro", "customer" to "android"))
+            assertEquals("Android", androidPortrait.str("platform"))
+            assertEquals("Android", androidPortrait["sessions"]!!.jsonArray[0].jsonObject.str("platform"))
+            assertEquals("Android", androidPortrait["latestEvents"]!!.jsonArray[0].jsonObject.str("platform"))
+            assertEquals("unknown", Portrait.normalizePlatform("")); assertEquals("mac", Portrait.normalizePlatform("Mac OS X"))
         }
     }
 

@@ -614,9 +614,9 @@ class AppLog(private val db: Store) {
     private fun portrait(row: JsonObject, full: Boolean) = obj(
         "id" to row.str("customer"), "status" to row.str("status"), "spent" to row["spent"], "updated" to row.long("updated"), "revenuecat" to parsed(row, "revenuecat"),
         // The list needs no event trail, top events or daily errors, and of the person properties only the Apple Search Ads
-        // attribution (asa_*); a single portrait has everything.
+        // attribution (asa_*) and OS fallback; a single portrait has everything.
         "posthog" to parsed(row, "posthog")?.let { p ->
-            if (full) p else JsonObject(p.filterKeys { it !in setOf("recent", "properties", "top") } + ("properties" to JsonObject((p["properties"] as? JsonObject).orEmpty().filterKeys { it.startsWith("asa_") })))
+            if (full) p else JsonObject(p.filterKeys { it !in setOf("recent", "properties", "top") } + ("properties" to JsonObject((p["properties"] as? JsonObject).orEmpty().filterKeys { it.startsWith("asa_") || it == "\$os" })))
         },
         "sentry" to parsed(row, "sentry")?.let { if (full) it else JsonObject(it.filterKeys { k -> k != "days" }) },
     )

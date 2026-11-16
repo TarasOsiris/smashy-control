@@ -424,7 +424,7 @@ class PortraitImportTest(unittest.TestCase):
         if 'LIMIT 400 BY customer' in sql:
             self.assertIn("'Application Opened'",sql)
             props=lambda **kw:json.dumps([[k,json.dumps(v)] for k,v in {'app_build':'27',**kw}.items()])
-            return [[c,'2026-11-13T10:00:0%dZ'%i,e,'s1','1.11','Export',props(**extra)] for i,(e,extra) in enumerate([('export_started',{'format':'mp4','request_id':'0e0db1c9c6184192bdcd134242145d18'}),('export_failed',{'reason':'disk_full','email':'x@y.z'}),('share_tapped',{}),('project_opened',{}),('paywall_viewed',{})])]
+            return [[c,'2026-11-13T10:00:0%dZ'%i,e,'s1','1.11','Export',props(**extra),'iOS'] for i,(e,extra) in enumerate([('export_started',{'format':'mp4','request_id':'0e0db1c9c6184192bdcd134242145d18'}),('export_failed',{'reason':'disk_full','email':'x@y.z'}),('share_tapped',{}),('project_opened',{}),('paywall_viewed',{})])]
         raise AssertionError(sql)
     def sentry_pages(self,key,path,pages=10):
         self.assertIn('project=31',path)
@@ -463,6 +463,7 @@ class PortraitImportTest(unittest.TestCase):
         self.assertEqual((rc['aliases'],rc['entitlements'],rc['country'],rc['appVersion']),([self.OLD],['Pro'],'UA','1.11'))
         self.assertEqual([x['product'] for x in rc['subscriptions']],['Captions Bro Yearly']);self.assertEqual(rc['subscriptions'][0]['usd'],19.99)
         ph=a['posthog']
+        self.assertEqual(ph['recent'][0][6],'iOS')
         # The PostHog person is found through the customer's other RevenueCat ID.
         self.assertEqual(ph['persons'],['9c8817f3-e912-5613-bc9f-424afd9980a9'])
         self.assertEqual((ph['events'],ph['days'],ph['sessions'],ph['device'],ph['firstVersion'],ph['firstSeen']),(50,3,4,'iPhone15,4','1.10',1793527200000))

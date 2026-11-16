@@ -8,8 +8,8 @@ const platformTint: Record<string, string> = {
   mac: "bg-violet-500/10 text-violet-700 ring-violet-500/20 dark:text-violet-300",
   android: "bg-emerald-500/10 text-emerald-700 ring-emerald-500/20 dark:text-emerald-300",
 }
-export function PlatformChip({ platform }: { platform: string }) {
-  return <span className={cn("inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium ring-1 ring-inset", platformTint[platform] ?? "bg-muted text-muted-foreground ring-border")}><PlatformIcon platform={platform} className="size-3" />{PLATFORMS[platform] ?? platform}</span>
+export function PlatformChip({ platform, label }: { platform: string; label?: string }) {
+  return <span className={cn("inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium ring-1 ring-inset", platformTint[platform] ?? "bg-muted text-muted-foreground ring-border")}><PlatformIcon platform={platform} className="size-3" />{label ?? PLATFORMS[platform] ?? platform}</span>
 }
 
 const toneTint: Record<Tone, string> = {

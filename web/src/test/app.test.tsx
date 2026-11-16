@@ -287,6 +287,39 @@ describe("apps", () => {
     expect(screen.getByRole("radio", { name: "Non-paying 4" })).toHaveAttribute("aria-checked", "true")
   })
 
+  it("filters customers and summaries by platform, uses the latest OS, and keeps the platform through a portrait", async () => {
+    const standard = routes(), list = customers(), sample = list.customers[1]
+    const android = { ...sample, id: "android-user", posthog: { ...sample.posthog!, os: "Android", lastSeen: Date.now() + 1000 }, spent: 0 }
+    const mac = { ...sample, id: "mac-user", posthog: null, revenuecat: { ...sample.revenuecat, platform: "uikitformac" }, spent: 0 }
+    const unknown = { ...mac, id: "unknown-user", revenuecat: { ...mac.revenuecat, platform: "" } }
+    mockApi((path) => {
+      if (path.startsWith("/api/customers?")) return { ...list, customers: [...list.customers, android, mac, unknown] }
+      if (path.startsWith("/api/customer?")) return { customer: android, events: [], links: list.links }
+      return standard(path)
+    })
+    await renderApp("#apps?app=captions-bro&tab=customers&show=all&platform=android")
+    const user = userEvent.setup()
+    const platforms = await screen.findByRole("radiogroup", { name: "Customer platform" })
+    expect(within(platforms).getByRole("radio", { name: "Android 1" })).toHaveAttribute("aria-checked", "true")
+    await waitFor(() => expect(document.querySelectorAll(".customer-item")).toHaveLength(1))
+    expect(document.querySelector('.customer-list [aria-label="Platform: Android"]')).not.toBeNull()
+    expect(document.querySelector(".customers-tab .stat")).toHaveTextContent("Customers who paid0")
+    await user.click(document.querySelector('[data-customer="android-user"]') as HTMLElement)
+    await waitFor(() => expect(document.querySelector(".customer-portrait")).not.toBeNull())
+    expect(document.querySelector('.customer-portrait [aria-label="Platform: Android"]')).not.toBeNull()
+    await user.click(screen.getByRole("link", { name: /All customers/ }))
+    expect(location.hash).toContain("platform=android")
+    await user.click(screen.getByRole("radio", { name: "Mac 1" }))
+    expect(location.hash).toContain("platform=mac")
+    expect(document.querySelector('[data-customer="mac-user"]')).not.toBeNull()
+    expect(document.querySelectorAll(".customer-item")).toHaveLength(1)
+    await user.click(screen.getByRole("radio", { name: "Unknown platform 1" }))
+    expect(document.querySelector('[data-customer="unknown-user"]')).not.toBeNull()
+    await user.click(screen.getByRole("radio", { name: "All platforms 7" }))
+    expect(location.hash).not.toContain("platform=")
+    expect(document.querySelectorAll(".customer-item")).toHaveLength(7)
+  })
+
   it("shows an app's customers and a portrait of each from RevenueCat, PostHog and Sentry", async () => {
     const calls = mockApi(routes())
     await renderApp("#apps?app=captions-bro&tab=customers")

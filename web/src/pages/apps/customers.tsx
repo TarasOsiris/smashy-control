@@ -8,7 +8,7 @@ import {
 import { api, ApiError } from "@/lib/api"
 import { customerName, customerUrl, productName, type App, type CustomerEvent } from "@/lib/applog"
 import {
-  acquisition, activitySeries, breakdown, currentPlan, customerState, deviceName, eventLabel, firstSeen, isPaying, journey, lastActive, overview, platformName, posthogCustomerLink, sentryCustomerLink, sentryIssueLink, shortDate, utcDay,
+  acquisition, activitySeries, breakdown, currentPlan, customerState, deviceName, eventLabel, firstSeen, isPaying, journey, lastActive, overview, CUSTOMER_PLATFORMS, customerPlatform, normalizePlatform, type CustomerPlatform, posthogCustomerLink, sentryCustomerLink, sentryIssueLink, shortDate, utcDay,
   type Customer, type CustomerIssue, type CustomerLinks, type JourneyItem, type Session, atRisk, contact, grantEnds, isGrant, place, readAnalysis, usesNow, type AnalysisAction, type AnalysisSection, type CustomerAnalysis, type Finding, type FindingTone } from "@/lib/customers"
 import { clock, dateTime, dayLabel, money, number, plural, relative, time } from "@/lib/format"
 import { AdsSection } from "./reviews"
@@ -24,8 +24,8 @@ import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
-import { StatusPill } from "@/components/chips"
-import { StoreIcon } from "@/components/platform-icon"
+import { PlatformChip, StatusPill } from "@/components/chips"
+import { PlatformIcon, StoreIcon } from "@/components/platform-icon"
 import { useToast } from "@/components/toaster"
 import { countryName, CUSTOMER, flag, Hint, Price, RC_STORES } from "./log"
 
@@ -195,26 +195,30 @@ function Meta({ icon: Icon, children }: { icon: LucideIcon; children: ReactNode 
   return <span className="inline-flex items-center gap-1"><Icon className="size-3.5 shrink-0" aria-hidden />{children}</span>
 }
 
+function CustomerPlatformBadge({ platform }: { platform: CustomerPlatform }) {
+  return <span aria-label={`Platform: ${CUSTOMER_PLATFORMS[platform]}`}><PlatformChip platform={platform} label={CUSTOMER_PLATFORMS[platform]} /></span>
+}
+
 function CustomerRow({ app, c }: { app: App; c: Customer }) {
   const state = customerState(c), plan = currentPlan(c), rc = c.revenuecat, buy = rc?.purchases?.[0]
   const product = productName(plan?.product || buy?.product || "", app.name), store = plan?.store || buy?.store || ""
   const country = rc?.country || ""
-  const seen = lastActive(c), risk = atRisk(c), who = contact(c), route = useRoute()
+  const seen = lastActive(c), risk = atRisk(c), who = contact(c), route = useRoute(), now = usesNow(c), platform = customerPlatform(c)
   return (
     <li>
-      <a href={hrefWith({ customer: c.id }, route)} data-customer={c.id} className="customer-item grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-4 py-3 transition-colors hover:bg-muted/40 md:grid-cols-[minmax(0,1fr)_6rem_6rem_5.5rem]">
+      <a href={hrefWith({ customer: c.id }, route)} data-customer={c.id} data-platform={platform} className="customer-item grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-4 py-3 transition-colors hover:bg-muted/40 md:grid-cols-[minmax(0,1fr)_6rem_6rem_5.5rem]">
         <span className="min-w-0">
           <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="text-base leading-none" title={country ? countryName(country) : undefined}>{flag(country) || <User className="size-4 text-muted-foreground" />}</span>
             {who.name ? <><span className="customer-name text-sm font-medium">{who.name}</span><span className="font-mono text-xs text-muted-foreground">{customerName(c.id)}</span></>
               : <span className="font-mono text-sm font-medium">{customerName(c.id)}</span>}
             <StatusPill tone={state.tone}>{state.label}</StatusPill>
-            <SourceBadge c={c} />
+            <CustomerPlatformBadge platform={platform} /><SourceBadge c={c} />
           </span>
           <span className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
             {product && <Meta icon={plan ? Repeat : Package}>{product}</Meta>}
             {store && <span className="inline-flex items-center gap-1"><StoreIcon store={store} />{RC_STORES[store] ?? store}</span>}
-            {rc?.platform && <Meta icon={Smartphone}>{platformName(rc.platform)}{rc.appVersion && ` · ${rc.appVersion}`}</Meta>}
+            {now.version && <Meta icon={Tag}>version {now.version}</Meta>}
             {state.note && <Meta icon={CalendarClock}>{state.note}</Meta>}
             {risk && <span className="at-risk inline-flex items-center gap-1 font-medium text-amber-700 dark:text-amber-300"><TriangleAlert className="size-3.5 shrink-0" />{risk.reason}{risk.monthly > 0 && ` · ${money(risk.monthly, "USD")}/month`}</span>}
             <ErrorBadge c={c} />
@@ -271,6 +275,7 @@ export function CustomersTab({ app }: { app: App }) {
   const { params } = useRoute(), selected = params.get("customer")
   const query = useCustomers(app.id)
   // The list's filter, sort and search live in the address, so a link (and the way back from a portrait) keeps them.
+  const [platform, setPlatform] = useParam("platform", "all", ["all", ...Object.keys(CUSTOMER_PLATFORMS)])
   const [filter, setFilter] = useParam<Filter>("show", "paying", FILTERS), [sort, setSort] = useParam<Sort>("sort", "spent", Object.keys(SORTS) as Sort[]), [search, setSearch] = useParam<string>("q", "")
   if (selected) return <CustomerPortrait app={app} id={selected} />
   if (!query.data) {
@@ -282,18 +287,28 @@ export function CustomersTab({ app }: { app: App }) {
     <Empty className="border"><EmptyHeader><EmptyTitle>No customers imported yet</EmptyTitle>
       <EmptyDescription>The host collects all RevenueCat customers hourly, including free users, with their activity from PostHog and errors from Sentry.</EmptyDescription></EmptyHeader></Empty>
   )
+  const scoped = customers.filter((c) => platform === "all" || customerPlatform(c) === platform)
   const needle = search.trim().toLowerCase()
   // At-risk customers read soonest-ending first, whatever the sort says.
   const soonest = (a: Customer, b: Customer) => (atRisk(a)?.ends || Infinity) - (atRisk(b)?.ends || Infinity)
   const found = (c: Customer) => [c.id, customerName(c.id), contact(c).name, contact(c).email].some((x) => x.toLowerCase().includes(needle))
-  const shown = customers.filter((c) => matches(c, filter) && (!needle || found(c))).sort(filter === "risk" ? soonest : SORTS[sort][1])
-  const count = (f: Filter) => customers.filter((c) => matches(c, f)).length
+  const shown = scoped.filter((c) => matches(c, filter) && (!needle || found(c))).sort(filter === "risk" ? soonest : SORTS[sort][1])
+  const count = (f: Filter) => scoped.filter((c) => matches(c, f)).length
   return (
     <div className="customers-tab">
       <LinkNote links={links} app={app} />
       {!!links.pending && <p className="mb-3 text-sm text-muted-foreground">{number(customers.length)} of {number(links.discovered ?? customers.length + links.pending)} customers imported. {plural(links.pending, "customer")} are waiting for their billing history to be checked. The customer list updates as the import progresses.</p>}
-      <Overview list={customers} />
-      <AdsSection app={app} />
+      <div className="mb-4 space-y-1.5">
+        <ToggleGroup type="single" variant="outline" size="sm" value={platform} onValueChange={(v) => v && setPlatform(v)} aria-label="Customer platform" className="flex flex-wrap justify-start">
+          <ToggleGroupItem value="all"><MonitorSmartphone />All platforms {number(customers.length)}</ToggleGroupItem>
+          {(Object.keys(CUSTOMER_PLATFORMS) as CustomerPlatform[]).filter((p) => ["ios", "android", "mac"].includes(p) || p === platform || customers.some((c) => customerPlatform(c) === p)).map((p) => (
+            <ToggleGroupItem key={p} value={p}><PlatformIcon platform={p} />{CUSTOMER_PLATFORMS[p]} {number(customers.filter((c) => customerPlatform(c) === p).length)}</ToggleGroupItem>
+          ))}
+        </ToggleGroup>
+        <p className="text-xs text-muted-foreground">Last seen platform. Summary figures and customer counts below follow this selection.</p>
+      </div>
+      <Overview list={scoped} />
+      {platform === "all" && <AdsSection app={app} />}
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <ToggleGroup type="single" variant="outline" size="sm" value={filter} onValueChange={(v) => v && setFilter(v as Filter)} aria-label="Show">
           <ToggleGroupItem value="paying"><CircleDollarSign />Paying {count("paying")}</ToggleGroupItem>
@@ -301,7 +316,7 @@ export function CustomersTab({ app }: { app: App }) {
           <ToggleGroupItem value="risk"><TriangleAlert />At risk {count("risk")}</ToggleGroupItem>
           <ToggleGroupItem value="trials"><Hourglass />Trials {count("trials")}</ToggleGroupItem>
           <ToggleGroupItem value="lapsed"><UserMinus />Lapsed {count("lapsed")}</ToggleGroupItem>
-          <ToggleGroupItem value="all"><Users />All {customers.length}</ToggleGroupItem>
+          <ToggleGroupItem value="all"><Users />All {scoped.length}</ToggleGroupItem>
         </ToggleGroup>
         <Select value={sort} onValueChange={(v) => setSort(v as Sort)} disabled={filter === "risk"}>
           <SelectTrigger size="sm" aria-label="Sort"><ArrowDownWideNarrow className="text-muted-foreground" /><SelectValue /></SelectTrigger>
@@ -416,6 +431,7 @@ function IssueLine({ issue, customer, count }: { issue: CustomerIssue; customer:
         <span className="block break-words">{issue.title || "Untitled issue"}</span>
         <span className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-muted-foreground">
           <span className={cn(crash && "font-medium text-destructive")}>{kind}</span>
+          <CustomerPlatformBadge platform={normalizePlatform(issue.platform)} />
           <span>{plural(count ?? issue.events, "time")}</span>
           {!!issue.versions?.length && <span>in {issue.versions.join(", ")}</span>}
           {count === undefined && <span>last {relative(issue.lastSeen)}</span>}
@@ -441,10 +457,11 @@ function Device({ c }: { c: Customer }) {
   const p = c.posthog, rc = c.revenuecat, props = p?.properties ?? {}
   const where = place(props.$geoip_city_name, props.$geoip_subdivision_1_name, props.$geoip_country_name || (rc?.country ? countryName(rc.country) : "")), now = usesNow(c)
   return (
-    <Section title="Device and app" icon={Smartphone}>
+    <Section title="Device and app" icon={MonitorSmartphone}>
       <Facts rows={[
         ["Location", where ? <>{flag(props.$geoip_country_code || rc?.country || "")} {where}</> : "", MapPin],
         ["Time zone", props.$geoip_time_zone ?? "", Clock],
+        ["Last seen platform", <CustomerPlatformBadge platform={customerPlatform(c)} />, MonitorSmartphone],
         ["Device", deviceName(p?.device, p?.os), Smartphone],
         ["System", now.system, Cpu],
         ["App version", now.version, Tag],
@@ -490,6 +507,7 @@ function SessionItem({ s }: { s: Session }) {
         <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
           <b className="font-medium">Used the app{minutes >= 1 ? ` for ${minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`}` : ""}</b>
           <span className="text-xs text-muted-foreground">{plural(s.events.length, "event")}{s.version && ` · ${s.version}`}</span>
+          {s.platform && <CustomerPlatformBadge platform={normalizePlatform(s.platform)} />}
           {s.failures > 0 && <span className="inline-flex items-center gap-1 text-xs text-destructive"><TriangleAlert className="size-3.5" />{plural(s.failures, "failure")}</span>}
           <ChevronDown className={cn("size-3.5 text-muted-foreground transition-transform", open && "rotate-180")} />
         </span>
@@ -529,7 +547,7 @@ function JourneyRow({ x, customer }: { x: JourneyItem; customer: string }) {
       <li className="flex gap-3">
         <span className="w-12 shrink-0 pt-0.5 text-xs tabular-nums text-muted-foreground">{clock(x.at)}</span>
         <span className={cn("grid size-6 shrink-0 place-items-center rounded-full ring-1 ring-inset", tint)}><Icon className="size-3.5" /></span>
-        <span className="flex min-w-0 flex-wrap items-center gap-x-2 pt-0.5"><b className="font-medium">{label}</b><span className="text-muted-foreground">{x.event.product}</span><Price c={x.event} /></span>
+        <span className="flex min-w-0 flex-wrap items-center gap-x-2 pt-0.5"><b className="font-medium">{label}</b><span className="inline-flex items-center gap-1 text-muted-foreground"><StoreIcon store={x.event.store} />{RC_STORES[x.event.store] ?? x.event.store}</span><span className="text-muted-foreground">{x.event.product}</span><Price c={x.event} /></span>
       </li>
     )
   }
@@ -738,6 +756,7 @@ function CustomerPortrait({ app, id }: { app: App; id: string }) {
             {who.name ? <><h2 className="customer-name text-xl font-semibold">{who.name}</h2><span className="font-mono text-sm text-muted-foreground">{customerName(c.id)}</span></>
               : <h2 className="font-mono text-xl font-semibold">{customerName(c.id)}</h2>}
             <StatusPill tone={state.tone}>{state.label}</StatusPill>
+            <CustomerPlatformBadge platform={customerPlatform(c)} />
             {state.note && <span className="text-sm text-muted-foreground">{state.note}</span>}
           </div>
           <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-sm text-muted-foreground">

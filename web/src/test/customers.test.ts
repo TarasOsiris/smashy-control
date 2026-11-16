@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { acquisition, activitySeries, atRisk, breakdown, contact, customerState, readAnalysis, eventLabel, firstSeen, journey, overview, place, usesNow, sentryCustomerLink, sentryIssueLink, sessionsOf, type Customer, type RecentEvent } from "@/lib/customers"
+import { acquisition, activitySeries, atRisk, breakdown, contact, customerPlatform, normalizePlatform, customerState, readAnalysis, eventLabel, firstSeen, journey, overview, place, usesNow, sentryCustomerLink, sentryIssueLink, sessionsOf, type Customer, type RecentEvent } from "@/lib/customers"
 import type { CustomerEvent } from "@/lib/applog"
 
 const D = 86400000, NOW = Date.UTC(2026, 10, 14, 15)
@@ -51,6 +51,23 @@ describe("contact", () => {
 })
 
 describe("what they use now", () => {
+  it("normalizes Apple and Android names without inferring a platform from a purchase", () => {
+    for (const p of ["Mac OS X", "macOS", "Mac", "uikitformac", "Mac Catalyst", "darwin"]) expect(normalizePlatform(p)).toBe("mac")
+    for (const p of ["iOS", "iPadOS", "iPhone", "iPad"]) expect(normalizePlatform(p)).toBe("ios")
+    expect(normalizePlatform("Android")).toBe("android")
+    expect(normalizePlatform("")).toBe("unknown")
+    expect(normalizePlatform("visionOS")).toBe("other")
+    expect(customerPlatform(customer({}, { platform: "", subscriptions: [sub({ store: "app_store" })] }))).toBe("unknown")
+  })
+  it("uses the latest observed platform and falls back when that observation has no OS", () => {
+    const ph = { firstSeen: NOW - D, lastSeen: NOW, events: 1, days: 1, sessions: 1, os: "Android", appVersion: "2.0" }
+    expect(customerPlatform(customer({ posthog: ph }))).toBe("android")
+    expect(customerPlatform(customer({ posthog: { ...ph, os: "" } }))).toBe("ios")
+    expect(customerPlatform(customer({ posthog: ph }, { platform: "uikitformac", lastSeen: NOW + D }))).toBe("mac")
+    expect(usesNow(customer({ posthog: { ...ph, appVersion: "" } }))).toEqual({ system: "Android", version: "" })
+    const [session] = sessionsOf([[NOW, "opened", "s1", "2.0", "Home", {}, "Android"]])
+    expect(session.platform).toBe("Android")
+  })
   it("takes the app version and system from whichever source saw them last", () => {
     const ph = { firstSeen: NOW - 30 * D, lastSeen: NOW - 20 * D, events: 1, days: 1, sessions: 1, appVersion: "1.8", os: "iOS", osVersion: "26.5.2" }
     const c = customer({ posthog: ph }, { lastSeen: NOW - D, appVersion: "1.12", platform: "iOS", platformVersion: "Version 27.2.1 (Build 24B156)" })

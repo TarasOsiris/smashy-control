@@ -17,8 +17,8 @@ export type RcDetail = {
 export type DayActivity = [string, number, number]
 /** [event, count, last time] */
 export type TopEvent = [string, number, number]
-/** [time, event, session ID, app version, screen, properties of the event] */
-export type RecentEvent = [number, string, string, string, string, Record<string, string>]
+/** [time, event, session ID, app version, screen, properties of the event, optional OS] */
+export type RecentEvent = [number, string, string, string, string, Record<string, string>, string?]
 export type PosthogActivity = {
   persons?: string[]; firstSeen: number; lastSeen: number; events: number; days: number; sessions: number; versions?: string[]; device?: string; os?: string; osVersion?: string
   appVersion?: string; firstVersion?: string; daily?: DayActivity[]; top?: TopEvent[]; recent?: RecentEvent[]; properties?: Record<string, string>
@@ -105,17 +105,38 @@ export function customerState(c: Customer): { label: string; tone: Tone; note: s
 const PLATFORMS: Record<string, string> = { ios: "iOS", ipados: "iPadOS", android: "Android", macos: "macOS", uikitformac: "Mac", watchos: "watchOS", tvos: "tvOS", visionos: "visionOS" }
 /** RevenueCat's platform name as people say it ("uikitformac" is the iPad app on a Mac). */
 export const platformName = (p: string) => PLATFORMS[p.toLowerCase()] ?? p
+export const CUSTOMER_PLATFORMS = { ios: "iOS", android: "Android", mac: "Mac", windows: "Windows", linux: "Linux", web: "Web", other: "Other", unknown: "Unknown platform" } as const
+export type CustomerPlatform = keyof typeof CUSTOMER_PLATFORMS
+/** The platform itself, never inferred from an App Store purchase (which can belong to iOS or Mac). */
+export function normalizePlatform(raw?: string | null): CustomerPlatform {
+  const value = (raw ?? "").trim().toLowerCase().replace(/[\s_-]+/g, "")
+  if (!value || ["unknown", "null", "undefined"].includes(value)) return "unknown"
+  if (["ios", "ipados", "iphone", "ipad"].includes(value)) return "ios"
+  if (value === "android") return "android"
+  if (["mac", "macos", "macosx", "osx", "darwin", "uikitformac", "maccatalyst"].includes(value)) return "mac"
+  if (value.startsWith("windows")) return "windows"
+  if (value === "linux") return "linux"
+  if (["web", "browser"].includes(value)) return "web"
+  return "other"
+}
+/** Last observed platform, preferring the newer of PostHog and RevenueCat and falling back when it has no OS. */
+export function customerPlatform(c: Customer): CustomerPlatform {
+  const ph = normalizePlatform(c.posthog?.os || c.posthog?.properties?.$os), rc = normalizePlatform(c.revenuecat?.platform)
+  const [first, second] = Number(c.posthog?.lastSeen || 0) >= Number(c.revenuecat?.lastSeen || 0) ? [ph, rc] : [rc, ph]
+  return first === "unknown" ? second : first
+}
 const systemVersion = (v: string) => v.match(/\d+(?:\.\d+)*/)?.[0] ?? v
 /**
  * The app version and system they use now, from whichever of PostHog and RevenueCat saw them last: someone who stopped
  * sending PostHog events (or switched devices) can be on a newer version in RevenueCat.
  */
 export function usesNow(c: Customer): { version: string; system: string } {
-  const p = c.posthog, rc = c.revenuecat
-  const ph = { version: p?.appVersion ?? "", system: p?.os ? `${p.os} ${p.osVersion ?? ""}`.trim() : "" }
+  const p = c.posthog, rc = c.revenuecat, os = p?.os || p?.properties?.$os
+  const ph = { version: p?.appVersion ?? "", system: os ? `${os} ${p?.osVersion ?? ""}`.trim() : "" }
   const r = { version: rc?.appVersion ?? "", system: rc?.platform ? `${platformName(rc.platform)} ${systemVersion(rc.platformVersion ?? "")}`.trim() : "" }
   const [first, second] = (Number(rc?.lastSeen) || 0) > (Number(p?.lastSeen) || 0) ? [r, ph] : [ph, r]
-  return { version: first.version || second.version, system: first.system || second.system }
+  const samePlatform = !os || !rc?.platform || normalizePlatform(os) === normalizePlatform(rc.platform)
+  return { version: first.version || (samePlatform ? second.version : ""), system: first.system || second.system }
 }
 /** Who the customer is, when the app told RevenueCat: their name, email and phone (empty when it didn't). */
 export function contact(c: Customer): { name: string; email: string; phone: string } {
@@ -206,7 +227,7 @@ export function eventLabel(event: string, screen = "") {
 }
 
 export type Step = { event: string; screen: string; count: number; at: number; last: number; detail: Record<string, string>; failure: boolean }
-export type Session = { id: string; start: number; end: number; version: string; events: RecentEvent[]; steps: Step[]; screens: string[]; failures: number }
+export type Session = { id: string; start: number; end: number; version: string; platform?: string; events: RecentEvent[]; steps: Step[]; screens: string[]; failures: number }
 /** Repeats of one event in a row become one step ("Tool used ×12"). */
 export function steps(events: RecentEvent[]): Step[] {
   const out: Step[] = []
@@ -227,7 +248,7 @@ export function sessionsOf(recent: RecentEvent[] | undefined): Session[] {
   for (const e of sorted) {
     let s = e[2] ? byId.get(e[2]) : [...byId.values(), ...loose].find((x) => e[0] >= x.start && e[0] <= x.end + 30 * 60000)
     if (!s) { s = open(e); if (e[2]) byId.set(e[2], s); else loose.push(s) }
-    s.events.push(e); s.end = Math.max(s.end, e[0]); if (e[3]) s.version = e[3]
+    s.events.push(e); s.end = Math.max(s.end, e[0]); if (e[3]) s.version = e[3]; if (e[6]) s.platform = e[6]
   }
   return [...byId.values(), ...loose].map((s) => {
     const screens: string[] = []

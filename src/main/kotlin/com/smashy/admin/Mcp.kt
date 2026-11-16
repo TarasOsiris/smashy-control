@@ -114,6 +114,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
             schema("change_id" to i("The change's id from get_changes.", 1, Int.MAX_VALUE), "marked" to b("true to mark it checked, false to clear the mark.", true), required = listOf("change_id")), readOnly = false) { a, _ -> markChange(a) },
         McpTool("list_customers", "List customers", "customers", "One app's RevenueCat customers (including free users who never started a trial or bought anything) with the Customers tab's summary: paying customers and revenue, subscribed now (renewing), cancelled but still running, in a trial, free access, who used the app this week, who came from ads, who hit errors or crashed, customers at risk and the monthly revenue at stake, and breakdowns by source, country and plan. Each row: the name and email the app gave RevenueCat (when it did), state with its next date, total spent, current plan and renewal, country, platform, app version, device, first seen and last active, PostHog sessions and active days, Sentry issues and error events, attribution (Apple Search Ads campaign, ad group, keyword) and why they are at risk.",
             schema(appRequired, "filter" to s("Which customers. non_paying: everyone outside the paying filter, including free users, unpaid trials, grants and lapsed subscribers. subscribers: an active paid plan, renewing or not. lapsed: paid, then ended. trial_ended: never paid. free_access: granted in the RevenueCat dashboard. at_risk: renewal turned off while access runs, a failing payment, or a cancelled trial (soonest end first).", customerFilters),
+                "platform" to s("Last seen platform, from the most recent PostHog or RevenueCat observation. Filters customers and summary figures.", listOf("all") + Portrait.platformLabels.keys),
                 "sort" to s("Order; default spent. errors: most error events.", listOf("spent", "recent", "newest", "errors")),
                 "search" to s("Only customers whose RevenueCat ID, name or email contains this."), "limit" to i("Most customers to return.", 1, 200, 30), required = listOf("app"))) { a, _ -> listCustomers(a) },
         McpTool("get_customer", "Get customer portrait", "customers", "Everything the customer portrait shows: their name, email and phone when the app gave them to RevenueCat, state with its next date, an overview (location and time zone, device, system, app version and the one they started on, first seen, days with you, days in the app, sessions, errors and crashes, source, tracking permission), attribution, RevenueCat details (subscriptions and free-access grants, purchases, entitlements, attributes, aliases, experiment), their RevenueCat history (trials, payments, renewals, cancellations, refunds, with country and local amount), PostHog activity over 180 days (events per day, most frequent events, app settings and person properties), their latest sessions step by step (screens, actions, failures), their latest raw events, the Sentry issues they hit with errors per day, and links to RevenueCat, their PostHog events and their Sentry issues.",
@@ -575,7 +576,10 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
     private fun listCustomers(a: JsonObject): JsonElement {
         val app = requireApp(a); val filter = a.text("filter")?.lowercase() ?: "all"; val sort = a.text("sort")?.lowercase() ?: "spent"
         val search = a.text("search")?.lowercase(); val limit = a.int("limit", 30, 1..200); val now = System.currentTimeMillis()
-        val data = log.customers(app.long("id")); val all = data.list("customers")
+        val data = log.customers(app.long("id")); val directory = data.list("customers")
+        val platform = a.text("platform")?.lowercase() ?: "all"
+        require(platform == "all" || platform in Portrait.platformLabels) { "Unknown customer platform." }
+        val all = directory.filter { platform == "all" || Portrait.platform(it) == platform }
         val chosen = all.filter { c ->
             when (filter) {
                 "paying" -> Portrait.paying(c); "non_paying" -> !Portrait.paying(c); "at_risk" -> Portrait.risk(c) != null
@@ -592,7 +596,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
             else -> compareByDescending<JsonObject> { it.num("spent") }.thenByDescending { Portrait.lastActive(it) }
         })
         val links = data.child("links")
-        return o("app" to app.str("slug"),
+        return o("app" to app.str("slug"), "platform" to platform,
             "summary" to o("customers" to all.size, "nonPaying" to all.count { !Portrait.paying(it) }, "paying" to all.count(Portrait::paying), "revenueUsd" to money(all.sumOf { it.num("spent") }),
                 "subscribedNow" to all.count(Portrait::renewing), "cancelledStillRunning" to all.count { it.str("status") == "active" && !Portrait.renewing(it) && !Portrait.grant(Portrait.plan(it)) },
                 "inTrial" to all.count { it.str("status") == "trialing" }, "freeAccess" to all.count { c -> Portrait.plan(c)?.let { Portrait.grant(it) && Portrait.access(it) } == true },
@@ -601,23 +605,24 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
                 "hitErrors" to all.count { Portrait.issues(it).isNotEmpty() }, "hadACrash" to all.count { c -> Portrait.issues(c).any(Portrait::crash) },
                 "atRisk" to all.count { Portrait.risk(it) != null }, "atRiskMonthlyUsd" to money(all.sumOf { Portrait.risk(it)?.third ?: 0.0 }),
                 "discovered" to links?.long("discovered"), "pending" to links?.long("pending"), "posthogLinked" to links?.long("posthogMatched"), "sentryLinked" to links?.long("sentryMatched"),
+                "byPlatform" to Portrait.breakdown(all, top = 10) { Portrait.platformLabels[Portrait.platform(it)].orEmpty() },
                 "bySource" to Portrait.breakdown(all) { Portrait.attribution(it)?.str("source") ?: "Unknown" },
                 "byCountry" to Portrait.breakdown(all) { it.child("revenuecat")?.str("country")?.let(::countryName).orEmpty() },
                 "byPlan" to Portrait.breakdown(all) { Portrait.plan(it)?.str("product")?.ifEmpty { null } ?: it.child("revenuecat")?.list("purchases")?.firstOrNull()?.str("product")?.ifEmpty { null } ?: "No plan" }),
             "matching" to chosen.size,
             "customers" to chosen.take(limit).map { c ->
-                val rc = c.child("revenuecat"); val ph = c.child("posthog"); val p = Portrait.plan(c); val issues = Portrait.issues(c)
+                val ph = c.child("posthog"); val p = Portrait.plan(c); val issues = Portrait.issues(c)
                 val who = Portrait.contact(c)
                 o("id" to c.str("id"), "name" to who.name, "email" to who.email, "state" to Portrait.state(c), "spentUsd" to money(c.num("spent")),
                     "plan" to p?.let { o("product" to it.str("product"), "period" to it.str("period"), "store" to it.str("store"), "autoRenew" to it.str("autoRenew"), "periodEnds" to iso(Portrait.ends(it))) },
-                    "country" to countryName(Portrait.country(c)), "platform" to rc?.str("platform"), "appVersion" to Portrait.usesNow(c).first,
+                    "country" to countryName(Portrait.country(c)), "platform" to Portrait.platformLabels[Portrait.platform(c)], "platformKey" to Portrait.platform(c), "appVersion" to Portrait.usesNow(c).first,
                     "device" to Portrait.deviceName(ph?.str("device"), ph?.str("os")), "firstSeen" to iso(Portrait.firstSeen(c)), "lastActive" to iso(Portrait.lastActive(c)),
                     "sessions" to ph?.long("sessions"), "activeDays" to ph?.long("days"),
                     "sentryIssues" to issues.size.takeIf { it > 0 }, "errorEvents" to Portrait.errorEvents(c).takeIf { it > 0 }, "crashed" to issues.any(Portrait::crash).takeIf { it },
                     "attribution" to Portrait.attribution(c),
                     "atRisk" to Portrait.risk(c)?.let { (why, ends, monthly) -> o("reason" to why, "accessEnds" to iso(ends), "monthlyUsd" to money(monthly)) })
             },
-            "about" to "Spent is what the stores charged so far, before fees. App activity covers 180 days and errors 90. Countries in the breakdown are where RevenueCat last saw them; a row's country prefers PostHog's location.")
+            "about" to "Spent is what the stores charged so far, before fees. App activity covers 180 days and errors 90. Countries in the breakdown are where RevenueCat last saw them; a row's country prefers PostHog's location. Platform is where last seen, from the newer PostHog or RevenueCat observation; missing platform data stays unknown.")
     }
 
     private fun customer(a: JsonObject, steps: Int = 60): JsonElement {
@@ -631,13 +636,13 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         // Sentry's per-day counts: [day, issue ID, events].
         val errorDays = (sentry?.get("days") as? JsonArray).orEmpty().mapNotNull { it as? JsonArray }.filter { it.size >= 3 }
             .groupBy({ it[1].jsonPrimitive.content }, { it[0].jsonPrimitive.content to (it[2].jsonPrimitive.longOrNull ?: 0L) })
-        return o("app" to app.str("slug"), "id" to c.str("id"), "state" to Portrait.state(c), "status" to c.str("status"), "spentUsd" to money(c.num("spent")),
+        return o("app" to app.str("slug"), "id" to c.str("id"), "platform" to Portrait.platformLabels[Portrait.platform(c)], "platformKey" to Portrait.platform(c), "state" to Portrait.state(c), "status" to c.str("status"), "spentUsd" to money(c.num("spent")),
             "payments" to events.count { it.num("usd") > 0 && it.str("kind") != "refund" }, "updated" to iso(c.long("updated")),
             "contact" to Portrait.contact(c).let { who -> o("name" to who.name, "email" to who.email, "phone" to who.phone) },
             "overview" to o(
                 "location" to Portrait.place(props?.text("\$geoip_city_name"), props?.text("\$geoip_subdivision_1_name"), props?.text("\$geoip_country_name") ?: countryName(country)),
                 "timeZone" to props?.text("\$geoip_time_zone"), "device" to Portrait.deviceName(ph?.str("device"), ph?.str("os")),
-                "system" to Portrait.usesNow(c).second, "appVersion" to Portrait.usesNow(c).first, "startedOnVersion" to ph?.str("firstVersion")?.takeIf { it != ph.str("appVersion") },
+                "platform" to Portrait.platformLabels[Portrait.platform(c)], "system" to Portrait.usesNow(c).second, "appVersion" to Portrait.usesNow(c).first, "startedOnVersion" to ph?.str("firstVersion")?.takeIf { it != ph.str("appVersion") },
                 "firstSeen" to iso(since), "withYouDays" to if (since > 0) (now - since) / DAY else null, "lastActive" to iso(seen),
                 "daysInApp" to ph?.long("days"), "sessions" to ph?.long("sessions"), "events" to ph?.long("events"),
                 "sentryIssues" to issues.size, "crashes" to issues.count(Portrait::crash), "source" to (Portrait.attribution(c)?.str("source") ?: "Unknown"),
@@ -675,7 +680,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
             "sessions" to if (sessionCount > 0) Portrait.sessions(ph?.get("recent") as? JsonArray, sessionCount, steps) else null,
             "latestEvents" to (ph?.get("recent") as? JsonArray)?.mapNotNull { it as? JsonArray }?.filter { it.size >= 5 }?.sortedByDescending { it[0].jsonPrimitive.longOrNull ?: 0L }?.take(recent)?.map { e ->
                 o("at" to iso(e[0].jsonPrimitive.longOrNull ?: 0L), "event" to e[1].jsonPrimitive.content, "session" to e[2].jsonPrimitive.contentOrNull?.take(12), "version" to e[3].jsonPrimitive.contentOrNull,
-                    "screen" to e[4].jsonPrimitive.contentOrNull, "properties" to (e.getOrNull(5) as? JsonObject)?.takeIf { it.isNotEmpty() })
+                    "screen" to e[4].jsonPrimitive.contentOrNull, "platform" to (e.getOrNull(6) as? JsonPrimitive)?.contentOrNull?.let { Portrait.platformLabels[Portrait.normalizePlatform(it)] }, "properties" to (e.getOrNull(5) as? JsonObject)?.takeIf { it.isNotEmpty() })
             },
             "sentryIssues" to issues.map { i ->
                 o("id" to i.str("shortId").ifEmpty { i.str("id") }, "title" to i.str("title"), "level" to i.str("level"), "crash" to Portrait.crash(i).takeIf { it }, "unhandled" to (i["unhandled"] == JsonPrimitive(true)).takeIf { it },
