@@ -775,6 +775,7 @@ PORTRAITS_EVERY=3600
 RC_DETAIL_EVERY=6*3600
 RC_DETAIL_BATCH=40
 RC_DISCOVERY_BATCH=40
+PORTRAIT_ACTIVITY_BATCH=100
 PORTRAIT_LIMIT=5000
 # Raised when rc_detail keeps something new, so every cached customer is read again (RC_DETAIL_BATCH at a time).
 RC_DETAIL_VERSION=2
@@ -997,18 +998,20 @@ def portraits(state,now=None):
      detail=rc_detail(key,project,c,products,entitlements)
      signature=chosen[c] if c in known else rc_portrait_state(detail)
      chosen[c]=signature
-     details[c]={'at':now,'v':RC_DETAIL_VERSION,'sig':list(signature),'detail':detail}
+     details[c]={'at':now,'v':RC_DETAIL_VERSION,'sig':list(signature),'detail':detail,'activityAt':(known_detail or {}).get('activityAt',0)}
     except (urllib.error.URLError,ValueError,KeyError,TypeError,OSError):
      if not known_detail:raise
-   owners={c:c for c in chosen}
-   for c in chosen:
+   # Rotate enrichment through the directory. Re-reading every person's full event trail in one run exceeds the host timeout.
+   activity=sorted(chosen,key=lambda c:((details.get(c) or {}).get('activityAt',0),-((directory.get(c) or {}).get('last_seen_at') or ((details.get(c) or {}).get('detail') or {}).get('lastSeen') or 0)))[:PORTRAIT_ACTIVITY_BATCH]
+   owners={c:c for c in activity}
+   for c in activity:
     for alias in ((details.get(c) or {}).get('detail') or {}).get('aliases',[]):
      if CUSTOMER_ID.fullmatch(alias):owners.setdefault(alias,c)
    links={'posthog':0,'posthogMatched':0,'sentry':0,'sentryMatched':0,'discovered':len(all_ids),'pending':len(all_ids-set(chosen))};ph={};se={}
    ph_project=(state.get('ph_projects') or {}).get(slug)
    if ph_key and ph_project:
     # Keep per-query result caps from cutting off free users' trails as the directory grows.
-    ids=list(chosen)
+    ids=activity
     for start in range(0,len(ids),50):
      batch=set(ids[start:start+50]);ph.update(ph_people(ph_key,ph_project,{alias:c for alias,c in owners.items() if c in batch}))
     links.update(posthog=ph_project,posthogMatched=len(ph))
@@ -1016,8 +1019,12 @@ def portraits(state,now=None):
     if se_projects is None:se_projects={p['slug']:p for p in sentry_get(se_key,'/organizations/'+SENTRY_ORG+'/projects/')}
     linked=[se_projects[s] for s in app['sentry'] if s in se_projects]
     se=sentry_people(se_key,linked,owners);links.update(sentry=len(linked),sentryMatched=len(se))
-   people=[{'id':c,'status':status,'spent':spent,'revenuecat':(details.get(c) or {}).get('detail'),'posthog':ph.get(c),'sentry':se.get(c)} for c,(status,spent) in chosen.items()]
+   updated=set(activity)|set(changed)|set(new)|set(stale[:RC_DETAIL_BATCH])
+   people=[{'id':c,'status':status,'spent':spent,'revenuecat':(details.get(c) or {}).get('detail'),
+            **({'posthog':ph.get(c),'sentry':se.get(c)} if c in activity else {})} for c,(status,spent) in chosen.items() if c in updated]
    for start in range(0,max(1,len(people)),20):cli('--portraits-import',data=json.dumps({'app':app['id'],'project':project,'links':links,'all':sorted(all_ids),'customers':people[start:start+20]}))
+   for c in activity:
+    if c in details:details[c]['activityAt']=now
   except (urllib.error.URLError,ValueError,KeyError,IndexError,TypeError,AttributeError,OSError,subprocess.CalledProcessError):failed.append(slug)
  temp=STATE/'portraits.tmp';temp.write_text(json.dumps(cache));temp.chmod(0o600);temp.replace(PORTRAITS)
  if failed:raise RuntimeError('Customer portrait import failed for '+', '.join(failed))

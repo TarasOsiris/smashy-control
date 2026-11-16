@@ -526,6 +526,21 @@ class PortraitImportTest(unittest.TestCase):
         self.assertEqual(maintenance.rc_portrait_state({'subscriptions':[grant,trial]}),['trialing',0])
         self.assertEqual(maintenance.rc_portrait_state({'subscriptions':[{**trial,'status':'expired','access':False}]}),['expired',0])
 
+    def test_activity_enrichment_rotates_and_leaves_unselected_customers_details_untouched(self):
+        state={'rc_projects':{'captions-bro':'projf6cc2c24'},'ph_projects':{'captions-bro':483956},
+               'rc_customers':{'captions-bro':{'customers':{self.A:['active',19.99],self.B:['expired',0]}}}}
+        batches=[]
+        def ph(key,project,owners):batches.append(set(owners.values()));return {}
+        with patch.object(maintenance,'PORTRAIT_ACTIVITY_BATCH',1),patch.object(maintenance,'ph_people',side_effect=ph),patch.object(maintenance,'sentry_people',return_value={}):
+            sent,cache,_=self.run_import(state,now=1794550000)
+            first={c['id']:c for p in sent for c in p['customers']}
+            self.assertIn('posthog',first[self.A]);self.assertNotIn('posthog',first[self.B]);self.assertNotIn('sentry',first[self.B])
+            sent,cache,_=self.run_import(state,now=1794553700,known=cache)
+            self.assertEqual([c['id'] for p in sent for c in p['customers']],[self.B])
+            self.assertEqual(set(sent[0]['all']),{self.A,self.B})
+        self.assertEqual(batches,[{self.A},{self.B}])
+        self.assertTrue(all('activityAt' in c for c in cache['captions-bro'].values()))
+
     def test_directory_backfill_is_bounded_and_resumes_without_dropping_imported_users(self):
         self.directory=[{'id':self.B,'last_seen_at':2},{'id':'other-free-user','last_seen_at':1}];self.ph_customer=self.B
         state={'rc_projects':{'captions-bro':'projf6cc2c24'}}

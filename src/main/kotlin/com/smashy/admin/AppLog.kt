@@ -595,10 +595,9 @@ class AppLog(private val db: Store) {
         val now = System.currentTimeMillis()
         stamp("portraits")
         return db.atomic {
-            db.setting("customer_links_$appId", JsonObject(links + ("project" to JsonPrimitive(project.removePrefix("proj")))).toString())
             if ("all" in value) db.rows("SELECT customer FROM app_customers WHERE app_id=?", appId).map { it.str("customer") }.filter { it !in all }
                 .forEach { db.execute("DELETE FROM app_customers WHERE app_id=? AND customer=?", appId, it) }
-            customers.sumOf { c ->
+            val imported = customers.sumOf { c ->
                 val id = c.str("id"); val status = c.str("status"); val spent = (c["spent"] as? JsonPrimitive)?.doubleOrNull ?: -1.0
                 if (!customerId.matches(id) || status !in portraitStatuses || !spent.isFinite() || spent !in 0.0..1_000_000.0) return@sumOf 0
                 db.execute("INSERT INTO app_customers(app_id,customer,status,spent,revenuecat,posthog,sentry,updated) VALUES(?,?,?,?,?,?,?,?) " +
@@ -606,6 +605,9 @@ class AppLog(private val db: Store) {
                     "posthog=CASE WHEN ? THEN app_customers.posthog ELSE excluded.posthog END, sentry=CASE WHEN ? THEN app_customers.sentry ELSE excluded.sentry END, updated=excluded.updated",
                     appId, id, status, spent, blob(c, "revenuecat", 100_000), blob(c, "posthog", 400_000), blob(c, "sentry", 200_000), now, "posthog" !in c, "sentry" !in c)
             }
+            val matched = db.rows("SELECT COALESCE(SUM(posthog IS NOT NULL),0) posthogMatched, COALESCE(SUM(COALESCE(json_array_length(sentry,'$.issues'),0)>0),0) sentryMatched FROM app_customers WHERE app_id=?", appId).first()
+            db.setting("customer_links_$appId", JsonObject(links + matched + ("project" to JsonPrimitive(project.removePrefix("proj")))).toString())
+            imported
         }
     }
 
