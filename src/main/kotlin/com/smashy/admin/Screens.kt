@@ -1,5 +1,11 @@
 package com.smashy.admin
 
+import io.ktor.http.*
+import io.ktor.server.application.*
+import io.ktor.server.request.*
+import io.ktor.server.routing.*
+import io.ktor.utils.io.readRemaining
+import kotlinx.io.readByteArray
 import kotlinx.serialization.json.*
 import java.awt.Color
 import java.awt.RenderingHints
@@ -14,8 +20,9 @@ import javax.imageio.ImageWriteParam
 import kotlin.math.roundToInt
 
 /**
- * Screenshots attached to commits in the app log, showing what a change looks like. Agents attach them on the host
- * through the panel CLI (`smashy-screenshots`), keyed by repository and commit, so they may arrive before the commit
+ * Screenshots attached to commits in the app log, showing what a change looks like. Agents attach them with
+ * `smashy-screenshots`: on the host through the panel CLI, elsewhere through `/agent/screens` with a screenshot token
+ * ([ScreenTokens]). They are keyed by repository and commit, so they may arrive before the commit
  * is imported. Each image is re-encoded as a JPEG plus a thumbnail into files beside the database: they are left out
  * of the encrypted backups and deleted after [keepDays] days (the server prunes hourly; older ones are never shown).
  */
@@ -171,5 +178,66 @@ class ChangeScreens(private val db: Store, private val dir: Path, private val re
             }
             Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE)
         } finally { writer.dispose(); Files.deleteIfExists(temp) }
+    }
+}
+
+/**
+ * One token per machine that attaches screenshots from outside the host, created and revoked with the panel CLI
+ * (`--screens-token NAME`, `--screens-token-revoke NAME`). A token can only attach and remove commit screenshots;
+ * it is stored as a hash, and creating one again for the same machine replaces the old one.
+ */
+class ScreenTokens(private val db: Store) {
+    private val name = Regex("[A-Za-z0-9._-]{1,64}")
+
+    init { db.execute("CREATE TABLE IF NOT EXISTS screen_tokens(name TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, created INTEGER NOT NULL, used INTEGER)") }
+
+    private fun hash(token: String) = digest("screens:$token")
+
+    fun create(machine: String, now: Long = System.currentTimeMillis()): String {
+        require(name.matches(machine)) { "Name the machine with letters, digits, dots, dashes or underscores." }
+        val token = "sms_" + randomToken()
+        db.execute("INSERT OR REPLACE INTO screen_tokens(name,hash,created,used) VALUES(?,?,?,NULL)", machine, hash(token), now)
+        return token
+    }
+
+    fun revoke(machine: String): Boolean = db.execute("DELETE FROM screen_tokens WHERE name=?", machine) > 0
+
+    fun list(): List<JsonObject> = db.rows("SELECT name, created, used FROM screen_tokens ORDER BY name")
+
+    /** The machine a token belongs to, or null. */
+    fun verify(token: String, now: Long = System.currentTimeMillis()): String? {
+        if (!token.startsWith("sms_")) return null
+        val machine = db.rows("SELECT name FROM screen_tokens WHERE hash=?", hash(token)).firstOrNull()?.str("name") ?: return null
+        db.execute("UPDATE screen_tokens SET used=? WHERE name=?", now, machine)
+        return machine
+    }
+}
+
+/** Called by `smashy-screenshots` on other machines with a screenshot token, never the session cookie. */
+internal val screenUploadPaths = setOf("/agent/screens", "/agent/screens/check")
+
+/**
+ * `GET /agent/screens/check` confirms a token; `POST /agent/screens?repo&sha&caption&replace=1` attaches the image in
+ * the body; `DELETE /agent/screens?repo&sha` removes a commit's screenshots. Answers match the panel CLI's.
+ */
+fun Route.screenUploadRoutes(screens: ChangeScreens?, tokens: ScreenTokens, db: Store, repos: () -> List<String>) {
+    fun ApplicationCall.machine(): String {
+        val token = request.headers[HttpHeaders.Authorization]?.takeIf { it.startsWith("Bearer ", ignoreCase = true) }?.substring(7)?.trim().orEmpty()
+        return tokens.verify(token) ?: throw ApiError(HttpStatusCode.Unauthorized, "The screenshot token was not accepted. Create a new one on the panel host.")
+    }
+    fun uploads() = screens ?: throw ApiError(HttpStatusCode.ServiceUnavailable, "This server does not store screenshots.")
+    get("/agent/screens/check") { call.json(obj("machine" to call.machine(), "repos" to repos().size)) }
+    post("/agent/screens") {
+        val machine = call.machine(); val q = call.request.queryParameters
+        val bytes = call.receiveChannel().readRemaining(ChangeScreens.maxBytes + 1L).readByteArray()
+        val result = uploads().attach(q["repo"].orEmpty(), q["sha"].orEmpty(), q["caption"].orEmpty(), q["replace"] == "1", bytes)
+        db.audit("screens:$machine", "${result.str("repo")}@${result.str("sha").take(7)}", "screenshot", "attached")
+        call.json(result)
+    }
+    delete("/agent/screens") {
+        val machine = call.machine(); val q = call.request.queryParameters
+        val removed = uploads().remove(q["repo"].orEmpty(), q["sha"].orEmpty())
+        db.audit("screens:$machine", "${q["repo"].orEmpty()}@${q["sha"].orEmpty().take(7)}", "screenshots", "removed")
+        call.json(obj("removed" to removed))
     }
 }

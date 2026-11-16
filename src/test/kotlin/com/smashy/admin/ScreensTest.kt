@@ -109,6 +109,50 @@ class ScreensTest {
             }
         } finally { dir.toFile().deleteRecursively() }
     }
+
+    @Test fun `other machines attach and remove screenshots with their own token, never a session`() = testApplication {
+        val dir = Files.createTempDirectory("screens-agent")
+        try {
+            Store(":memory:").use { db ->
+                val t = randomToken(); db.prepareSetup(t); check(db.setup(t, "owner", "owner password for test only"))
+                application { adminModule(db, MembersTestProjects(), MembersTestBot(), "https://admin.test", screensDir = dir) }
+                val log = AppLog(db); val tokens = ScreenTokens(db)
+                log.import(obj("repo" to repo, "commits" to listOf(obj("sha" to sha, "message" to "Paywall", "date" to "2026-11-13T09:30:00Z", "parents" to 1))))
+                val stale = tokens.create("macbook-air"); val token = tokens.create("macbook-air")
+                assertFailsWith<IllegalArgumentException> { tokens.create("bad name; rm") }
+                suspend fun attach(bearer: String?, caption: String, replace: Boolean, bytes: ByteArray = image(300, 600)) = client.post("/agent/screens") {
+                    url { parameters.append("repo", repo.uppercase()); parameters.append("sha", sha); parameters.append("caption", caption); if (replace) parameters.append("replace", "1") }
+                    bearer?.let { header(HttpHeaders.Authorization, "Bearer $it") }; setBody(bytes)
+                }
+
+                val check = client.get("/agent/screens/check") { header(HttpHeaders.Authorization, "Bearer $token") }
+                assertEquals(HttpStatusCode.OK, check.status); val checked = Json.parseToJsonElement(check.bodyAsText()).jsonObject
+                assertEquals("macbook-air", checked.str("machine")); assertTrue(checked.long("repos") >= 1)
+                // No Origin header, CSRF token or cookie: the token alone admits the request.
+                val first = attach(token, "Paywall – новий", true)
+                assertEquals(HttpStatusCode.OK, first.status, first.bodyAsText())
+                val body = Json.parseToJsonElement(first.bodyAsText()).jsonObject
+                assertEquals(repo, body.str("repo")); assertEquals(1L, body.long("screens")); assertEquals(JsonPrimitive(true), body["imported"])
+                assertEquals(2L, Json.parseToJsonElement(attach(token, "", false).bodyAsText()).jsonObject.long("screens"))
+                assertEquals(listOf("Paywall – новий", ""), ChangeScreens(db, dir, log::repos).addTo(log.changes(null, 1)).single()["screens"]!!.jsonArray.map { it.jsonObject.str("caption") })
+                assertTrue(db.audits().any { it.str("actor") == "screens:macbook-air" && it.str("action") == "screenshot" })
+
+                val owner = "admin_session=${db.newSession()}"
+                for (refused in listOf(attach(null, "", true), attach(stale, "", true), attach("sms_" + "x".repeat(43), "", true),
+                        client.post("/agent/screens?repo=$repo&sha=$sha") { header(HttpHeaders.Cookie, owner); header("Origin", "https://admin.test"); setBody(image(300, 600)) }))
+                    assertEquals(HttpStatusCode.Unauthorized, refused.status)
+                val gif = attach(token, "", true, image(100, 100, "gif", BufferedImage.TYPE_INT_RGB))
+                assertEquals(HttpStatusCode.BadRequest, gif.status); assertContains(gif.bodyAsText(), "PNG or JPEG")
+                val other = client.post("/agent/screens?repo=someone/else&sha=$sha") { header(HttpHeaders.Authorization, "Bearer $token"); setBody(image(100, 100)) }
+                assertEquals(HttpStatusCode.BadRequest, other.status); assertContains(other.bodyAsText(), "No app links someone/else")
+
+                val removed = client.delete("/agent/screens?repo=$repo&sha=$sha") { header(HttpHeaders.Authorization, "Bearer $token") }
+                assertEquals(2L, Json.parseToJsonElement(removed.bodyAsText()).jsonObject.long("removed"))
+                assertTrue(tokens.revoke("macbook-air")); assertFalse(tokens.revoke("macbook-air"))
+                assertEquals(HttpStatusCode.Unauthorized, client.get("/agent/screens/check") { header(HttpHeaders.Authorization, "Bearer $token") }.status)
+            }
+        } finally { dir.toFile().deleteRecursively() }
+    }
 }
 
 private class MembersTestProjects : ProjectControl {

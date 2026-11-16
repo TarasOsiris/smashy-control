@@ -96,7 +96,7 @@ Commits in the app repositories end with a `How to test:` section (`Where:` line
 
 ### Screenshots on commits
 
-After committing a change someone can see, an agent attaches what it looks like from the app repository on this host:
+After committing a change someone can see, an agent attaches what it looks like from the app repository, on this host or any machine set up for it:
 
 ```sh
 smashy-screenshots -c "Paywall after tapping Upgrade" paywall.png settings.png
@@ -104,7 +104,17 @@ smashy-screenshots -c "Paywall after tapping Upgrade" paywall.png settings.png
 
 The repository comes from the checkout's GitHub `origin` and the commit from `HEAD` (`--repo owner/name` and `--commit SHA` override them); each `-c` caption belongs to the file after it. Attaching again replaces the commit's earlier screenshots unless `--append` is given; `--remove` deletes them. They may be attached before the commit is pushed and appear once the commit is imported. The log shows them as thumbnails under the change; each opens full size, with the arrow keys or buttons moving between them. Owners and members both see them.
 
+`smashy-screenshots --check` confirms the panel is reachable and the machine's token works, without sending anything.
+
 The script (`scripts/attach-screenshots.py`, linked as `~/.local/bin/smashy-screenshots` by `scripts/install-maintenance.sh`) checks each file is a PNG or JPEG of at most 16 MB and passes it to the container CLI on standard input (`--change-screen '{"repo","sha","caption","replace"}'`, `--change-screens-remove '{"repo","sha"}'`), like every other host import. The panel accepts only repositories linked to an app and at most eight images per commit, decodes each image (at most 50 megapixels) and re-encodes it as a JPEG of at most 1600 px plus a 360 px thumbnail, which drops metadata and anything that is not a plain image. Files live in `/data/screens` under random names, served only to signed-in accounts with private caching. They are **not** in the encrypted backups, and are deleted after 30 days (the server prunes hourly and never shows older ones; a restored database drops rows whose files are gone and files no row names).
+
+Other machines (the Macs the apps are built on) send the same images to the panel's API instead: `POST /agent/screens?repo=&sha=&caption=&replace=1` with the image as the body, `DELETE /agent/screens?repo=&sha=` and `GET /agent/screens/check`, each with `Authorization: Bearer <screenshot token>`. A screenshot token belongs to one machine, can only attach and remove commit screenshots, is stored as a SHA-256 hash and is audited as `screens:<machine>`; these routes take no session cookie, origin or CSRF token. The script uses the API when `~/.config/smashy-control/screens.json` (`{"url","token"}`, mode `0600`) exists, and sends its own user agent because Cloudflare refuses Python's. Set a machine up from this host with
+
+```sh
+scripts/install-screens-client.sh macbook-air
+```
+
+which creates the machine's token in the container (replacing an earlier one of that name), copies the script to `~/.local/lib/smashy-control/scripts` with the `~/.local/bin/smashy-screenshots` link, writes the token file over ssh without printing it, puts `~/.local/bin` on the PATH of non-interactive shells (`~/.zshenv`, `~/.profile`) and runs `--check`. Run it again after the script changes. Container commands: `--screens-token NAME` (prints a new token), `--screens-tokens` (names, created and last used) and `--screens-token-revoke NAME`.
 
 ## Coolify on this host
 

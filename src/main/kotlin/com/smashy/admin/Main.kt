@@ -76,7 +76,7 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
         if (!screen) call.response.header("Cache-Control","no-store")
         if (secureCookies) call.response.header("Strict-Transport-Security","max-age=31536000")
         try {
-            if (call.request.httpMethod !in listOf(HttpMethod.Get,HttpMethod.Head) && path !in machinePaths && path !in hostPaths) {
+            if (call.request.httpMethod !in listOf(HttpMethod.Get,HttpMethod.Head) && path !in machinePaths && path !in hostPaths && path !in screenUploadPaths) {
                 if (call.request.headers["Origin"] != origin || call.request.headers["X-Admin-Request"] != "1")
                     throw ApiError(HttpStatusCode.Forbidden,"Request origin is not allowed.")
             }
@@ -128,6 +128,7 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
     routing {
         if(features!=null && vault!=null)featureRoutes(features,account,vault,secureCookies)
         appLogRoutes(appLog,store,screens)
+        screenUploadRoutes(screens,ScreenTokens(store),store,appLog::repos)
         insightRoutes(insights)
         oauthRoutes(oauth,store)
         mcpRoutes(mcp,oauth)
@@ -280,6 +281,9 @@ fun main(args: Array<String>) {
         } catch (e: IllegalArgumentException) { System.err.println(e.message); store.close(); kotlin.system.exitProcess(2) }
         store.close();return
     }
+    if(args.firstOrNull()=="--screens-token"){require(args.size==2){"Usage: --screens-token MACHINE"};println(ScreenTokens(store).create(args[1]));store.close();return}
+    if(args.firstOrNull()=="--screens-token-revoke"){require(args.size==2){"Usage: --screens-token-revoke MACHINE"};println(if(ScreenTokens(store).revoke(args[1]))"Revoked ${args[1]}." else "No token for ${args[1]}.");store.close();return}
+    if(args.firstOrNull()=="--screens-tokens"){println(obj("tokens" to ScreenTokens(store).list()));store.close();return}
     if(args.firstOrNull()=="--backup") {println(backups.create());store.close();return}
     if(args.firstOrNull()=="--backup-uploaded") {backups.uploaded(args.getOrNull(1)?:error("Backup name required"));store.close();return}
     if(args.firstOrNull()=="--metric") {

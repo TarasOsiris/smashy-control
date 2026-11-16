@@ -21,6 +21,8 @@ class AttachScreenshotsTest(unittest.TestCase):
     def setUp(self):
         self.dir=tempfile.TemporaryDirectory();self.addCleanup(self.dir.cleanup)
         self.calls=[]
+        # The panel host: no token file, so images go to the container.
+        config=patch.object(attach,'CONFIG',Path(self.dir.name)/'screens.json');config.start();self.addCleanup(config.stop)
 
     def file(self,name,data=PNG):
         path=Path(self.dir.name)/name;path.write_bytes(data);return str(path)
@@ -83,6 +85,63 @@ class AttachScreenshotsTest(unittest.TestCase):
         self.assertEqual('--change-screens-remove',self.calls[0][0][5])
         self.assertEqual({'repo':'TarasOsiris/caption-bro','sha':SHA},json.loads(self.calls[0][0][6]))
         self.assertIn('Removed 3 screenshots',out)
+
+
+class AttachOverApiTest(unittest.TestCase):
+    """Machines other than the panel host send screenshots to /agent/screens with their token."""
+    def setUp(self):
+        self.dir=tempfile.TemporaryDirectory();self.addCleanup(self.dir.cleanup)
+        self.config=Path(self.dir.name)/'screens.json'
+        self.config.write_text(json.dumps({'url':'https://panel.test/','token':'sms_secret'}));self.config.chmod(0o600)
+        for p in (patch.object(attach,'CONFIG',self.config),patch.object(attach,'ROOT',Path(self.dir.name))):p.start();self.addCleanup(p.stop)
+        self.requests=[]
+
+    def fake_git(self,args,**kwargs):
+        out={'remote':'git@github.com:TarasOsiris/caption-bro.git\n','rev-parse':SHA+'\n'}[args[1]]
+        return subprocess.CompletedProcess(args,0,out,'')
+
+    def run_main(self,argv,answers=None,error=None):
+        answers=list(answers or [])
+        def urlopen(request,timeout=0):
+            self.requests.append(request)
+            if error:raise attach.urllib.error.HTTPError(request.full_url,error[0],'refused',{},io.BytesIO(json.dumps({'error':error[1]}).encode()))
+            body=io.BytesIO(json.dumps(answers.pop(0)).encode());body.__enter__=lambda *a:body;body.__exit__=lambda *a:None
+            return body
+        out=io.StringIO()
+        with patch.object(attach.subprocess,'run',side_effect=self.fake_git),patch.object(attach.urllib.request,'urlopen',side_effect=urlopen):
+            attach.main(argv,out)
+        return out.getvalue()
+
+    def test_images_go_to_the_api_with_the_token(self):
+        a=Path(self.dir.name)/'a.png';a.write_bytes(PNG)
+        out=self.run_main(['-c','Paywall – новий',str(a),str(a)],[{'screens':1,'imported':True},{'screens':2,'imported':True}])
+        first,second=self.requests
+        self.assertEqual('POST',first.get_method())
+        url=attach.urllib.parse.urlsplit(first.full_url)
+        self.assertEqual(('https','panel.test','/agent/screens'),(url.scheme,url.netloc,url.path))
+        self.assertEqual({'repo':['TarasOsiris/caption-bro'],'sha':[SHA],'caption':['Paywall – новий'],'replace':['1']},attach.urllib.parse.parse_qs(url.query))
+        self.assertEqual('0',attach.urllib.parse.parse_qs(attach.urllib.parse.urlsplit(second.full_url).query)['replace'][0])
+        self.assertEqual('Bearer sms_secret',first.get_header('Authorization'))
+        self.assertEqual('smashy-screenshots/1',first.get_header('User-agent'))
+        self.assertEqual(PNG,first.data)
+        self.assertIn('has 2 screenshots. It is in the app log now.',out)
+
+    def test_check_remove_and_refusals(self):
+        self.assertIn('accepts screenshots from macbook-air (6 linked',self.run_main(['--check'],[{'machine':'macbook-air','repos':6}]))
+        self.assertEqual(('GET','https://panel.test/agent/screens/check'),(self.requests[0].get_method(),self.requests[0].full_url))
+        self.assertIn('Removed 2 screenshots',self.run_main(['--remove'],[{'removed':2}]))
+        self.assertEqual('DELETE',self.requests[1].get_method())
+        with self.assertRaises(attach.Problem) as raised:self.run_main(['--check'],error=(401,'The screenshot token was not accepted.'))
+        self.assertEqual('The screenshot token was not accepted.',str(raised.exception))
+
+    def test_the_token_file_must_be_private_and_present(self):
+        self.config.chmod(0o644)
+        with self.assertRaises(attach.Problem) as raised:self.run_main(['--check'])
+        self.assertIn('chmod 600',str(raised.exception))
+        self.config.unlink()
+        with self.assertRaises(attach.Problem) as raised:self.run_main(['--check'])
+        self.assertIn('install-screens-client.sh',str(raised.exception))
+        self.assertEqual([],self.requests)
 
 
 if __name__=='__main__':
