@@ -4,6 +4,7 @@ A private owner dashboard for all resources in this Coolify team, with a dedicat
 
 ## Features
 
+- Purchase log: each day's payments, trials and subscription changes lead the day in a dedicated panel, ordered newest first, with event labels, aligned amounts and currencies, signed refunds, customer and store details, and expandable history. Platform and view filters apply to these panels.
 - Automatic Coolify project discovery, resource status, search across names/domains/notes, clearable group/status filters, sorting, list/grid views and pinned projects. Filtered views can be bookmarked or shared within the owner workspace; `/` or Ctrl/Cmd+K focuses project search.
 - Start, stop, restart, application redeploy and retained-image rollback, with explicit confirmation, duplicate request protection, persisted progress and history. Application deployments reconcile against Coolify job results; service restarts report observed health when Coolify provides no job result.
 - One-click container logs with text filtering, copying, Coolify redaction and an additional panel credential filter; metadata and logs are never returned directly from the raw Coolify API. Late log responses cannot overwrite a different project’s viewer.

@@ -3,7 +3,7 @@ import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { ApiError } from "@/lib/api"
 import { json, mockApi, renderApp } from "./harness"
-import { admin, customerDetail, customers, member, owner, routes, SUBSCRIBER } from "./fixtures"
+import { admin, customerDetail, customers, member, owner, purchases, routes, SUBSCRIBER } from "./fixtures"
 
 describe("sign-in", () => {
   it("asks for the second factor after a correct password", async () => {
@@ -86,7 +86,7 @@ describe("apps", () => {
     const signal = document.querySelector(".signal-row")!
     expect(signal.textContent).toMatch(/Paywall offering failures spiked15 users · usually 1.*0\.1\.15 · 12.*0\.1\.17 · 3.*13% of active users \(usually 0\.4%\)/)
     expect(signal.textContent).toMatch(/Over 90 days it hit 16% of users on 0\.1\.15 and 10% on the newer 0\.1\.18\./)
-    expect(signal.closest("section")?.querySelectorAll("li")[0].contains(signal)).toBe(true)
+    expect(signal.closest(".timeline")?.firstElementChild?.contains(signal)).toBe(true)
     expect(calls.filter((c) => c.path === "/api/analytics")).toHaveLength(1)
     // Sentry: crash-free users under the release, and new crashes and errors where they first appeared.
     expect(health.querySelector(".crash-line")?.textContent).toBe("Crash-free users95.0% · 30 users0.1.17: 92.7%1 new issue")
@@ -141,6 +141,35 @@ describe("apps", () => {
     expect(history.textContent).toMatch(/Trial started.*New subscriber.*\$19\.99 paid in total.*Open in RevenueCat/)
     await user.click(within(screen.getByLabelText("Show")).getByRole("radio", { name: "Changes" }))
     expect(document.querySelectorAll("[data-customer-event], .release-hero")).toHaveLength(0)
+  })
+
+  it("groups each day's billing events newest first with explicit refunds and free trials", async () => {
+    const standard = routes(), billing = purchases(), [payment, cancellation, trial] = billing.customers
+    const at = new Date().setHours(12, 0, 0, 0)
+    billing.customers = [
+      { ...payment, at: at + 1000 },
+      { ...payment, id: 45, at: at + 3000, kind: "refund", amount: 20, usd: 22.5, currency: "EUR" },
+      trial,
+      { ...payment, id: 44, at: at + 2000, kind: "renewal" },
+      { ...cancellation, at },
+    ]
+    mockApi((path) => path.startsWith("/api/purchases") ? billing : standard(path))
+    await renderApp()
+    await waitFor(() => expect(document.querySelectorAll(".purchase-panel")).toHaveLength(2))
+    const panel = document.querySelector(".purchase-panel") as HTMLElement
+    expect(within(panel).getByRole("heading")).toHaveTextContent("Purchases & subscriptions")
+    expect(panel.querySelector("header")).toHaveTextContent("2 payments1 refund4 events · newest first")
+    expect([...panel.querySelectorAll("[data-customer-event]")].map((row) => row.getAttribute("data-customer-event"))).toEqual(["45", "44", "41", "43"])
+    expect(document.querySelectorAll("[data-customer-event]")).toHaveLength(5)
+    expect(panel.querySelector("[data-change], .release-hero")).toBeNull()
+    expect(document.querySelector(".timeline [data-customer-event]")).toBeNull()
+    const refund = within(panel).getByText("Refunded").closest("article")!
+    expect(refund.querySelector(".purchase-amount")).toHaveTextContent("−€20.00EUR · ≈ −$22.50 USD")
+    expect(panel.querySelector('[data-event-kind="renewal"] .purchase-amount')).toHaveTextContent("$19.99USD")
+    expect(document.querySelector('[data-event-kind="trial"] .purchase-amount')).toHaveTextContent(/Free.*trial started/)
+    const user = userEvent.setup()
+    await user.click(within(screen.getByLabelText("Show")).getByRole("radio", { name: "Purchases" }))
+    expect(screen.queryByText("Only daily totals were recorded.")).toBeNull()
   })
 
   it("marks a change with csrf and a request id, and collapses minor changes", async () => {
