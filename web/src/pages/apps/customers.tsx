@@ -235,7 +235,7 @@ function CustomerRow({ app, c }: { app: App; c: Customer }) {
 function LinkNote({ links, app }: { links: CustomerLinks; app: App }) {
   const notes: string[] = []
   if (!links.posthog) notes.push("No PostHog project is named after this app, so app activity is missing.")
-  else if (!links.posthogMatched) notes.push(`PostHog doesn’t know ${app.name}’s customers by their RevenueCat ID: identify people with the RevenueCat app user ID, or set it as the rc_user_id person property, to see what they do.`)
+  else if (!links.posthogMatched) notes.push(`No PostHog activity is currently imported for ${app.name}’s customers.`)
   if (!notes.length) return null
   return <Alert className="mb-4"><CircleHelp /><AlertDescription>{notes.map((n) => <p key={n}>{n}</p>)}</AlertDescription></Alert>
 }
@@ -601,10 +601,10 @@ function Journey({ c, events, links }: { c: Customer; events: CustomerEvent[]; l
   )
 }
 
-function NoActivity({ links, app }: { links: CustomerLinks; app: App }) {
+function NoActivity({ links, app, c }: { links: CustomerLinks; app: App; c: Customer }) {
   const text = !links.posthog ? `${app.name} has no PostHog project named after it, so there is no app activity.`
-    : !links.posthogMatched ? `PostHog doesn’t know ${app.name}’s customers by their RevenueCat ID. Identify people with the RevenueCat app user ID, or set it as the rc_user_id person property, and their activity appears here.`
-    : "PostHog has no events from this customer in the last 180 days."
+    : !c.posthogChecked ? "Activity hasn’t been imported for this customer yet. Background enrichment is still pending."
+    : "No PostHog events matched to this customer in the last 180 days."
   return <Section title="Activity" icon={Activity}><p className="text-sm text-muted-foreground">{text}</p></Section>
 }
 
@@ -790,7 +790,7 @@ function CustomerPortrait({ app, id }: { app: App; id: string }) {
       {a && <AiAnalysis a={a} c={c} onRun={analyze} busy={asking} />}
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="min-w-0 space-y-4 lg:col-span-2">
-          {p ? <ActivityChart c={c} events={events} /> : <NoActivity links={links} app={app} />}
+          {p ? <ActivityChart c={c} events={events} /> : <NoActivity links={links} app={app} c={c} />}
           <Journey c={c} events={events} links={links} />
         </div>
         <div className="min-w-0 space-y-4">

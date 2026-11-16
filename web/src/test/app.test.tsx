@@ -320,6 +320,15 @@ describe("apps", () => {
     expect(document.querySelectorAll(".customer-item")).toHaveLength(7)
   })
 
+  it.each([0, Date.now()])("distinguishes pending customer activity from a checked profile without matched events (%s)", async (checked) => {
+    const standard = routes(), detail = customerDetail()
+    mockApi((path) => path.startsWith("/api/customer?") ? { ...detail, customer: { ...detail.customer, posthog: null, posthogChecked: checked } } : standard(path))
+    await renderApp(`#apps?app=captions-bro&tab=customers&customer=${encodeURIComponent(SUBSCRIBER)}`)
+    const section = (await screen.findByRole("heading", { name: "Activity" })).closest("section")!
+    expect(section).toHaveTextContent(checked ? "No PostHog events matched to this customer in the last 180 days." : "Activity hasn’t been imported for this customer yet. Background enrichment is still pending.")
+    expect(section).not.toHaveTextContent(/PostHog doesn’t know|Identify people/)
+  })
+
   it("shows an app's customers and a portrait of each from RevenueCat, PostHog and Sentry", async () => {
     const calls = mockApi(routes())
     await renderApp("#apps?app=captions-bro&tab=customers")

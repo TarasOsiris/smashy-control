@@ -374,6 +374,25 @@ class AppLogTest {
         }
     }
 
+    @Test fun `customer activity distinguishes pending enrichment from a completed unmatched check`() {
+        Store(":memory:").use { db ->
+            val log = AppLog(db); val app = log.apps().first().long("id")
+            fun import(extra: JsonObject = obj()) = log.importPortraits(obj("app" to app, "project" to "proj1234567", "customers" to listOf(JsonObject(obj("id" to "pending", "status" to "free", "spent" to 0) + extra))))
+            fun customer() = log.customer(app, "pending")["customer"]!!.jsonObject
+            import()
+            assertEquals(0, customer().long("posthogChecked"))
+            import(obj("posthog" to null))
+            val checked = customer().long("posthogChecked")
+            assertTrue(checked > 0); assertEquals(JsonNull, customer()["posthog"])
+            import()
+            assertEquals(checked, customer().long("posthogChecked"), "billing-only updates preserve the completed check")
+            import(obj("posthog" to obj("events" to 1)))
+            db.execute("ALTER TABLE app_customers DROP COLUMN posthog_checked")
+            val migrated = AppLog(db).customer(app, "pending")["customer"]!!.jsonObject
+            assertTrue(migrated.long("posthogChecked") > 0, "existing imported activity is recognized during migration")
+        }
+    }
+
     @Test fun `direct downloads from an appcast are production releases with notes`() {
         Store(":memory:").use { db ->
             val log = AppLog(db); val screenshot = log.apps().first { it.str("name") == "Screenshot Bro" }

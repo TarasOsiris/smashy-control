@@ -617,6 +617,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
                     "plan" to p?.let { o("product" to it.str("product"), "period" to it.str("period"), "store" to it.str("store"), "autoRenew" to it.str("autoRenew"), "periodEnds" to iso(Portrait.ends(it))) },
                     "country" to countryName(Portrait.country(c)), "platform" to Portrait.platformLabels[Portrait.platform(c)], "platformKey" to Portrait.platform(c), "appVersion" to Portrait.usesNow(c).first,
                     "device" to Portrait.deviceName(ph?.str("device"), ph?.str("os")), "firstSeen" to iso(Portrait.firstSeen(c)), "lastActive" to iso(Portrait.lastActive(c)),
+                    "activityStatus" to if (ph != null) "available" else if (c.long("posthogChecked") > 0) "no_matched_events" else "pending", "posthogCheckedAt" to iso(c.long("posthogChecked")),
                     "sessions" to ph?.long("sessions"), "activeDays" to ph?.long("days"),
                     "sentryIssues" to issues.size.takeIf { it > 0 }, "errorEvents" to Portrait.errorEvents(c).takeIf { it > 0 }, "crashed" to issues.any(Portrait::crash).takeIf { it },
                     "attribution" to Portrait.attribution(c),
@@ -637,6 +638,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         val errorDays = (sentry?.get("days") as? JsonArray).orEmpty().mapNotNull { it as? JsonArray }.filter { it.size >= 3 }
             .groupBy({ it[1].jsonPrimitive.content }, { it[0].jsonPrimitive.content to (it[2].jsonPrimitive.longOrNull ?: 0L) })
         return o("app" to app.str("slug"), "id" to c.str("id"), "platform" to Portrait.platformLabels[Portrait.platform(c)], "platformKey" to Portrait.platform(c), "state" to Portrait.state(c), "status" to c.str("status"), "spentUsd" to money(c.num("spent")),
+            "activityStatus" to if (ph != null) "available" else if (c.long("posthogChecked") > 0) "no_matched_events" else "pending", "posthogCheckedAt" to iso(c.long("posthogChecked")),
             "payments" to events.count { it.num("usd") > 0 && it.str("kind") != "refund" }, "updated" to iso(c.long("updated")),
             "contact" to Portrait.contact(c).let { who -> o("name" to who.name, "email" to who.email, "phone" to who.phone) },
             "overview" to o(

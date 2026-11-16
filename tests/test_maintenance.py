@@ -520,6 +520,7 @@ class PortraitImportTest(unittest.TestCase):
         sent,_,_=self.run_import({'rc_projects':{'captions-bro':'projf6cc2c24'}},now=1794550000)
         person=sent[0]['customers'][0]
         self.assertEqual((person['status'],person['spent']),('active',19.99))
+        self.assertNotIn('posthog',person,'an unconfigured lookup must not mark customer activity as checked')
         self.assertEqual(maintenance.rc_portrait_state({'subscriptions':[],'purchases':[{'usd':7}]}),['purchase',7])
         grant={'status':'active','store':'promotional','access':True,'usd':0}
         trial={'status':'trialing','store':'app_store','access':True,'usd':0}

@@ -1021,7 +1021,8 @@ def portraits(state,now=None):
     se=sentry_people(se_key,linked,owners);links.update(sentry=len(linked),sentryMatched=len(se))
    updated=set(activity)|set(changed)|set(new)|set(stale[:RC_DETAIL_BATCH])
    people=[{'id':c,'status':status,'spent':spent,'revenuecat':(details.get(c) or {}).get('detail'),
-            **({'posthog':ph.get(c),'sentry':se.get(c)} if c in activity else {})} for c,(status,spent) in chosen.items() if c in updated]
+            **({'posthog':ph.get(c)} if c in activity and ph_key and ph_project else {}),
+            **({'sentry':se.get(c)} if c in activity and se_key and app.get('sentry') else {})} for c,(status,spent) in chosen.items() if c in updated]
    for start in range(0,max(1,len(people)),20):cli('--portraits-import',data=json.dumps({'app':app['id'],'project':project,'links':links,'all':sorted(all_ids),'customers':people[start:start+20]}))
    for c in activity:
     if c in details:details[c]['activityAt']=now

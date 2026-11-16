@@ -25,7 +25,7 @@ export type PosthogActivity = {
 }
 export type CustomerIssue = { id: string; shortId: string; title: string; level: string; unhandled: boolean; platform: string; events: number; firstSeen: number; lastSeen: number; versions: string[] }
 export type SentryErrors = { issues: CustomerIssue[]; days?: [string, string, number][] }
-export type Customer = { id: string; status: string; spent: number; updated: number; revenuecat: RcDetail | null; posthog: PosthogActivity | null; sentry: SentryErrors | null }
+export type Customer = { id: string; status: string; spent: number; updated: number; posthogChecked?: number; revenuecat: RcDetail | null; posthog: PosthogActivity | null; sentry: SentryErrors | null }
 export type CustomerLinks = { project?: string; posthog?: number; posthogMatched?: number; sentry?: number; sentryMatched?: number; discovered?: number; pending?: number }
 /** Codex's analysis of one customer (owner only): written on the host with the owner's ChatGPT login, from the portrait. */
 export type FindingTone = "bad" | "warning" | "good" | "neutral"

@@ -152,6 +152,10 @@ class AppLog(private val db: Store) {
         db.execute("CREATE TABLE IF NOT EXISTS app_issues(app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, issue TEXT NOT NULL, short_id TEXT NOT NULL DEFAULT '', platform TEXT NOT NULL, title TEXT NOT NULL, culprit TEXT NOT NULL DEFAULT '', level TEXT NOT NULL, unhandled INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT '', substatus TEXT NOT NULL DEFAULT '', first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL, events INTEGER NOT NULL, users INTEGER NOT NULL, version TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '', updated INTEGER NOT NULL, PRIMARY KEY(app_id, issue))")
         // Customer portraits: what RevenueCat, PostHog and Sentry know about each customer, as JSON the host assembled.
         db.execute("CREATE TABLE IF NOT EXISTS app_customers(app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, customer TEXT NOT NULL, status TEXT NOT NULL, spent REAL NOT NULL, revenuecat TEXT, posthog TEXT, sentry TEXT, updated INTEGER NOT NULL, PRIMARY KEY(app_id, customer))")
+        if ("posthog_checked" !in db.rows("PRAGMA table_info(app_customers)").map { it.str("name") }) {
+            db.execute("ALTER TABLE app_customers ADD COLUMN posthog_checked INTEGER NOT NULL DEFAULT 0")
+            db.execute("UPDATE app_customers SET posthog_checked=updated WHERE posthog IS NOT NULL")
+        }
         if ("baseline" !in db.rows("PRAGMA table_info(app_release_events)").map { it.str("name") }) {
             db.execute("ALTER TABLE app_release_events ADD COLUMN baseline INTEGER NOT NULL DEFAULT 0")
             // Before this column existed only the first import recorded undated releases: they are that baseline.
@@ -600,10 +604,12 @@ class AppLog(private val db: Store) {
             val imported = customers.sumOf { c ->
                 val id = c.str("id"); val status = c.str("status"); val spent = (c["spent"] as? JsonPrimitive)?.doubleOrNull ?: -1.0
                 if (!customerId.matches(id) || status !in portraitStatuses || !spent.isFinite() || spent !in 0.0..1_000_000.0) return@sumOf 0
-                db.execute("INSERT INTO app_customers(app_id,customer,status,spent,revenuecat,posthog,sentry,updated) VALUES(?,?,?,?,?,?,?,?) " +
+                db.execute("INSERT INTO app_customers(app_id,customer,status,spent,revenuecat,posthog,sentry,updated,posthog_checked) VALUES(?,?,?,?,?,?,?,?,?) " +
                     "ON CONFLICT(app_id,customer) DO UPDATE SET status=excluded.status, spent=excluded.spent, revenuecat=COALESCE(excluded.revenuecat, app_customers.revenuecat), " +
-                    "posthog=CASE WHEN ? THEN app_customers.posthog ELSE excluded.posthog END, sentry=CASE WHEN ? THEN app_customers.sentry ELSE excluded.sentry END, updated=excluded.updated",
-                    appId, id, status, spent, blob(c, "revenuecat", 100_000), blob(c, "posthog", 400_000), blob(c, "sentry", 200_000), now, "posthog" !in c, "sentry" !in c)
+                    "posthog=CASE WHEN ? THEN app_customers.posthog ELSE excluded.posthog END, sentry=CASE WHEN ? THEN app_customers.sentry ELSE excluded.sentry END, " +
+                    "posthog_checked=CASE WHEN ? THEN excluded.posthog_checked ELSE app_customers.posthog_checked END, updated=excluded.updated",
+                    appId, id, status, spent, blob(c, "revenuecat", 100_000), blob(c, "posthog", 400_000), blob(c, "sentry", 200_000), now, if ("posthog" in c) now else 0,
+                    "posthog" !in c, "sentry" !in c, "posthog" in c)
             }
             val matched = db.rows("SELECT COALESCE(SUM(posthog IS NOT NULL),0) posthogMatched, COALESCE(SUM(COALESCE(json_array_length(sentry,'$.issues'),0)>0),0) sentryMatched FROM app_customers WHERE app_id=?", appId).first()
             db.setting("customer_links_$appId", JsonObject(links + matched + ("project" to JsonPrimitive(project.removePrefix("proj")))).toString())
@@ -614,7 +620,7 @@ class AppLog(private val db: Store) {
     private fun parsed(row: JsonObject, key: String): JsonObject? = row.str(key).takeIf { it.isNotEmpty() }?.let { runCatching { Json.parseToJsonElement(it).jsonObject }.getOrNull() }
     private fun links(app: Long): JsonObject = db.setting("customer_links_$app")?.let { runCatching { Json.parseToJsonElement(it).jsonObject }.getOrNull() } ?: JsonObject(emptyMap())
     private fun portrait(row: JsonObject, full: Boolean) = obj(
-        "id" to row.str("customer"), "status" to row.str("status"), "spent" to row["spent"], "updated" to row.long("updated"), "revenuecat" to parsed(row, "revenuecat"),
+        "id" to row.str("customer"), "status" to row.str("status"), "spent" to row["spent"], "updated" to row.long("updated"), "posthogChecked" to row.long("posthogChecked"), "revenuecat" to parsed(row, "revenuecat"),
         // The list needs no event trail, top events or daily errors, and of the person properties only the Apple Search Ads
         // attribution (asa_*) and OS fallback; a single portrait has everything.
         "posthog" to parsed(row, "posthog")?.let { p ->
@@ -625,13 +631,13 @@ class AppLog(private val db: Store) {
 
     /** An app's customers, biggest spenders first, with how PostHog and Sentry link to them. */
     fun customers(app: Long): JsonObject {
-        val rows = db.rows("SELECT customer, status, spent, revenuecat, posthog, sentry, updated FROM app_customers WHERE app_id=? ORDER BY spent DESC, customer LIMIT 5000", app)
+        val rows = db.rows("SELECT customer, status, spent, revenuecat, posthog, sentry, updated, posthog_checked posthogChecked FROM app_customers WHERE app_id=? ORDER BY spent DESC, customer LIMIT 5000", app)
         return obj("customers" to rows.map { portrait(it, false) }, "links" to links(app))
     }
 
     /** One customer's full portrait with their whole RevenueCat history (trials, payments, renewals, cancellations, ...). */
     fun customer(app: Long, id: String): JsonObject {
-        val row = db.rows("SELECT customer, status, spent, revenuecat, posthog, sentry, updated FROM app_customers WHERE app_id=? AND customer=?", app, id).firstOrNull() ?: throw NoSuchElementException("Customer not found.")
+        val row = db.rows("SELECT customer, status, spent, revenuecat, posthog, sentry, updated, posthog_checked posthogChecked FROM app_customers WHERE app_id=? AND customer=?", app, id).firstOrNull() ?: throw NoSuchElementException("Customer not found.")
         val events = db.rows("SELECT id, app_id appId, at, kind, project, customer, product, period, store, country, usd, amount, currency FROM app_customer_events WHERE app_id=? AND customer=? ORDER BY at LIMIT 2000", app, id)
         return obj("customer" to portrait(row, true), "events" to events, "links" to links(app))
     }
