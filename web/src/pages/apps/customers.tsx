@@ -158,7 +158,7 @@ function RankedBars({ rows }: { rows: { key: string; label: ReactNode; value: nu
 
 /* ---------- The list ---------- */
 
-const FILTERS = ["paying", "risk", "trials", "lapsed", "all"] as const
+const FILTERS = ["paying", "non_paying", "risk", "trials", "lapsed", "all"] as const
 type Filter = (typeof FILTERS)[number]
 type Sort = "spent" | "active" | "newest" | "errors"
 const SORTS: Record<Sort, [string, (a: Customer, b: Customer) => number, LucideIcon]> = {
@@ -170,6 +170,7 @@ const SORTS: Record<Sort, [string, (a: Customer, b: Customer) => number, LucideI
 const errorCount = (c: Customer) => (c.sentry?.issues ?? []).reduce((n, i) => n + (Number(i.events) || 0), 0)
 function matches(c: Customer, filter: Filter) {
   if (filter === "paying") return isPaying(c)
+  if (filter === "non_paying") return !isPaying(c)
   if (filter === "risk") return atRisk(c) !== null
   if (filter === "trials") return c.status === "trialing"
   if (filter === "lapsed") return c.status === "expired" && c.spent > 0
@@ -278,8 +279,8 @@ export function CustomersTab({ app }: { app: App }) {
   }
   const { customers, links } = query.data
   if (!customers.length) return (
-    <Empty className="border"><EmptyHeader><EmptyTitle>No paying customers yet</EmptyTitle>
-      <EmptyDescription>Customers appear here once they pay or start a trial. The host collects them hourly from RevenueCat, with their activity from PostHog and errors from Sentry.</EmptyDescription></EmptyHeader></Empty>
+    <Empty className="border"><EmptyHeader><EmptyTitle>No customers imported yet</EmptyTitle>
+      <EmptyDescription>The host collects all RevenueCat customers hourly, including free users, with their activity from PostHog and errors from Sentry.</EmptyDescription></EmptyHeader></Empty>
   )
   const needle = search.trim().toLowerCase()
   // At-risk customers read soonest-ending first, whatever the sort says.
@@ -290,11 +291,13 @@ export function CustomersTab({ app }: { app: App }) {
   return (
     <div className="customers-tab">
       <LinkNote links={links} app={app} />
+      {!!links.pending && <p className="mb-3 text-sm text-muted-foreground">{number(customers.length)} of {number(links.discovered ?? customers.length + links.pending)} customers imported. {plural(links.pending, "customer")} will be added as their billing history is checked in the next hourly imports.</p>}
       <Overview list={customers} />
       <AdsSection app={app} />
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <ToggleGroup type="single" variant="outline" size="sm" value={filter} onValueChange={(v) => v && setFilter(v as Filter)} aria-label="Show">
           <ToggleGroupItem value="paying"><CircleDollarSign />Paying {count("paying")}</ToggleGroupItem>
+          <ToggleGroupItem value="non_paying"><User />Non-paying {count("non_paying")}</ToggleGroupItem>
           <ToggleGroupItem value="risk"><TriangleAlert />At risk {count("risk")}</ToggleGroupItem>
           <ToggleGroupItem value="trials"><Hourglass />Trials {count("trials")}</ToggleGroupItem>
           <ToggleGroupItem value="lapsed"><UserMinus />Lapsed {count("lapsed")}</ToggleGroupItem>
@@ -381,6 +384,7 @@ function Plans({ c, app, events, project }: { c: Customer; app: App; events: Cus
           </li>
         ))}
         {!rc && <li className="text-sm text-muted-foreground">RevenueCat details arrive with the next hourly import.</li>}
+        {rc && !rc.subscriptions.length && !rc.purchases.length && <li className="text-sm text-muted-foreground">No trials, subscriptions or purchases recorded.</li>}
       </ul>
       {!!rc?.entitlements?.length && <div className="mt-3 flex flex-wrap gap-1.5">{rc.entitlements.map((e) => <span key={e} className="inline-flex items-center gap-1 rounded bg-emerald-500/10 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 ring-1 ring-emerald-500/20 ring-inset dark:text-emerald-300"><Sparkles className="size-3" />{e}</span>)}</div>}
       {rc?.experiment?.name && <p className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground"><FlaskConical className="size-3.5 shrink-0" />In the experiment “{rc.experiment.name}”{rc.experiment.variant && `, variant ${rc.experiment.variant}`}.</p>}

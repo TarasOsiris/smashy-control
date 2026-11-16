@@ -356,6 +356,14 @@ class McpTest {
             assertEquals("Unknown", summary["bySource"]!!.jsonArray[0].jsonObject.str("label"))
             suspend fun only(filter: String) = call("list_customers", obj("app" to "captions-bro", "filter" to filter))["customers"]!!.jsonArray.map { it.jsonObject.str("id") }
             assertEquals(listOf("gifted"), only("free_access")); assertEquals(listOf("staying"), only("with_errors"))
+            log.importPortraits(obj("app" to app, "project" to "proj1234567", "customers" to listOf(
+                obj("id" to "free-user", "status" to "free", "spent" to 0, "revenuecat" to obj("subscriptions" to emptyList<String>(), "purchases" to emptyList<String>())),
+                obj("id" to "lapsed-user", "status" to "expired", "spent" to 10)), "links" to obj("discovered" to 6, "pending" to 1, "posthog" to 77, "posthogMatched" to 1, "sentry" to 1, "sentryMatched" to 1)))
+            assertEquals(listOf("free-user", "gifted", "lapsed-user"), only("non_paying").sorted())
+            val nonPaying = call("list_customers", obj("app" to "captions-bro", "filter" to "non_paying"))
+            assertEquals(3, nonPaying["summary"]!!.jsonObject.long("nonPaying"))
+            assertEquals(1, nonPaying["summary"]!!.jsonObject.long("pending"))
+            assertEquals("free user, no trial or purchase", call("get_customer", obj("app" to "captions-bro", "customer" to "free-user")).str("state"))
 
             // The portrait: overview, sessions step by step, errors per day and links.
             val staying = call("get_customer", obj("app" to "captions-bro", "customer" to "staying"))

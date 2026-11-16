@@ -521,7 +521,8 @@ def rc_list(key,path,limit=2000):
  items=[];url='https://api.revenuecat.com/v2'+path
  while url and len(items)<limit:
   if not url.startswith('https://api.revenuecat.com/v2/'):raise ValueError('Unexpected RevenueCat page link')
-  data=http_json(url,{'Authorization':'Bearer '+key});items+=data.get('items',[]);url=data.get('next_page')
+  data=http_json(url,{'Authorization':'Bearer '+key});items+=data.get('items',[])
+  url=urllib.parse.urljoin('https://api.revenuecat.com',data['next_page']) if data.get('next_page') else None
   time.sleep(0.12)
  return items
 def rc_preview(key,project,status,sort,direction):
@@ -766,6 +767,8 @@ def sentry(state,now=None):
 PORTRAITS_EVERY=3600
 RC_DETAIL_EVERY=6*3600
 RC_DETAIL_BATCH=40
+RC_DISCOVERY_BATCH=200
+PORTRAIT_LIMIT=5000
 # Raised when rc_detail keeps something new, so every cached customer is read again (RC_DETAIL_BATCH at a time).
 RC_DETAIL_VERSION=2
 PORTRAITS=STATE/'portraits.json'
@@ -810,6 +813,13 @@ def rc_detail(key,project,customer,products,entitlements):
          'platform':(c.get('last_seen_platform') or '')[:20],'platformVersion':(c.get('last_seen_platform_version') or '')[:60],'entitlements':[e for e in active if e][:10],'attributes':attributes,'aliases':aliases,
          'subscriptions':sorted(subs,key=lambda s:-s['startsAt'])[:30],'purchases':sorted(buys,key=lambda b:-b['at'])[:50],
          'experiment':{'name':plain(experiment.get('name') or experiment.get('id') or '',80),'variant':plain(experiment.get('variant') or '',40)} if experiment else None}
+def rc_portrait_state(detail):
+ """Classify directory customers from production history, never from the absence of an audience-preview match."""
+ subs=detail.get('subscriptions') or [];buys=detail.get('purchases') or []
+ plan=next((s for s in subs if s['access'] and s['store']!='promotional'),None) or next((s for s in subs if s['access']),None) or next(iter(subs),None)
+ status=plan['status'] if plan else 'purchase' if buys else 'free'
+ spent=round(sum(s['usd'] for s in subs)+sum(b['usd'] for b in buys),2)
+ return [status,max(0,spent)]
 def ph_people(key,project,owners):
  """PostHog activity of RevenueCat customers over 180 days. Apps identify people by their RevenueCat ID (the distinct_id) or keep it in
  the rc_user_id person property; `owners` maps every RevenueCat ID, aliases included, to its customer. A customer seen on several
@@ -885,9 +895,8 @@ def sentry_people(key,projects,owners):
     person['days'].append([str(row.get('timestamp.to_day') or '')[:10],issue,n])
  return {c:{'issues':sorted(p['issues'].values(),key=lambda i:-i['lastSeen'])[:100],'days':p['days'][:1000]} for c,p in out.items()}
 def portraits(state,now=None):
- """Import a portrait of every RevenueCat customer (anyone who started a trial, subscribed or bought): RevenueCat details (refreshed
- every 6 hours, or at once when they pay or change plans), PostHog activity and Sentry errors, linked by RevenueCat ID. RevenueCat
- details are cached in portraits.json."""
+ """Import RevenueCat customers including free users, with linked PostHog activity and Sentry errors. The complete directory
+ is paginated; new directory-only customers are checked in bounded batches before their payment state is shown."""
  now=time.time() if now is None else now
  if now-state.get('portraits_at',0)<PORTRAITS_EVERY:return
  state['portraits_at']=now
@@ -898,37 +907,54 @@ def portraits(state,now=None):
  for app in json.loads(cli('--app-stores'))['apps']:
   slug=app.get('slug','');path=RC_KEYS/('revenuecat-'+slug+'.secret');project=state.get('rc_projects',{}).get(slug)
   known=(state.get('rc_customers',{}).get(slug) or {}).get('customers') or {}
-  if not re.fullmatch(r'[a-z0-9-]{1,80}',slug) or not path.exists() or not project or not known:continue
+  if not re.fullmatch(r'[a-z0-9-]{1,80}',slug) or not path.exists() or not project:continue
   try:
    key=path.read_text().strip()
+   listed=rc_list(key,'/projects/'+project+'/customers?limit=100',PORTRAIT_LIMIT+1)
+   if len(listed)>PORTRAIT_LIMIT:raise ValueError('Customer directory exceeds portrait limit')
+   directory={c['id']:c for c in listed if CUSTOMER_ID.fullmatch(c.get('id',''))}
    chosen={c:v for c,v in known.items() if CUSTOMER_ID.fullmatch(c)}
+   all_ids=set(directory)|set(chosen)
+   if len(all_ids)>PORTRAIT_LIMIT:raise ValueError('Customer directory exceeds portrait limit')
    details=cache.setdefault(slug,{})
-   for c in [c for c in details if c not in chosen]:del details[c]
+   for c in [c for c in details if c not in all_ids]:del details[c]
+   for c in directory:
+    if c not in chosen and c in details:chosen[c]=rc_portrait_state(details[c]['detail'])
    products=entitlements=None
    # New customers and those whose plan or spend changed are read now; of the rest, at most RC_DETAIL_BATCH of the oldest per run.
    changed=[c for c,v in chosen.items() if c not in details or details[c]['sig']!=list(v)]
    stale=sorted((c for c in chosen if c not in changed and (details[c].get('v')!=RC_DETAIL_VERSION or now-details[c]['at']>=RC_DETAIL_EVERY)),key=lambda c:(details[c].get('v')==RC_DETAIL_VERSION,details[c]['at']))
-   for c in changed+stale[:RC_DETAIL_BATCH]:
-    status,spent=chosen[c];known_detail=details.get(c)
+   new=sorted((c for c in directory if c not in chosen),key=lambda c:-(directory[c].get('last_seen_at') or 0))[:RC_DISCOVERY_BATCH]
+   for c in changed+new+stale[:RC_DETAIL_BATCH]:
+    known_detail=details.get(c)
     if products is None:
      products=rc_products(key,project)
      entitlements={e['id']:(e.get('display_name') or e.get('lookup_key') or e['id'])[:60] for e in rc_list(key,'/projects/'+project+'/entitlements?limit=100') if e.get('id')}
-    try:details[c]={'at':now,'v':RC_DETAIL_VERSION,'sig':[status,spent],'detail':rc_detail(key,project,c,products,entitlements)}
+    try:
+     detail=rc_detail(key,project,c,products,entitlements)
+     signature=chosen[c] if c in known else rc_portrait_state(detail)
+     chosen[c]=signature
+     details[c]={'at':now,'v':RC_DETAIL_VERSION,'sig':list(signature),'detail':detail}
     except (urllib.error.URLError,ValueError,KeyError,TypeError,OSError):
      if not known_detail:raise
    owners={c:c for c in chosen}
    for c in chosen:
     for alias in ((details.get(c) or {}).get('detail') or {}).get('aliases',[]):
      if CUSTOMER_ID.fullmatch(alias):owners.setdefault(alias,c)
-   links={'posthog':0,'posthogMatched':0,'sentry':0,'sentryMatched':0};ph={};se={}
+   links={'posthog':0,'posthogMatched':0,'sentry':0,'sentryMatched':0,'discovered':len(all_ids),'pending':len(all_ids-set(chosen))};ph={};se={}
    ph_project=(state.get('ph_projects') or {}).get(slug)
-   if ph_key and ph_project:ph=ph_people(ph_key,ph_project,owners);links.update(posthog=ph_project,posthogMatched=len(ph))
+   if ph_key and ph_project:
+    # Keep per-query result caps from cutting off free users' trails as the directory grows.
+    ids=list(chosen)
+    for start in range(0,len(ids),50):
+     batch=set(ids[start:start+50]);ph.update(ph_people(ph_key,ph_project,{alias:c for alias,c in owners.items() if c in batch}))
+    links.update(posthog=ph_project,posthogMatched=len(ph))
    if se_key and app.get('sentry'):
     if se_projects is None:se_projects={p['slug']:p for p in sentry_get(se_key,'/organizations/'+SENTRY_ORG+'/projects/')}
     linked=[se_projects[s] for s in app['sentry'] if s in se_projects]
     se=sentry_people(se_key,linked,owners);links.update(sentry=len(linked),sentryMatched=len(se))
    people=[{'id':c,'status':status,'spent':spent,'revenuecat':(details.get(c) or {}).get('detail'),'posthog':ph.get(c),'sentry':se.get(c)} for c,(status,spent) in chosen.items()]
-   for start in range(0,max(1,len(people)),20):cli('--portraits-import',data=json.dumps({'app':app['id'],'project':project,'links':links,'all':list(chosen),'customers':people[start:start+20]}))
+   for start in range(0,max(1,len(people)),20):cli('--portraits-import',data=json.dumps({'app':app['id'],'project':project,'links':links,'all':sorted(all_ids),'customers':people[start:start+20]}))
   except (urllib.error.URLError,ValueError,KeyError,IndexError,TypeError,AttributeError,OSError,subprocess.CalledProcessError):failed.append(slug)
  temp=STATE/'portraits.tmp';temp.write_text(json.dumps(cache));temp.chmod(0o600);temp.replace(PORTRAITS)
  if failed:raise RuntimeError('Customer portrait import failed for '+', '.join(failed))

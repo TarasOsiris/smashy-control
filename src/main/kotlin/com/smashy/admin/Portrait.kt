@@ -36,6 +36,8 @@ internal object Portrait {
         fun next(word: String) = if (end > 0) ", $word ${utcDay(end)}" else ""
         if (p != null && grant(p) && access(p)) return "free access granted in RevenueCat, " + grantEnds(p, now)
         return when (c.str("status")) {
+            "free" -> "free user, no trial or purchase"
+            "paused" -> "subscription paused"
             "trialing" -> if (cancelled) "trial cancelled" + next("ends") else "in trial" + next("pays")
             "active" -> if (cancelled) "cancelled" + next("access until") else "subscriber" + next("renews")
             "in_grace_period", "in_billing_retry" -> "billing issue, payment failing"

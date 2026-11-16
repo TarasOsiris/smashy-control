@@ -260,6 +260,33 @@ describe("apps", () => {
     expect(document.querySelector(".customer-portrait")).not.toHaveTextContent(/events don’t carry|not linked/)
   })
 
+  it("includes free users, unpaid trials and lapsed subscribers in the non-paying filter and opens their portraits", async () => {
+    const standard = routes(), list = customers(), sample = list.customers[1]
+    const free = { ...sample, id: "free-customer", status: "free", spent: 0, revenuecat: { ...sample.revenuecat, subscriptions: [], purchases: [] } }
+    const lapsed = { ...sample, id: "former-subscriber", status: "expired", spent: 10 }
+    mockApi((path) => {
+      if (path.startsWith("/api/customers?")) return { ...list, customers: [...list.customers, free, lapsed], links: { ...list.links, discovered: 8, pending: 2 } }
+      if (path.startsWith("/api/customer?")) return { customer: free, events: [], links: list.links }
+      return standard(path)
+    })
+    await renderApp("#apps?app=captions-bro&tab=customers&show=non_paying")
+    const user = userEvent.setup()
+    expect(await screen.findByRole("radio", { name: "Non-paying 4" })).toHaveAttribute("aria-checked", "true")
+    await waitFor(() => expect(document.querySelectorAll(".customer-item")).toHaveLength(4))
+    expect(document.querySelector(".customer-list")).toHaveTextContent(/Free user/)
+    expect(document.querySelector(".customer-list")).toHaveTextContent(/Lapsed/)
+    expect(document.querySelector(".customers-tab")).toHaveTextContent("6 of 8 customers imported")
+    expect(document.querySelector(`[data-customer="${SUBSCRIBER}"]`)).toBeNull()
+    await user.click(document.querySelector('[data-customer="free-customer"]') as HTMLElement)
+    const portrait = await waitFor(() => { const p = document.querySelector(".customer-portrait"); expect(p).not.toBeNull(); return p as HTMLElement })
+    expect(portrait).toHaveTextContent(/Free user.*no trial or purchase/)
+    expect(portrait).toHaveTextContent("No trials, subscriptions or purchases recorded.")
+    expect(portrait).toHaveTextContent(/Activity/)
+    await user.click(screen.getByRole("link", { name: /All customers/ }))
+    expect(location.hash).toContain("show=non_paying")
+    expect(screen.getByRole("radio", { name: "Non-paying 4" })).toHaveAttribute("aria-checked", "true")
+  })
+
   it("shows an app's customers and a portrait of each from RevenueCat, PostHog and Sentry", async () => {
     const calls = mockApi(routes())
     await renderApp("#apps?app=captions-bro&tab=customers")

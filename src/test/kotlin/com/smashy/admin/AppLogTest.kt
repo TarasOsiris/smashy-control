@@ -341,6 +341,15 @@ class AppLogTest {
             val one = log.customer(id, a)
             assertEquals(setOf("events", "daily", "top", "recent", "properties"), one["customer"]!!.jsonObject["posthog"]!!.jsonObject.keys)
             assertEquals(listOf("new"), one["events"]!!.jsonArray.map { it.jsonObject.str("kind") })
+            val free = "free-user"
+            assertEquals(1, log.importPortraits(obj("app" to id, "project" to "projf6cc2c24", "all" to listOf(a, b, free),
+                "links" to obj("discovered" to 4, "pending" to 1), "customers" to listOf(person(free, "free", 0, rc = obj("subscriptions" to emptyList<String>(), "purchases" to emptyList<String>()), posthog = activity)))))
+            val freeData = log.customer(id, free)
+            assertEquals("free", freeData["customer"]!!.jsonObject.str("status"))
+            assertEquals(0, freeData["events"]!!.jsonArray.size)
+            assertEquals(4, log.customers(id)["links"]!!.jsonObject.long("discovered"))
+            assertEquals(1, log.customers(id)["links"]!!.jsonObject.long("pending"))
+            assertEquals("free user, no trial or purchase", Portrait.state(freeData["customer"]!!.jsonObject))
             // A later import without RevenueCat details keeps them, replaces activity, and drops customers no longer listed.
             log.importPortraits(obj("app" to id, "project" to "projf6cc2c24", "all" to listOf(a), "customers" to listOf(person(a, "expired", 19.99, rc = null))))
             val after = log.customers(id)["customers"]!!.jsonArray.map { it.jsonObject }
@@ -350,6 +359,11 @@ class AppLogTest {
             assertFailsWith<IllegalArgumentException> { log.importPortraits(obj("app" to id, "project" to "../x")) }
             assertFailsWith<IllegalArgumentException> { log.importPortraits(obj("app" to id, "project" to "projf6cc2c24", "customers" to listOf(person(a, "active", 1, rc = obj("x" to "y".repeat(100_001)))))) }
             assertFailsWith<NoSuchElementException> { log.importPortraits(obj("app" to 999, "project" to "projf6cc2c24")) }
+            assertFailsWith<IllegalArgumentException> { log.importPortraits(obj("app" to id, "project" to "projf6cc2c24", "all" to "bad directory")) }
+            assertFailsWith<IllegalArgumentException> { log.importPortraits(obj("app" to id, "project" to "projf6cc2c24", "all" to listOf("bad id!"))) }
+            assertEquals(1, log.customers(id)["customers"]!!.jsonArray.size, "an invalid directory must not delete customers")
+            log.importPortraits(obj("app" to id, "project" to "projf6cc2c24", "all" to emptyList<String>()))
+            assertTrue(log.customers(id)["customers"]!!.jsonArray.isEmpty(), "an explicitly empty directory removes its old customers")
         }
     }
 

@@ -402,6 +402,7 @@ class PortraitImportTest(unittest.TestCase):
         self.rc_reads.append(path)
         return {'first_seen_at':1793000000000,'last_seen_at':1794500000000,'last_seen_app_version':'1.11','last_seen_country':'UA','last_seen_platform':'iOS','last_seen_platform_version':'26.5','active_entitlements':{'items':[{'entitlement_id':'entl1'}]},'experiment':None}
     def rc_list(self,key,path,limit=2000):
+        if path.endswith('/customers?limit=100'):return getattr(self,'directory',[])
         if path.endswith('/entitlements?limit=100'):return [{'id':'entl1','display_name':'Pro'}]
         if '/attributes' in path:return [{'name':'$email','value':'person@example.com'},{'name':'$idfa','value':'AAAA'},{'name':'$mediaSource','value':'Apple Search Ads'},{'name':'$campaign','value':'Captions Bro Ukraine'},{'name':'$displayName','value':'Some One'},{'name':'$attConsentStatus','value':'denied'}]
         if '/aliases' in path:return [{'id':self.A},{'id':self.OLD}] if '%3Aaaa' in path else []
@@ -411,10 +412,11 @@ class PortraitImportTest(unittest.TestCase):
         raise AssertionError(path)
     def ph_query(self,key,project,sql):
         self.assertEqual((key,project),('phx_test',483956));self.sql.append(sql)
-        c=self.A
+        c=getattr(self,'ph_customer',self.A)
         if 'FROM person_distinct_ids' in sql:
-            self.assertIn("'"+self.OLD+"'",sql);self.assertNotIn('bad id',sql)
-            return [[self.OLD,'9c8817f3-e912-5613-bc9f-424afd9980a9'],['$RCAnonymousID:stranger','17d6ba94-0149-5c38-879f-09b842519941']]
+            if c==self.A:self.assertIn("'"+self.OLD+"'",sql)
+            self.assertNotIn('bad id',sql)
+            return [[self.OLD if c==self.A else c,'9c8817f3-e912-5613-bc9f-424afd9980a9'],['$RCAnonymousID:stranger','17d6ba94-0149-5c38-879f-09b842519941']]
         if 'argMin(' in sql:return [[c,'2026-11-01T10:00:00Z','2026-11-13T10:00:00Z',50,3,4,['1.11','1.10'],'iPhone15,4','iOS','26.5','1.11','1.10']]
         if 'FROM persons WHERE id IN' in sql:return [['9c8817f3-e912-5613-bc9f-424afd9980a9',json.dumps({'is_pro':True,'$email':'x@y.z','$geoip_latitude':50.4,'$geoip_city_name':'Kyiv','$initial_geoip_postal_code':'01001','first_name':'Some','caption_locale':'uk-UA'})]]
         if 'AS day' in sql:return [[c,'2026-11-13',50,4]]
@@ -428,7 +430,7 @@ class PortraitImportTest(unittest.TestCase):
         self.assertIn('project=31',path)
         row=lambda user,tag,day,n:{'user.id':user,'tags[rc_user_id]':tag,'issue.id':'77','issue':'CAPTIONS-BRO-3','title':'WatchdogTermination','level':'fatal','error.handled':'0','release':'com.smashyapps.captionsbro@1.11+5',
                                     'timestamp.to_day':day+'T00:00:00+00:00','count()':n,'min(timestamp)':day+'T10:00:00+00:00','max(timestamp)':day+'T11:00:00+00:00'}
-        return [row(self.A,'','2026-11-12',2),row('install-1',self.OLD,'2026-11-13',1),row('someone-else','','2026-11-13',9)]
+        return [row(getattr(self,'ph_customer',self.A),'','2026-11-12',2),row('install-1',self.OLD,'2026-11-13',1),row('someone-else','','2026-11-13',9)]
     def run_import(self,state,now,known=None):
         sent=[];self.rc_reads=[];self.sql=[]
         def cli(*args,data=None):
@@ -452,7 +454,7 @@ class PortraitImportTest(unittest.TestCase):
         sent,cache,mode=self.run_import(state,now=1794550000)
         self.assertEqual(len(sent),1);s=sent[0]
         self.assertEqual((s['app'],s['project'],s['all']),(1,'projf6cc2c24',[self.A,self.B]))
-        self.assertEqual(s['links'],{'posthog':483956,'posthogMatched':1,'sentry':1,'sentryMatched':1})
+        self.assertEqual(s['links'],{'posthog':483956,'posthogMatched':1,'sentry':1,'sentryMatched':1,'discovered':2,'pending':0})
         a,b=s['customers']
         self.assertEqual((a['id'],a['status'],a['spent'],b['id'],b['posthog'],b['sentry']),(self.A,'active',19.99,self.B,None,None))
         rc=a['revenuecat']
@@ -493,6 +495,67 @@ class PortraitImportTest(unittest.TestCase):
         for entry in cache['captions-bro'].values():entry.pop('v')
         self.run_import(state,now=1794550000+8*3600,known=cache)
         self.assertEqual(sorted(self.rc_reads),['/projects/projf6cc2c24/customers/%24RCAnonymousID%3Aaaa','/projects/projf6cc2c24/customers/%24RCAnonymousID%3Abbb'])
+
+    def test_free_users_are_imported_even_when_the_app_has_no_billing_customers(self):
+        self.directory=[{'id':self.B,'last_seen_at':1794500000000}];self.ph_customer=self.B
+        state={'rc_projects':{'captions-bro':'projf6cc2c24'},'ph_projects':{'captions-bro':483956}}
+        sent,cache,_=self.run_import(state,now=1794550000)
+        person=sent[0]['customers'][0]
+        self.assertEqual((person['id'],person['status'],person['spent']),(self.B,'free',0))
+        self.assertEqual(person['revenuecat']['subscriptions'],[]);self.assertEqual(person['revenuecat']['purchases'],[])
+        self.assertEqual(person['posthog']['events'],50);self.assertEqual(person['sentry']['issues'][0]['events'],2)
+        self.assertEqual(sent[0]['links']['pending'],0)
+        # A second import keeps the free customer and their cached details.
+        sent,cache,_=self.run_import(state,now=1794553700,known=cache)
+        self.assertEqual(self.rc_reads,[]);self.assertEqual(sent[0]['customers'][0]['status'],'free')
+        # When they convert, the billing import takes priority and refreshes their details immediately.
+        state['rc_customers']={'captions-bro':{'customers':{self.B:['active',4.99]}}}
+        sent,_,_=self.run_import(state,now=1794557400,known=cache)
+        self.assertEqual((sent[0]['customers'][0]['status'],sent[0]['customers'][0]['spent']),('active',4.99))
+        self.assertEqual(len(self.rc_reads),1)
+
+    def test_directory_customers_with_production_history_are_not_assumed_free(self):
+        self.directory=[{'id':self.A}]
+        sent,_,_=self.run_import({'rc_projects':{'captions-bro':'projf6cc2c24'}},now=1794550000)
+        person=sent[0]['customers'][0]
+        self.assertEqual((person['status'],person['spent']),('active',19.99))
+        self.assertEqual(maintenance.rc_portrait_state({'subscriptions':[],'purchases':[{'usd':7}]}),['purchase',7])
+        grant={'status':'active','store':'promotional','access':True,'usd':0}
+        trial={'status':'trialing','store':'app_store','access':True,'usd':0}
+        self.assertEqual(maintenance.rc_portrait_state({'subscriptions':[grant,trial]}),['trialing',0])
+        self.assertEqual(maintenance.rc_portrait_state({'subscriptions':[{**trial,'status':'expired','access':False}]}),['expired',0])
+
+    def test_directory_backfill_is_bounded_and_resumes_without_dropping_imported_users(self):
+        self.directory=[{'id':self.B,'last_seen_at':2},{'id':'other-free-user','last_seen_at':1}];self.ph_customer=self.B
+        state={'rc_projects':{'captions-bro':'projf6cc2c24'}}
+        with patch.object(maintenance,'RC_DISCOVERY_BATCH',1):
+            sent,cache,_=self.run_import(state,now=1794550000)
+            self.assertEqual([p['id'] for p in sent[0]['customers']],[self.B])
+            self.assertEqual((sent[0]['links']['discovered'],sent[0]['links']['pending']),(2,1))
+            self.assertEqual(set(sent[0]['all']),{self.B,'other-free-user'})
+            sent,_,_=self.run_import(state,now=1794553700,known=cache)
+            self.assertEqual({p['id'] for p in sent[0]['customers']},{self.B,'other-free-user'})
+            self.assertEqual(sent[0]['links']['pending'],0);self.assertEqual(len(self.rc_reads),1)
+
+    def test_oversized_directory_fails_before_importing_an_incomplete_customer_set(self):
+        self.directory=[{'id':self.A},{'id':self.B}]
+        with patch.object(maintenance,'PORTRAIT_LIMIT',1),self.assertRaisesRegex(RuntimeError,'captions-bro'):
+            self.run_import({'rc_projects':{'captions-bro':'projf6cc2c24'}},now=1794550000)
+
+
+class RevenueCatPaginationTest(unittest.TestCase):
+    def test_relative_and_absolute_page_links_are_followed(self):
+        pages=[{'items':[{'id':'a'}],'next_page':'/v2/projects/proj123/customers?starting_after=a'},
+               {'items':[{'id':'b'}],'next_page':'https://api.revenuecat.com/v2/projects/proj123/customers?starting_after=b'},
+               {'items':[{'id':'c'}],'next_page':None}]
+        with patch.object(maintenance,'http_json',side_effect=pages) as http,patch.object(maintenance.time,'sleep'):
+            self.assertEqual([c['id'] for c in maintenance.rc_list('sk','/projects/proj123/customers?limit=100')],['a','b','c'])
+            self.assertEqual(http.call_args_list[1].args[0],'https://api.revenuecat.com/v2/projects/proj123/customers?starting_after=a')
+
+    def test_untrusted_page_link_is_rejected_before_sending_the_key(self):
+        with patch.object(maintenance,'http_json',return_value={'items':[],'next_page':'https://elsewhere.example/v2/customers'}) as http,patch.object(maintenance.time,'sleep'):
+            with self.assertRaisesRegex(ValueError,'Unexpected RevenueCat page link'):maintenance.rc_list('sk','/projects/proj123/customers')
+            self.assertEqual(http.call_count,1)
 
 
 class ReviewImportTest(unittest.TestCase):

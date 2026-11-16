@@ -4,8 +4,8 @@ import { href } from "./router"
 import { isFailure, sqlLink } from "./health"
 
 /**
- * Customer portraits: what RevenueCat, PostHog and Sentry know about each RevenueCat customer (anyone who started a trial,
- * subscribed or bought), linked by RevenueCat ID. The host collects them hourly; PostHog covers 180 days and Sentry 90.
+ * Customer portraits: what RevenueCat, PostHog and Sentry know about each RevenueCat customer, including free users,
+ * linked by RevenueCat ID. The host collects them hourly; PostHog covers 180 days and Sentry 90.
  */
 export type RcSubscription = { product: string; period: string; store: string; status: string; autoRenew: string; startsAt: number; periodStartsAt: number; periodEndsAt: number; endsAt: number; access: boolean; usd: number; country: string; offering: string }
 export type RcPurchase = { product: string; store: string; at: number; usd: number; status: string; country: string; offering: string }
@@ -26,7 +26,7 @@ export type PosthogActivity = {
 export type CustomerIssue = { id: string; shortId: string; title: string; level: string; unhandled: boolean; platform: string; events: number; firstSeen: number; lastSeen: number; versions: string[] }
 export type SentryErrors = { issues: CustomerIssue[]; days?: [string, string, number][] }
 export type Customer = { id: string; status: string; spent: number; updated: number; revenuecat: RcDetail | null; posthog: PosthogActivity | null; sentry: SentryErrors | null }
-export type CustomerLinks = { project?: string; posthog?: number; posthogMatched?: number; sentry?: number; sentryMatched?: number }
+export type CustomerLinks = { project?: string; posthog?: number; posthogMatched?: number; sentry?: number; sentryMatched?: number; discovered?: number; pending?: number }
 /** Codex's analysis of one customer (owner only): written on the host with the owner's ChatGPT login, from the portrait. */
 export type FindingTone = "bad" | "warning" | "good" | "neutral"
 export type Finding = { text: string; tone: FindingTone }
@@ -89,6 +89,8 @@ export function customerState(c: Customer): { label: string; tone: Tone; note: s
   const plan = currentPlan(c), ends = plan?.periodEndsAt || plan?.endsAt || 0, cancelled = plan?.autoRenew === "will_not_renew"
   if (isGrant(plan) && plan!.access) return { label: "Free access", tone: "ready", note: grantEnds(ends) }
   switch (c.status) {
+    case "free": return { label: "Free user", tone: "neutral", note: "no trial or purchase" }
+    case "paused": return { label: "Paused", tone: "pending", note: "subscription paused" }
     case "trialing": return cancelled ? { label: "Trial cancelled", tone: "pending", note: ends ? `ends ${shortDate(ends)}` : "" } : { label: "In trial", tone: "ready", note: ends ? `pays ${shortDate(ends)}` : "" }
     case "active": return cancelled ? { label: "Cancelled", tone: "pending", note: ends ? `access until ${shortDate(ends)}` : "" } : { label: "Subscriber", tone: "live", note: ends ? `renews ${shortDate(ends)}` : "" }
     case "in_grace_period": case "in_billing_retry": return { label: "Billing issue", tone: "bad", note: "payment failing" }

@@ -11,6 +11,7 @@ function customer(extra: Partial<Customer> = {}, rc: Record<string, unknown> = {
 describe("customer state", () => {
   it("names what the customer is now and what happens next", () => {
     expect(customerState(customer())).toMatchObject({ label: "Subscriber", tone: "live", note: expect.stringMatching(/^renews /) })
+    expect(customerState(customer({ status: "free", spent: 0 }, { subscriptions: [] }))).toEqual({ label: "Free user", tone: "neutral", note: "no trial or purchase" })
     expect(customerState(customer({}, { subscriptions: [sub({ autoRenew: "will_not_renew" })] }))).toMatchObject({ label: "Cancelled", tone: "pending", note: expect.stringMatching(/^access until /) })
     expect(customerState(customer({ status: "trialing", spent: 0 }))).toMatchObject({ label: "In trial", tone: "ready", note: expect.stringMatching(/^pays /) })
     expect(customerState(customer({ status: "trialing", spent: 0 }, { subscriptions: [sub({ autoRenew: "will_not_renew" })] })).label).toBe("Trial cancelled")

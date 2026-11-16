@@ -29,9 +29,9 @@ class AppLog(private val db: Store) {
         private val subscriptionColumns = linkedMapOf("mrr" to ("mrr" to "REAL"), "actives" to ("actives" to "INTEGER"), "activeTrials" to ("active_trials" to "INTEGER"),
             "trialConversions" to ("trial_conversions" to "INTEGER"), "completedTrials" to ("completed_trials" to "INTEGER"), "newCustomers" to ("new_customers" to "INTEGER"))
         /** RevenueCat customer states of portrayed customers; "purchase" is a one-time buyer without a subscription. */
-        private val portraitStatuses = setOf("active", "trialing", "in_grace_period", "in_billing_retry", "expired", "purchase")
+        private val portraitStatuses = setOf("active", "trialing", "in_grace_period", "in_billing_retry", "expired", "purchase", "free", "paused")
         private val customerId = Regex("[A-Za-z0-9$:._@+-]{1,200}")
-        private val linkKeys = setOf("posthog", "posthogMatched", "sentry", "sentryMatched")
+        private val linkKeys = setOf("posthog", "posthogMatched", "sentry", "sentryMatched", "discovered", "pending")
         private val sentryProject = Regex("[a-z0-9][a-z0-9_-]{0,49}")
         private val sentryLink = Regex("https://[a-z0-9-]+\\.sentry\\.io/[^\\s\"<>]{0,380}")
         private val issueLevels = setOf("fatal", "error", "warning", "info", "debug", "sample")
@@ -575,7 +575,7 @@ class AppLog(private val db: Store) {
     }
 
     /**
-     * Portraits of an app's RevenueCat customers (anyone who started a trial, subscribed or bought), collected by the host: RevenueCat details (last seen, attribution
+     * Portraits of an app's RevenueCat customers, including people who only use free features, collected by the host: RevenueCat details (last seen, attribution
      * and other attributes, subscriptions, purchases), PostHog activity over 180 days and the Sentry errors they hit in 90 days.
      * `all` lists every current customer, so people who no longer qualify are removed; RevenueCat details missing from an import
      * keep their stored value. `links` says how many customers PostHog and Sentry could be matched for.
@@ -585,7 +585,9 @@ class AppLog(private val db: Store) {
         if (db.rows("SELECT id FROM apps WHERE id=?", appId).isEmpty()) throw NoSuchElementException("App not found.")
         val project = value.str("project"); require(project.matches(Regex("(proj)?[a-f0-9]{6,20}"))) { "Invalid RevenueCat project." }
         val customers = (value["customers"] as? JsonArray).orEmpty().map { it.jsonObject }
-        val all = list(value["all"]).filter { customerId.matches(it) }.toSet()
+        require("all" !in value || value["all"] is JsonArray) { "The customer directory must be a list." }
+        val all = list(value["all"]).toSet()
+        require(all.all { customerId.matches(it) }) { "Invalid customer ID in directory." }
         require(customers.size <= 200 && all.size <= 5000) { "Too many customers in one import." }
         val links = (value["links"] as? JsonObject).orEmpty().filterKeys { it in linkKeys }
             .mapValues { (_, v) -> JsonPrimitive(((v as? JsonPrimitive)?.longOrNull ?: 0L).coerceIn(0, 999_999_999_999)) }
@@ -594,7 +596,7 @@ class AppLog(private val db: Store) {
         stamp("portraits")
         return db.atomic {
             db.setting("customer_links_$appId", JsonObject(links + ("project" to JsonPrimitive(project.removePrefix("proj")))).toString())
-            if (all.isNotEmpty()) db.rows("SELECT customer FROM app_customers WHERE app_id=?", appId).map { it.str("customer") }.filter { it !in all }
+            if ("all" in value) db.rows("SELECT customer FROM app_customers WHERE app_id=?", appId).map { it.str("customer") }.filter { it !in all }
                 .forEach { db.execute("DELETE FROM app_customers WHERE app_id=? AND customer=?", appId, it) }
             customers.sumOf { c ->
                 val id = c.str("id"); val status = c.str("status"); val spent = (c["spent"] as? JsonPrimitive)?.doubleOrNull ?: -1.0
