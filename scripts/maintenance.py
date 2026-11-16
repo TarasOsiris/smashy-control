@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Operator-side release deployer, metrics collector, encrypted backup uploader and app log importer (GitHub commits, App Store Connect, Google Play, Sparkle appcasts, RevenueCat, PostHog, Sentry, store reviews and ratings, Apple Ads) and website uptime checker. No credentials enter the image."""
-import base64,concurrent.futures,datetime,fcntl,hashlib,http.client,json,os,pathlib,re,shutil,socket,ssl,subprocess,sys,tarfile,tempfile,time,urllib.error,urllib.parse,urllib.request
+import base64,concurrent.futures,datetime,fcntl,hashlib,http.client,itertools,json,os,pathlib,re,shutil,socket,ssl,subprocess,sys,tarfile,tempfile,threading,time,urllib.error,urllib.parse,urllib.request
 ROOT=pathlib.Path(__file__).resolve().parent.parent
 DEPLOY=json.loads((ROOT/'deployment.json').read_text())
 REPO='TarasOsiris/smashy-control'
@@ -516,12 +516,19 @@ CUSTOMERS_EVERY=1800
 CUSTOMER_STATUSES=('active','trialing','in_grace_period','in_billing_retry','expired')
 LIVE_SUBSCRIPTION={'active','trialing','in_grace_period','in_billing_retry'}
 PERIODS={'P1W':'week','P1M':'month','P2M':'2 months','P3M':'3 months','P6M':'6 months','P1Y':'year'}
-def rc_list(key,path,limit=2000):
+def rc_list(key,path,limit=2000,before_request=None):
  """Every item of a paginated RevenueCat v2 list."""
  items=[];url='https://api.revenuecat.com/v2'+path
  while url and len(items)<limit:
   if not url.startswith('https://api.revenuecat.com/v2/'):raise ValueError('Unexpected RevenueCat page link')
-  data=http_json(url,{'Authorization':'Bearer '+key});items+=data.get('items',[])
+  for attempt in range(4):
+   if before_request:before_request()
+   try:data=http_json(url,{'Authorization':'Bearer '+key});break
+   except urllib.error.HTTPError as error:
+    if not before_request or error.code not in (429,502,503,504) or attempt==3:raise
+    retry=(error.headers or {}).get('Retry-After','')
+    time.sleep(min(60,float(retry)) if re.fullmatch(r'\d+(\.\d+)?',retry) else 2**attempt)
+  items+=data.get('items',[])
   url=urllib.parse.urljoin('https://api.revenuecat.com',data['next_page']) if data.get('next_page') else None
   time.sleep(0.12)
  return items
@@ -789,21 +796,22 @@ def plain(value,limit=120):
  """A short display value of a JSON property value."""
  text=value if isinstance(value,str) else json.dumps(value,separators=(',',':'))
  return text[:limit]
-def rc_detail(key,project,customer,products,entitlements):
+def rc_detail(key,project,customer,products,entitlements,base_customer=None,full=True,before_request=None):
  """What RevenueCat knows about one customer: when and where they were last seen, active entitlements, attribution and other attributes, their other IDs, subscriptions and one-time purchases."""
  base='/projects/'+project+'/customers/'+urllib.parse.quote(customer,safe='')
- c=rc_get(key,base);time.sleep(0.12)
- attributes={str(a['name'])[:80]:plain(a.get('value'),200) for a in rc_list(key,base+'/attributes?limit=100',300) if a.get('name') and a.get('value') not in (None,'') and not IDENTIFIERS.match(str(a['name']))}
- aliases=[a['id'] for a in rc_list(key,base+'/aliases?limit=100',50) if a.get('id') and a['id']!=customer][:20]
+ c=base_customer if base_customer is not None else rc_get(key,base);time.sleep(0.12)
+ listing=lambda path,limit:rc_list(key,path,limit,**({'before_request':before_request} if before_request else {}))
+ attributes={str(a['name'])[:80]:plain(a.get('value'),200) for a in listing(base+'/attributes?limit=100',300) if a.get('name') and a.get('value') not in (None,'') and not IDENTIFIERS.match(str(a['name']))} if full else {}
+ aliases=[a['id'] for a in listing(base+'/aliases?limit=100',50) if a.get('id') and a['id']!=customer][:20] if full else []
  subs=[]
- for s in rc_list(key,base+'/subscriptions?limit=100',100):
+ for s in listing(base+'/subscriptions?limit=100',100):
   if s.get('environment')!='production':continue
   p=products.get(s.get('product_id'),{})
   subs.append({'product':p.get('name',''),'period':p.get('period',''),'store':(s.get('store') or '')[:40],'status':(s.get('status') or '')[:30],'autoRenew':(s.get('auto_renewal_status') or '')[:30],
                'startsAt':int(s.get('starts_at') or 0),'periodStartsAt':int(s.get('current_period_starts_at') or 0),'periodEndsAt':int(s.get('current_period_ends_at') or 0),'endsAt':int(s.get('ends_at') or 0),
                'access':bool(s.get('gives_access')),'usd':gross(s.get('total_revenue_in_usd'))[0],'country':(s.get('country') or '')[:2],'offering':(s.get('presented_offering_id') or '')[:80]})
  buys=[]
- for b in rc_list(key,base+'/purchases?limit=100',100):
+ for b in listing(base+'/purchases?limit=100',100):
   if b.get('environment')!='production':continue
   p=products.get(b.get('product_id'),{})
   buys.append({'product':p.get('name',''),'store':(b.get('store') or '')[:40],'at':int(b.get('purchased_at') or 0),'usd':gross(b.get('revenue_in_usd'))[0],'status':(b.get('status') or '')[:30],'country':(b.get('country') or '')[:2],'offering':(b.get('presented_offering_id') or '')[:80]})
@@ -820,6 +828,60 @@ def rc_portrait_state(detail):
  status=plan['status'] if plan else 'purchase' if buys else 'free'
  spent=round(sum(s['usd'] for s in subs)+sum(b['usd'] for b in buys),2)
  return [status,max(0,spent)]
+class RcPacer:
+ """At most six customer-information requests per second per project, shared by its workers."""
+ def __init__(self):self.lock=threading.Lock();self.next=0
+ def __call__(self):
+  with self.lock:
+   now=time.monotonic();slot=max(now,self.next);self.next=slot+1/6
+  if slot>now:time.sleep(slot-now)
+def backfill_customers(state):
+ """Complete the directory now with production billing summaries. Resume from committed batches; full profile enrichment
+ remains the hourly portrait import's job. The caller holds the maintenance lock."""
+ cache=json.loads(PORTRAITS.read_text()) if PORTRAITS.exists() else {};apps=[];failed=[]
+ for app in json.loads(cli('--app-stores'))['apps']:
+  slug=app.get('slug','');project=state.get('rc_projects',{}).get(slug);path=RC_KEYS/('revenuecat-'+slug+'.secret')
+  if not re.fullmatch(r'[a-z0-9-]{1,80}',slug) or not project or not path.exists():continue
+  key=path.read_text().strip();listed=rc_list(key,'/projects/'+project+'/customers?limit=100',PORTRAIT_LIMIT+1)
+  if len(listed)>PORTRAIT_LIMIT:raise ValueError('Customer directory exceeds portrait limit')
+  directory={c['id']:c for c in listed if CUSTOMER_ID.fullmatch(c.get('id',''))}
+  known=(state.get('rc_customers',{}).get(slug) or {}).get('customers') or {}
+  discovered=len(set(directory)|{c for c in known if CUSTOMER_ID.fullmatch(c)})
+  if discovered>PORTRAIT_LIMIT:raise ValueError('Customer directory exceeds portrait limit')
+  details=cache.setdefault(slug,{})
+  todo=sorted((c for c in directory if c not in details),key=lambda c:-(directory[c].get('last_seen_at') or 0))
+  apps.append({'app':app['id'],'slug':slug,'project':project,'key':key,'directory':directory,'known':known,'todo':todo,
+               'products':rc_products(key,project) if todo else {},'pacer':RcPacer(),'buffer':[],'done':0,'discovered':discovered})
+ def read(job):
+  app,c=job
+  try:
+   detail=rc_detail(app['key'],app['project'],c,app['products'],{},base_customer=app['directory'][c],full=False,before_request=app['pacer'])
+   status,spent=app['known'].get(c) or rc_portrait_state(detail)
+   return app,{'id':c,'status':status,'spent':spent,'revenuecat':detail},None
+  except (urllib.error.URLError,ValueError,KeyError,TypeError,OSError) as error:return app,None,type(error).__name__
+ def flush(app):
+  rows=app['buffer']
+  if not rows:return
+  pending=len(app['todo'])-app['done']-len(rows)
+  result=json.loads(cli('--portraits-import',data=json.dumps({'app':app['app'],'project':app['project'],
+   'links':{'discovered':app['discovered'],'pending':pending},'customers':rows})))
+  if result.get('customers')!=len(rows):raise RuntimeError('Backfill batch was not fully imported')
+  for c in rows:cache[app['slug']][c['id']]={'at':time.time(),'v':0,'sig':[c['status'],c['spent']],'detail':c['revenuecat']}
+  temp=STATE/'portraits.tmp';temp.write_text(json.dumps(cache));temp.chmod(0o600);temp.replace(PORTRAITS)
+  app['done']+=len(rows);app['buffer']=[]
+  print(json.dumps({'app':app['slug'],'imported':app['discovered']-pending,'discovered':app['discovered'],'pending':pending}),flush=True)
+ # Interleave apps so smaller apps and their users do not wait behind Captions Bro.
+ jobs=[job for group in itertools.zip_longest(*[[(a,c) for c in a['todo']] for a in apps]) for job in group if job]
+ with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
+  futures=[pool.submit(read,job) for job in jobs]
+  for future in concurrent.futures.as_completed(futures):
+   app,customer,error=future.result()
+   if error:failed.append(app['slug']+': '+error);continue
+   app['buffer'].append(customer)
+   if len(app['buffer'])>=20:flush(app)
+ for app in apps:flush(app)
+ if failed:raise RuntimeError('Some billing summaries failed: '+', '.join(sorted(set(failed))))
+ return {a['slug']:a['discovered'] for a in apps}
 def ph_people(key,project,owners):
  """PostHog activity of RevenueCat customers over 180 days. Apps identify people by their RevenueCat ID (the distinct_id) or keep it in
  the rc_user_id person property; `owners` maps every RevenueCat ID, aliases included, to its customer. A customer seen on several
@@ -1017,4 +1079,15 @@ def main():
   temp=STATE/'state.tmp';temp.write_text(json.dumps(state));temp.replace(state_path)
   if errors:raise SystemExit('; '.join(errors)+' (credentials and upstream response bodies suppressed)')
   print('Release check, metrics collection, encrypted backup synchronization and app log import complete.')
-if __name__=='__main__':ai_runner() if sys.argv[1:]==['ai-runner'] else main()
+def backfill_command():
+ with (STATE/'lock').open('w') as lock:
+  fcntl.flock(lock,fcntl.LOCK_EX)
+  path=STATE/'maintenance.json';state=json.loads(path.read_text())
+  result=backfill_customers(state)
+  state['portraits_at']=0
+  temp=STATE/'state.tmp';temp.write_text(json.dumps(state));temp.chmod(0o600);temp.replace(path)
+  print('Customer directory backfill complete: '+json.dumps(result),flush=True)
+if __name__=='__main__':
+ if sys.argv[1:]==['ai-runner']:ai_runner()
+ elif sys.argv[1:]==['customer-backfill']:backfill_command()
+ else:main()

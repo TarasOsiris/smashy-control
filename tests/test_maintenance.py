@@ -544,6 +544,17 @@ class PortraitImportTest(unittest.TestCase):
 
 
 class RevenueCatPaginationTest(unittest.TestCase):
+    def test_backfill_retries_rate_limits_and_paces_every_page(self):
+        from urllib.error import HTTPError
+        pages=[HTTPError('https://api.revenuecat.com/v2/',429,'limited',{'Retry-After':'2'},None),
+               {'items':[{'id':'a'}],'next_page':'/v2/projects/proj123/customers?starting_after=a'},
+               {'items':[{'id':'b'}],'next_page':None}]
+        with patch.object(maintenance,'http_json',side_effect=pages),patch.object(maintenance.time,'sleep') as sleep:
+            from unittest.mock import Mock
+            pace=Mock()
+            self.assertEqual(len(maintenance.rc_list('sk','/projects/proj123/customers',before_request=pace)),2)
+            self.assertEqual(pace.call_count,3);sleep.assert_any_call(2)
+
     def test_relative_and_absolute_page_links_are_followed(self):
         pages=[{'items':[{'id':'a'}],'next_page':'/v2/projects/proj123/customers?starting_after=a'},
                {'items':[{'id':'b'}],'next_page':'https://api.revenuecat.com/v2/projects/proj123/customers?starting_after=b'},
@@ -556,6 +567,55 @@ class RevenueCatPaginationTest(unittest.TestCase):
         with patch.object(maintenance,'http_json',return_value={'items':[],'next_page':'https://elsewhere.example/v2/customers'}) as http,patch.object(maintenance.time,'sleep'):
             with self.assertRaisesRegex(ValueError,'Unexpected RevenueCat page link'):maintenance.rc_list('sk','/projects/proj123/customers')
             self.assertEqual(http.call_count,1)
+
+
+class CustomerBackfillTest(unittest.TestCase):
+    def run_backfill(self,directory,cached=None,reject=False,broken=None):
+        sent=[];state={'rc_projects':{'app':'proj1234567'}}
+        def cli(*args,data=None):
+            if args==('--app-stores',):return json.dumps({'apps':[{'id':1,'slug':'app'}]})
+            payload=json.loads(data);sent.append(payload)
+            if reject:raise RuntimeError('Import rejected')
+            return json.dumps({'customers':len(payload['customers'])})
+        def detail(key,project,customer,products,entitlements,**options):
+            self.assertFalse(options['full']);self.assertEqual(options['base_customer']['id'],customer)
+            if customer==broken:raise OSError('upstream failed')
+            return {'firstSeen':1000,'lastSeen':2000,'subscriptions':[],'purchases':[]}
+        with tempfile.TemporaryDirectory() as directory_path:
+            d=Path(directory_path);(d/'revenuecat-app.secret').write_text('test-key')
+            (d/'portraits.json').write_text(json.dumps(cached or {}))
+            with patch.object(maintenance,'RC_KEYS',d),patch.object(maintenance,'STATE',d),patch.object(maintenance,'PORTRAITS',d/'portraits.json'), \
+                 patch.object(maintenance,'cli',side_effect=cli),patch.object(maintenance,'rc_list',return_value=directory), \
+                 patch.object(maintenance,'rc_products',return_value={}),patch.object(maintenance,'rc_detail',side_effect=detail) as reads:
+                error=None
+                try:maintenance.backfill_customers(state)
+                except RuntimeError as e:error=e
+                cache=json.loads((d/'portraits.json').read_text())
+        return sent,cache,reads.call_count,error
+
+    def test_full_directory_imports_in_resumable_batches_without_erasing_existing_activity(self):
+        directory=[{'id':'user'+str(i)} for i in range(65)]
+        sent,cache,reads,error=self.run_backfill(directory)
+        self.assertIsNone(error);self.assertEqual(reads,65)
+        self.assertEqual(len(cache['app']),65);self.assertEqual(sent[-1]['links'],{'discovered':65,'pending':0})
+        self.assertTrue(all(len(p['customers'])<=20 for p in sent))
+        self.assertTrue(all('all' not in p for p in sent),'partial batches must never prune the directory')
+        self.assertTrue(all('posthog' not in c and 'sentry' not in c for p in sent for c in p['customers']))
+        self.assertTrue(all(c['v']==0 for c in cache['app'].values()),'summaries remain queued for full enrichment')
+        sent,_,reads,error=self.run_backfill(directory,cached=cache)
+        self.assertIsNone(error);self.assertEqual((sent,reads),([],0),'committed customers are not fetched again')
+
+    def test_failed_database_import_is_not_checkpointed_as_complete(self):
+        _,cache,_,error=self.run_backfill([{'id':'user'}],reject=True)
+        self.assertIsNotNone(error);self.assertFalse(cache.get('app'))
+
+    def test_failed_customer_remains_pending_and_is_retried_on_resume(self):
+        directory=[{'id':'user'+str(i)} for i in range(25)]
+        sent,cache,_,error=self.run_backfill(directory,broken='user0')
+        self.assertIsNotNone(error);self.assertEqual(sent[-1]['links']['pending'],1)
+        self.assertNotIn('user0',cache['app']);self.assertEqual(len(cache['app']),24)
+        sent,cache,reads,error=self.run_backfill(directory,cached=cache)
+        self.assertIsNone(error);self.assertEqual(reads,1);self.assertEqual(sent[-1]['links']['pending'],0)
 
 
 class ReviewImportTest(unittest.TestCase):

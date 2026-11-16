@@ -589,7 +589,7 @@ class AppLog(private val db: Store) {
         val all = list(value["all"]).toSet()
         require(all.all { customerId.matches(it) }) { "Invalid customer ID in directory." }
         require(customers.size <= 200 && all.size <= 5000) { "Too many customers in one import." }
-        val links = (value["links"] as? JsonObject).orEmpty().filterKeys { it in linkKeys }
+        val links = (links(appId) + (value["links"] as? JsonObject).orEmpty()).filterKeys { it in linkKeys }
             .mapValues { (_, v) -> JsonPrimitive(((v as? JsonPrimitive)?.longOrNull ?: 0L).coerceIn(0, 999_999_999_999)) }
         fun blob(c: JsonObject, key: String, max: Int): String? = (c[key] as? JsonObject)?.toString()?.also { require(it.length <= max) { "The $key part of a customer is too large." } }
         val now = System.currentTimeMillis()
@@ -602,8 +602,9 @@ class AppLog(private val db: Store) {
                 val id = c.str("id"); val status = c.str("status"); val spent = (c["spent"] as? JsonPrimitive)?.doubleOrNull ?: -1.0
                 if (!customerId.matches(id) || status !in portraitStatuses || !spent.isFinite() || spent !in 0.0..1_000_000.0) return@sumOf 0
                 db.execute("INSERT INTO app_customers(app_id,customer,status,spent,revenuecat,posthog,sentry,updated) VALUES(?,?,?,?,?,?,?,?) " +
-                    "ON CONFLICT(app_id,customer) DO UPDATE SET status=excluded.status, spent=excluded.spent, revenuecat=COALESCE(excluded.revenuecat, app_customers.revenuecat), posthog=excluded.posthog, sentry=excluded.sentry, updated=excluded.updated",
-                    appId, id, status, spent, blob(c, "revenuecat", 100_000), blob(c, "posthog", 400_000), blob(c, "sentry", 200_000), now)
+                    "ON CONFLICT(app_id,customer) DO UPDATE SET status=excluded.status, spent=excluded.spent, revenuecat=COALESCE(excluded.revenuecat, app_customers.revenuecat), " +
+                    "posthog=CASE WHEN ? THEN app_customers.posthog ELSE excluded.posthog END, sentry=CASE WHEN ? THEN app_customers.sentry ELSE excluded.sentry END, updated=excluded.updated",
+                    appId, id, status, spent, blob(c, "revenuecat", 100_000), blob(c, "posthog", 400_000), blob(c, "sentry", 200_000), now, "posthog" !in c, "sentry" !in c)
             }
         }
     }

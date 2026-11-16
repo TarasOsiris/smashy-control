@@ -350,6 +350,13 @@ class AppLogTest {
             assertEquals(4, log.customers(id)["links"]!!.jsonObject.long("discovered"))
             assertEquals(1, log.customers(id)["links"]!!.jsonObject.long("pending"))
             assertEquals("free user, no trial or purchase", Portrait.state(freeData["customer"]!!.jsonObject))
+            log.importPortraits(obj("app" to id, "project" to "projf6cc2c24", "links" to obj("pending" to 0),
+                "customers" to listOf(obj("id" to a, "status" to "active", "spent" to 20))))
+            val patched = log.customer(id, a)
+            assertEquals(120, patched["customer"]!!.jsonObject["posthog"]!!.jsonObject.long("events"), "billing-only imports preserve activity")
+            assertEquals(3, patched["customer"]!!.jsonObject["sentry"]!!.jsonObject["issues"]!!.jsonArray[0].jsonObject.long("events"))
+            assertEquals(483956, patched["links"]!!.jsonObject.long("posthog"), "backfill progress preserves integration links")
+            assertEquals(0, patched["links"]!!.jsonObject.long("pending"))
             // A later import without RevenueCat details keeps them, replaces activity, and drops customers no longer listed.
             log.importPortraits(obj("app" to id, "project" to "projf6cc2c24", "all" to listOf(a), "customers" to listOf(person(a, "expired", 19.99, rc = null))))
             val after = log.customers(id)["customers"]!!.jsonArray.map { it.jsonObject }

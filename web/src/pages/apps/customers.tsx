@@ -291,7 +291,7 @@ export function CustomersTab({ app }: { app: App }) {
   return (
     <div className="customers-tab">
       <LinkNote links={links} app={app} />
-      {!!links.pending && <p className="mb-3 text-sm text-muted-foreground">{number(customers.length)} of {number(links.discovered ?? customers.length + links.pending)} customers imported. {plural(links.pending, "customer")} will be added as their billing history is checked in the next hourly imports.</p>}
+      {!!links.pending && <p className="mb-3 text-sm text-muted-foreground">{number(customers.length)} of {number(links.discovered ?? customers.length + links.pending)} customers imported. {plural(links.pending, "customer")} are waiting for their billing history to be checked. The customer list updates as the import progresses.</p>}
       <Overview list={customers} />
       <AdsSection app={app} />
       <div className="mb-3 flex flex-wrap items-center gap-2">
