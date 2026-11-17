@@ -96,7 +96,7 @@ export function buildLabel(r: Release) {
 /** A release's build codes: Google Play lists several ("28,29", an older code kept beside the new one), the other stores one. */
 const buildCodes = (r: Release) => r.build.split(",").map((c) => c.trim()).filter(Boolean)
 /** The build a release ships: its highest code, since build codes only grow. */
-const newestCode = (r: Release) => buildCodes(r).sort((a, b) => Number(b) - Number(a))[0]
+const newestCode = (r: Release) => buildCodes(r).sort((a, b) => (Number(b) || -1) - (Number(a) || -1))[0]
 export type ProductionCut = { platform: string; release: Release; version: string; at: number }
 /**
  * Where a platform's production stands: the release live in its store and when the build that shipped was made. Changes
@@ -111,7 +111,8 @@ export function productionCut(data: AppsData, app: App, platform: string): Produ
   const same = data.releases.filter((r) => r.appId === app.id && r.platform === platform && plainVersion(r.version) === version)
   let at = live.created
   if (live.store === "play") {
-    const code = newestCode(live), builds = same.filter((r) => r.store === "play" && (!code || buildCodes(r).includes(code)))
+    // Version codes are unique per app: the newest one first appeared on any track, under any release name.
+    const code = newestCode(live), builds = code ? data.releases.filter((r) => r.appId === app.id && r.platform === platform && r.store === "play" && buildCodes(r).includes(code)) : same.filter((r) => r.store === "play")
     if (builds.length) at = Math.min(...builds.map((r) => r.created))
   }
   else { const builds = same.filter((r) => r.store === "testflight" || r.store === "direct"); if (builds.length) at = Math.max(...builds.map((r) => r.created)) }

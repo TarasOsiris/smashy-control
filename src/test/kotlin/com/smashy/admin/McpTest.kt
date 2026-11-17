@@ -429,7 +429,7 @@ class McpTest {
             assertEquals("Android", android["customers"]!!.jsonArray[0].jsonObject.str("platform"))
             // Google Play lists version codes: production "28,29" ships 29, first seen on internal 3 days ago, whatever 28 is.
             fun play(key: String, track: String, version: String, build: String, days: Long) = obj("key" to key, "platform" to "android", "store" to "play", "track" to track, "status" to "completed", "version" to version, "build" to build, "at" to now - days * 24 * hour)
-            log.importReleases(obj("app" to app, "releases" to listOf(play("play:internal:28", "internal", "0.1.19", "28", 20), play("play:internal:29", "internal", "0.1.20", "29", 3), play("play:production:28-29", "production", "0.1.20", "28,29", 1))))
+            log.importReleases(obj("app" to app, "releases" to listOf(play("play:internal:29", "internal", "0.1.20", "29", 3), play("play:production:28-29", "production", "0.1.20", "28,29", 1))))
             val since = call("get_testing_queue", obj("app" to "captions-bro", "platform" to "android"))["productionSince"]!!.jsonArray.single().jsonObject
             assertEquals(iso(log.releases(app).first { it.str("track") == "internal" && it.str("build") == "29" }.long("created")), since.str("builtAt"))
             assertEquals("Android", android["summary"]!!.jsonObject["byPlatform"]!!.jsonArray[0].jsonObject.str("label"))

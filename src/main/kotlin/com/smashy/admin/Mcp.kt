@@ -510,8 +510,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
     private fun productionCut(releases: List<JsonObject>, platform: String): Pair<JsonObject, Long>? {
         val live = liveRelease(releases, platform) ?: return null
         val version = Health.plainVersion(live.str("version")); val same = releases.filter { it.str("platform") == platform && Health.plainVersion(it.str("version")) == version }
-        // Google Play: the release's newest code, made when it first appeared on any track.
-        val at = if (live.str("store") == "play") newestCode(live).let { c -> same.filter { it.str("store") == "play" && (c == null || c in codes(it)) }.minOfOrNull { it.long("created") } }
+        val at = if (live.str("store") == "play") newestCode(live)?.let { firstPlaySighting(releases, platform, it) } ?: same.filter { it.str("store") == "play" }.minOfOrNull { it.long("created") }
             else same.filter { it.str("store") in setOf("testflight", "direct") }.maxOfOrNull { it.long("created") }
         return live to (at ?: live.long("created"))
     }
@@ -520,6 +519,9 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
     private fun codes(r: JsonObject) = r.str("build").split(",").map { it.trim() }.filter { it.isNotEmpty() }
     /** The build a release ships: its highest code, since build codes only grow. */
     private fun newestCode(r: JsonObject) = codes(r).maxByOrNull { it.toLongOrNull() ?: -1 }
+    /** When a Google Play version code first appeared, on any track and under any release name (codes are unique per app). */
+    private fun firstPlaySighting(releases: List<JsonObject>, platform: String, code: String) =
+        releases.filter { it.str("platform") == platform && it.str("store") == "play" && code in codes(it) }.minOfOrNull { it.long("created") }
     private fun platformKeys(app: JsonObject) = app["platformKeys"]!!.jsonArray.map { it.jsonPrimitive.content }
 
     /** Where a platform's testing queue starts: its production build, or 90 days back on a platform never released. */
@@ -534,8 +536,9 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         val releases = log.releases(id); val keys = platformKeys(app)
         val mine = releases.filter { it.str("platform") == platform && Health.plainVersion(it.str("version")) == version }; val stores = mine.map { it.str("store") }.toSet()
         val from = queueStart(releases, platform, now)
-        // A build was made when it first appeared: one promoted to another Google Play track is the same build.
-        val to = mine.filter { it.str("store") in installable }.groupBy { it.str("store") + ":" + (newestCode(it) ?: "#" + it.long("id")) }.values.maxOfOrNull { g -> g.minOf { it.long("created") } } ?: now
+        // A build was made when it first appeared: a Google Play release's newest code on any track, other stores' builds by their rows.
+        fun built(r: JsonObject) = (if (r.str("store") == "play") newestCode(r)?.let { firstPlaySighting(releases, platform, it) } else null) ?: r.long("created")
+        val to = mine.filter { it.str("store") in installable }.maxOfOrNull(::built) ?: now
         val store = when { platform == "android" -> "Google Play"; "direct" in stores && "app_store" !in stores && "testflight" !in stores -> "direct download"; else -> "App Store" }
         val changes = log.changes(id, 2000).filter { c ->
             val tagged = split(c.str("platforms")).filter { it in keys }
