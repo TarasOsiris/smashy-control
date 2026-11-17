@@ -122,9 +122,12 @@ class Store(path: String) : AutoCloseable {
         audit(owner().orEmpty(),"member:$name","invite","created")
         return token
     }
+    private fun validInvite(token: String, now: Long) = rows("SELECT id, name FROM members WHERE invite_hash=? AND invite_expires>?",digest(token),now).firstOrNull()
+    /** The email of a valid, unused invite, so the invite page can show it as the username password managers save. */
+    @Synchronized fun inviteName(token: String, now: Long = System.currentTimeMillis()): String? = validInvite(token,now)?.str("name")
     /** Accept an invite by choosing a password. Returns the member id, or null for an invalid or expired invite. */
     @Synchronized fun acceptInvite(token: String, password: String, now: Long = System.currentTimeMillis()): Long? {
-        val row = rows("SELECT id, name FROM members WHERE invite_hash=? AND invite_expires>?",digest(token),now).firstOrNull() ?: return null
+        val row = validInvite(token,now) ?: return null
         require(password.length in 14..256) { "Use a password of at least 14 characters." }
         execute("UPDATE members SET password=?, invite_hash=NULL, invite_expires=NULL WHERE id=?",Passwords.hash(password),row.long("id"))
         audit(row.str("name"),"account","invite","accepted")

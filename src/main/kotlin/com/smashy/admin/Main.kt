@@ -42,6 +42,8 @@ private val memberAllowed = listOf(
     HttpMethod.Get to Regex("/api/oauth/request"),
     HttpMethod.Post to Regex("/api/oauth/(approve|deny)"),
 )
+/** Reached before signing in: the session probe and the sign-in, setup, recovery and invite forms. */
+private val publicApiPaths = setOf("/api/session","/api/login","/api/setup","/api/recover","/api/invite","/api/invite/check")
 /** Called by Claude's servers and command-line clients, not the panel's pages: they carry a bearer token or OAuth client credentials, never the session cookie. */
 private val machinePaths = setOf("/mcp", "/oauth/token", "/oauth/register", "/oauth/revoke")
 class ApiError(val status: HttpStatusCode, override val message: String) : RuntimeException(message)
@@ -80,7 +82,7 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
                 if (call.request.headers["Origin"] != origin || call.request.headers["X-Admin-Request"] != "1")
                     throw ApiError(HttpStatusCode.Forbidden,"Request origin is not allowed.")
             }
-            if (path.startsWith("/api/") && path !in setOf("/api/session","/api/login","/api/setup","/api/recover","/api/invite")) {
+            if (path.startsWith("/api/") && path !in publicApiPaths) {
                 val token = call.request.cookies["admin_session"].orEmpty()
                 val user = store.sessionUser(token) ?: throw ApiError(HttpStatusCode.Unauthorized,"Please sign in.")
                 call.attributes.put(sessionKey,token)
@@ -147,6 +149,11 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
             call.json(obj("authenticated" to authenticated,"setupRequired" to (store.owner() == null),"owner" to if(!authenticated) null else if(member) user!!.str("name") else store.owner(),
                 "role" to if(!authenticated) null else if(member) user!!.str("role") else "owner","csrf" to if(authenticated) digest("csrf:$token") else null))
         }
+        post("/api/invite/check") {
+            // Invite tokens are 256-bit secrets, so this needs no throttle and reveals nothing without one.
+            val name=store.inviteName(call.input().str("token")) ?: throw ApiError(HttpStatusCode.Forbidden,"This invite link is invalid, expired, or already used.")
+            call.json(obj("email" to name))
+        }
         post("/api/invite") {
             call.verificationAttempt(store)
             val b=call.input()
@@ -212,6 +219,8 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
             call.response.header(HttpHeaders.ContentDisposition,"attachment; filename=\"table-tennis-${java.time.LocalDate.now()}.db\"")
             call.respondBytes(bytes,ContentType.Application.OctetStream)
         }
+        // Password managers' "Change password" buttons (1Password, Safari, Chrome) open the password form directly.
+        get("/.well-known/change-password") { call.respondRedirect("/#settings?section=password") }
         get("/") { call.respondText(javaClass.getResource("/web/index.html")!!.readText(),ContentType.Text.Html) }
         get("/assets/{file}") {
             // The Vite build in /web/assets: fixed names, served only for safe names and known types.

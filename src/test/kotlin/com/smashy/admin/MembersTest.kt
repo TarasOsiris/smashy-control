@@ -43,6 +43,15 @@ class MembersTest {
         }
     }
 
+    @Test fun `password managers find the password form at the well-known change-password address`() = testApplication {
+        Store(":memory:").use { db ->
+            application { adminModule(db, Projects(), Bot(), "https://admin.test") }
+            val response = createClient { followRedirects = false }.get("/.well-known/change-password")
+            assertEquals(HttpStatusCode.Found, response.status)
+            assertEquals("/#settings?section=password", response.headers[HttpHeaders.Location])
+        }
+    }
+
     @Test fun `members only reach the app log and can only mark changes`() = testApplication {
         Store(":memory:").use { db ->
             val t = randomToken(); db.prepareSetup(t); check(db.setup(t, "owner", ownerPassword))
@@ -53,8 +62,14 @@ class MembersTest {
                 header("Origin", "https://admin.test"); header("X-Admin-Request", "1"); contentType(ContentType.Application.Json)
                 if (cookie != null) header(HttpHeaders.Cookie, cookie); if (csrf != null) header("X-CSRF-Token", csrf)
             }
+            // The invite page shows the invited email as the username password managers save, only for a valid invite.
+            assertEquals(HttpStatusCode.Forbidden, client.post("/api/invite/check") { write(); setBody(obj("token" to "wrong").toString()) }.status)
+            assertEquals(HttpStatusCode.Forbidden, client.post("/api/invite/check") { header("X-Admin-Request", "1"); contentType(ContentType.Application.Json); setBody(obj("token" to invite).toString()) }.status)
+            val check = client.post("/api/invite/check") { write(); setBody(obj("token" to invite).toString()) }
+            assertEquals(HttpStatusCode.OK, check.status); assertEquals("partner@example.com", Json.parseToJsonElement(check.bodyAsText()).jsonObject.str("email"))
             assertEquals(HttpStatusCode.Forbidden, client.post("/api/invite") { write(); setBody(obj("token" to "wrong", "password" to memberPassword).toString()) }.status)
             assertEquals(HttpStatusCode.OK, client.post("/api/invite") { write(); setBody(obj("token" to invite, "password" to memberPassword).toString()) }.status)
+            assertEquals(HttpStatusCode.Forbidden, client.post("/api/invite/check") { write(); setBody(obj("token" to invite).toString()) }.status)
             val login = client.post("/api/login") { write(); setBody(obj("username" to "partner@example.com", "password" to memberPassword).toString()) }
             assertEquals(HttpStatusCode.OK, login.status, login.bodyAsText())
             val token = Regex("admin_session=([^;]+)").find(login.headers.getAll(HttpHeaders.SetCookie)!!.joinToString())!!.groupValues[1]

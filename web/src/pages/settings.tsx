@@ -1,9 +1,10 @@
-import { useEffect, useState, type FormEvent } from "react"
+import { useEffect, useRef, useState, type FormEvent } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { Copy, Download, ExternalLink, KeyRound, Link2, Plug, ShieldCheck, Sparkles } from "lucide-react"
+import { Copy, Download, ExternalLink, KeyRound, Link2, Plug, ShieldCheck, Smartphone, Sparkles } from "lucide-react"
 import { api, ApiError, download } from "@/lib/api"
 import { useBot, useProjects } from "@/lib/queries"
 import { useSession } from "@/lib/session"
+import { useRoute } from "@/lib/router"
 import { relative, time } from "@/lib/format"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -18,13 +19,24 @@ import { useToast } from "@/components/toaster"
 type Security = { twoFactor: boolean; retryAfter: number; enrollmentExpiresAt: number; recoveryCodes: number }
 type Enrollment = { secret: string; expiresAt: number; uri: string }
 
+async function copyText(text: string, toast: (message: string) => void, done = "Copied.") {
+  try { await navigator.clipboard.writeText(text); toast(done) } catch { toast("Select the text and copy it.") }
+}
+
 /** Codes shown once after setup or rotation: kept for this session only, never fetched again. */
 let pendingCodes: string[] | null = null
 export function rememberRecoveryCodes(codes: string[]) { pendingCodes = codes.length ? codes : null }
 
+/** The password form; /.well-known/change-password (1Password's "Change password" button) lands here with ?section=password. */
 function PasswordCard() {
-  const { session, refresh } = useSession(), toast = useToast()
+  const { session, refresh } = useSession(), toast = useToast(), { params } = useRoute()
   const [busy, setBusy] = useState(false), [error, setError] = useState("")
+  const current = useRef<HTMLInputElement>(null)
+  const focused = params.get("section") === "password"
+  useEffect(() => {
+    if (!focused) return
+    current.current?.scrollIntoView({ block: "center" }); current.current?.focus({ preventScroll: true })
+  }, [focused])
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault(); const f = e.currentTarget, d = new FormData(f)
     setBusy(true); setError("")
@@ -38,11 +50,13 @@ function PasswordCard() {
     <Card>
       <CardHeader><CardTitle className="flex items-center gap-2"><KeyRound className="size-5" /> Password</CardTitle><CardDescription>Signed in as {session.owner}. Changing it signs out every other session.</CardDescription></CardHeader>
       <CardContent>
-        <form id="password-form" className="grid gap-3" onSubmit={submit}>
-          <Label className="grid gap-2">Current password<Input name="current" type="password" autoComplete="current-password" maxLength={256} required /></Label>
-          <Label className="grid gap-2">New password<Input name="password" type="password" autoComplete="new-password" minLength={14} maxLength={256} required placeholder="At least 14 characters" /></Label>
-          <Label className="grid gap-2">Confirm new password<Input name="confirm" type="password" autoComplete="new-password" minLength={14} maxLength={256} required /></Label>
-          <Label className="grid gap-2">Authenticator or recovery code <span className="text-xs font-normal text-muted-foreground">when two-factor is on</span><Input name="code" autoComplete="one-time-code" maxLength={80} /></Label>
+        <form id="password-form" method="post" className="grid gap-3" onSubmit={submit}>
+          {/* Tells 1Password which login this new password replaces. */}
+          <input type="text" name="username" autoComplete="username" value={session.owner ?? ""} readOnly hidden />
+          <Label className="grid gap-2">Current password<Input ref={current} id="current-password" name="current" type="password" autoComplete="current-password" maxLength={256} required /></Label>
+          <Label className="grid gap-2">New password<Input id="new-password" name="password" type="password" autoComplete="new-password" minLength={14} maxLength={256} required placeholder="At least 14 characters" /></Label>
+          <Label className="grid gap-2">Confirm new password<Input id="confirm-password" name="confirm" type="password" autoComplete="new-password" minLength={14} maxLength={256} required /></Label>
+          <Label className="grid gap-2">Authenticator or recovery code <span className="text-xs font-normal text-muted-foreground">when two-factor is on</span><Input id="password-code" name="code" autoComplete="one-time-code" autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={80} /></Label>
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           <Button type="submit" disabled={busy} className="justify-self-start">{busy ? "Updating…" : "Update password"}</Button>
         </form>
@@ -102,12 +116,7 @@ function SecurityCard() {
           <Button disabled={locked} variant="outline" onClick={() => run("key")}><KeyRound /> Backup recovery key</Button>
         </div>
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-        {enrollment && (
-          <Alert><AlertDescription className="grid gap-2">
-            <span>Add this key to your password manager as a one-time password (TOTP, 6 digits, 30 seconds), then enter its current code and confirm within ten minutes.</span>
-            <code className="rounded bg-muted px-2 py-1 font-mono text-sm break-all select-all">{enrollment.secret}</code>
-          </AlertDescription></Alert>
-        )}
+        {enrollment && <EnrollmentKey enrollment={enrollment} />}
         {codes && (
           <Alert><AlertDescription className="grid gap-2">
             <strong>Save these one-use recovery codes now. Generating another set invalidates them.</strong>
@@ -117,6 +126,39 @@ function SecurityCard() {
         )}
       </CardContent>
     </Card>
+  )
+}
+
+/**
+ * The new authenticator key three ways: a QR code that 1Password's browser extension or another phone can scan,
+ * an otpauth:// link that opens the phone's password manager directly (iOS asks which app sets up codes),
+ * and the key itself to paste into a one-time password field.
+ */
+function EnrollmentKey({ enrollment }: { enrollment: Enrollment }) {
+  const toast = useToast()
+  // The QR encoder loads only here, once per account, rather than with every page.
+  const [qr, setQr] = useState("")
+  useEffect(() => {
+    let live = true
+    void import("uqr").then(({ renderSVG }) => { if (live) setQr(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(renderSVG(enrollment.uri, { border: 2 }))}`) })
+    return () => { live = false }
+  }, [enrollment.uri])
+  const grouped = enrollment.secret.replace(/(.{4})(?=.)/g, "$1 ")
+  return (
+    <Alert><AlertDescription className="grid gap-3">
+      <span>Add this key to your password manager as a one-time password, then enter its current code below and confirm within ten minutes. In 1Password, edit the Smashy Control login, add a One-Time Password field and scan the QR code; on a phone, tap Add to password manager.</span>
+      <div className="flex flex-wrap items-start gap-4">
+        {qr ? <img src={qr} alt="QR code of the authenticator key" width={176} height={176} className="size-44 rounded-md border bg-white" /> : <div className="size-44 rounded-md border bg-muted" />}
+        <div className="grid min-w-0 flex-1 gap-2">
+          <Button asChild className="justify-self-start"><a href={enrollment.uri}><Smartphone /> Add to password manager</a></Button>
+          <div className="flex items-center gap-2">
+            <code aria-label="Authenticator key" className="min-w-0 flex-1 rounded bg-muted px-2 py-1 font-mono text-sm break-all select-all">{grouped}</code>
+            <Button variant="outline" size="sm" onClick={() => copyText(enrollment.secret, toast, "Key copied.")}><Copy /> Copy key</Button>
+          </div>
+          <span className="text-xs text-muted-foreground">TOTP · SHA-1 · 6 digits · 30 seconds</span>
+        </div>
+      </div>
+    </AlertDescription></Alert>
   )
 }
 
@@ -143,9 +185,7 @@ function ClaudeCard() {
   const client = useQueryClient(), toast = useToast(), confirm = useConfirm()
   const data = useQuery({ queryKey: ["claude-connections"], queryFn: () => api<{ connections: Connection[]; mcp: string }>("/api/oauth/grants") })
   const url = data.data?.mcp ?? `${location.origin}/mcp`, connections = data.data?.connections ?? []
-  async function copy(text: string) {
-    try { await navigator.clipboard.writeText(text); toast("Copied.") } catch { toast("Select the text and copy it.") }
-  }
+  const copy = (text: string) => copyText(text, toast)
   const end = (c: Connection) => confirm({
     title: `End the ${c.client} connection?`, description: "Claude loses access at once and has to be connected and approved again.", action: "End connection", destructive: true,
     run: async () => { await api(`/api/oauth/grants/${c.id}/revoke`, { method: "POST" }); await client.invalidateQueries({ queryKey: ["claude-connections"] }); toast("Connection ended.") },

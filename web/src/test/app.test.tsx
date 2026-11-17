@@ -1,12 +1,45 @@
 import { describe, expect, it } from "vitest"
 import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { ApiError } from "@/lib/api"
 import { json, mockApi, renderApp } from "./harness"
 import { admin, customerDetail, customers, member, owner, purchases, routes, SUBSCRIBER } from "./fixtures"
 
 describe("sign-in", () => {
-  it("asks for the second factor after a correct password", async () => {
+  it("asks for the second factor on its own step and signs in once a six-digit code is filled", async () => {
+    let session = { authenticated: false, setupRequired: false, owner: null as string | null, csrf: null as string | null }
+    const calls = mockApi((path, init) => {
+      if (path === "/api/session") return session
+      if (path === "/api/login") {
+        const body = JSON.parse(String(init.body))
+        if (body.code === "123456") { session = { authenticated: true, setupRequired: false, owner: "taras", csrf: "c" }; return { ok: true } }
+        return json({ error: "Enter a fresh authenticator code or unused recovery code.", twoFactorRequired: true }, 401)
+      }
+      return routes(owner)(path)
+    })
+    await renderApp()
+    const user = userEvent.setup()
+    const username = await screen.findByLabelText("Username")
+    expect(username).toHaveAttribute("autocomplete", "username")
+    expect(username).toHaveAttribute("autocapitalize", "none")
+    expect(screen.getByLabelText("Password")).toHaveAttribute("autocomplete", "current-password")
+    await user.type(username, "taras")
+    await user.type(screen.getByLabelText("Password"), "a long password here")
+    await user.click(screen.getByRole("button", { name: /sign in/i }))
+    expect(await screen.findByText("Two-step verification")).toBeInTheDocument()
+    // No error for the expected second step, and the username stays in the form for 1Password.
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(document.querySelector('#code-form input[autocomplete="username"]')).toHaveValue("taras")
+    const code = screen.getByLabelText("Authenticator code")
+    expect(code).toHaveAttribute("autocomplete", "one-time-code")
+    expect(code).toHaveAttribute("inputmode", "numeric")
+    expect(code).toHaveFocus()
+    await user.type(code, "123456")
+    await waitFor(() => expect(calls.filter((c) => c.path === "/api/login").map((c) => (c.body as { code: string }).code)).toEqual(["", "123456"]))
+    expect(await screen.findByRole("heading", { name: "Apps" })).toBeInTheDocument()
+    expect(calls.find((c) => c.path === "/api/login")?.headers["X-Admin-Request"]).toBe("1")
+  })
+
+  it("clears a rejected code, offers recovery codes and goes back with the username kept", async () => {
     const calls = mockApi((path) => {
       if (path === "/api/session") return { authenticated: false, setupRequired: false, owner: null, csrf: null }
       if (path === "/api/login") return json({ error: "Enter a fresh authenticator code or unused recovery code.", twoFactorRequired: true }, 401)
@@ -15,11 +48,19 @@ describe("sign-in", () => {
     const user = userEvent.setup()
     await user.type(await screen.findByLabelText("Username"), "taras")
     await user.type(screen.getByLabelText("Password"), "a long password here")
-    await user.click(screen.getByRole("button", { name: /sign in/i }))
-    expect(await screen.findByLabelText("Authenticator or recovery code")).toBeInTheDocument()
-    expect(screen.getByRole("alert")).toHaveTextContent(/fresh authenticator/)
-    expect(calls.find((c) => c.path === "/api/login")?.headers["X-Admin-Request"]).toBe("1")
-    expect(ApiError).toBeDefined()
+    await user.keyboard("{Enter}")
+    await user.type(await screen.findByLabelText("Authenticator code"), "000000")
+    expect(await screen.findByRole("alert")).toHaveTextContent(/fresh authenticator/)
+    expect(screen.getByLabelText("Authenticator code")).toHaveValue("")
+    await user.click(screen.getByRole("button", { name: "Use a recovery code" }))
+    const recovery = screen.getByLabelText("Recovery code")
+    expect(recovery).toHaveAttribute("autocomplete", "off")
+    await user.type(recovery, "abcd-efgh")
+    await user.click(screen.getByRole("button", { name: /verify/i }))
+    await waitFor(() => expect(calls.filter((c) => c.path === "/api/login").at(-1)?.body).toEqual({ username: "taras", password: "a long password here", code: "abcd-efgh" }))
+    await user.click(screen.getByRole("button", { name: /back/i }))
+    expect(await screen.findByLabelText("Username")).toHaveValue("taras")
+    expect(screen.getByLabelText("Password")).toHaveFocus()
   })
 
   it("removes the single-use setup link from the address bar and offers owner setup", async () => {
@@ -30,15 +71,52 @@ describe("sign-in", () => {
     expect(screen.getByLabelText("Password")).toHaveAttribute("minLength", "14")
   })
 
-  it("lets an invited member choose a password", async () => {
-    const calls = mockApi((path) => path === "/api/session" ? { authenticated: false, setupRequired: false, owner: null, csrf: null } : undefined)
+  it("lets an invited member choose a password saved under their email", async () => {
+    const calls = mockApi((path) => {
+      if (path === "/api/session") return { authenticated: false, setupRequired: false, owner: null, csrf: null }
+      if (path === "/api/invite/check") return { email: "partner@example.com" }
+    })
     await renderApp("#invite=private-invite-token")
     const user = userEvent.setup()
     expect(location.hash).toBe("")
-    await user.type(await screen.findByLabelText("Password"), "partner long password")
+    const email = await screen.findByLabelText("Email")
+    await waitFor(() => expect(email).toHaveValue("partner@example.com"))
+    expect(email).toHaveAttribute("autocomplete", "username")
+    expect(email).toHaveAttribute("readonly")
+    expect(calls.find((c) => c.path === "/api/invite/check")?.body).toEqual({ token: "private-invite-token" })
+    expect(screen.getByLabelText("Password")).toHaveAttribute("autocomplete", "new-password")
+    await user.type(screen.getByLabelText("Password"), "partner long password")
     await user.type(screen.getByLabelText("Confirm password"), "partner long password")
     await user.click(screen.getByRole("button", { name: "Create account" }))
     await waitFor(() => expect(calls.find((c) => c.path === "/api/invite")?.body).toEqual({ token: "private-invite-token", password: "partner long password" }))
+  })
+
+  it("sends a member with a used invite link on to sign in", async () => {
+    mockApi((path) => {
+      if (path === "/api/session") return { authenticated: false, setupRequired: false, owner: null, csrf: null }
+      if (path === "/api/invite/check") return json({ error: "This invite link is invalid, expired, or already used." }, 403)
+    })
+    await renderApp("#invite=old-token")
+    expect(await screen.findByText("This invite no longer works")).toBeInTheDocument()
+    expect(screen.queryByLabelText("Password")).toBeNull()
+    await userEvent.setup().click(screen.getByRole("button", { name: /Go to sign in/ }))
+    expect(await screen.findByLabelText("Username")).toBeInTheDocument()
+    expect(sessionStorage.getItem("member-invite")).toBeNull()
+  })
+
+  it("keeps an invite closed until its email is known, with a retry when the lookup fails", async () => {
+    let up = false
+    mockApi((path) => {
+      if (path === "/api/session") return { authenticated: false, setupRequired: false, owner: null, csrf: null }
+      if (path === "/api/invite/check") return up ? { email: "partner@example.com" } : json({ error: "Unable to complete the request." }, 502)
+    })
+    await renderApp("#invite=private-invite-token")
+    expect(await screen.findByText("Couldn't open your invite")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Create account" })).toBeNull()
+    up = true
+    await userEvent.setup().click(screen.getByRole("button", { name: "Try again" }))
+    expect(await screen.findByDisplayValue("partner@example.com")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Create account" })).toBeEnabled()
   })
 })
 
@@ -546,7 +624,7 @@ describe("more flows", () => {
   it("starts authenticator setup and shows the key to save", async () => {
     const calls = mockApi((path) => {
       if (path === "/api/security") return { twoFactor: false, retryAfter: 0, enrollmentExpiresAt: 0, recoveryCodes: 10 }
-      if (path === "/api/security/enroll") return { secret: "JBSWY3DPEHPK3PXP", expiresAt: Date.now() + 600000, uri: "otpauth://x" }
+      if (path === "/api/security/enroll") return { secret: "JBSWY3DPEHPK3PXP", expiresAt: Date.now() + 600000, uri: "otpauth://totp/Smashy%20Control:taras?secret=JBSWY3DPEHPK3PXP&issuer=Smashy%20Control" }
       return routes()(path)
     })
     await renderApp("#settings")
@@ -555,9 +633,19 @@ describe("more flows", () => {
     const card = panel.closest("#security-panel") as HTMLElement
     await user.type(within(card).getByLabelText("Current password"), "owner long password")
     await user.click(within(card).getByRole("button", { name: "Set up authenticator" }))
-    expect(await within(card).findByText("JBSWY3DPEHPK3PXP")).toBeInTheDocument()
+    expect(await within(card).findByLabelText("Authenticator key")).toHaveTextContent("JBSW Y3DP EHPK 3PXP")
+    expect(within(card).getByRole("link", { name: /Add to password manager/ })).toHaveAttribute("href", expect.stringMatching(/^otpauth:\/\/totp\/Smashy%20Control:taras\?secret=JBSWY3DPEHPK3PXP/))
+    expect((await within(card).findByRole("img", { name: /QR code/ })).getAttribute("src")).toMatch(/^data:image\/svg\+xml/)
     expect(calls.find((c) => c.path === "/api/security/enroll")?.body).toEqual({ password: "owner long password", code: "" })
     expect(within(card).getByRole("button", { name: "Confirm enrollment" })).toBeInTheDocument()
+  })
+
+  it("opens the password form from the change-password link with the username for 1Password", async () => {
+    mockApi(routes(owner))
+    await renderApp("#settings?section=password")
+    const current = await screen.findByLabelText("Current password", { selector: "#current-password" })
+    await waitFor(() => expect(current).toHaveFocus())
+    expect(document.querySelector('#password-form input[autocomplete="username"]')).toHaveValue(owner.owner)
   })
 
   it("sends claim decisions only after confirmation", async () => {

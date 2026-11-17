@@ -16,7 +16,8 @@ export default defineConfig({
     rollupOptions: {
       output: {
         entryFileNames: "assets/app.js",
-        chunkFileNames: "assets/[name].js",
+        // The QR encoder, loaded only while setting up an authenticator, would otherwise be named after its dist folder.
+        chunkFileNames: (chunk) => (chunk.moduleIds.some((id) => id.includes("/node_modules/uqr/")) ? "assets/qr.js" : "assets/[name].js"),
         assetFileNames: (info) => (info.names?.[0]?.endsWith(".css") ? "assets/app.css" : "assets/[name][extname]"),
       },
     },
