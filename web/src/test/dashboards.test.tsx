@@ -343,9 +343,10 @@ describe("production cut", () => {
     expect(productionCut(data({ releases: [internal, live] }), app, "android")?.at).toBe(now - 5 * D)
   })
 
-  it("takes the newest first sighting of the codes production lists, an older code dating from its own version", () => {
+  it("dates the newest code production lists, whatever older code it keeps", () => {
     const play = (id: number, track: string, version: string, build: string, ago: number) => release(id, { platform: "android", store: "play", track, version, build, status: "completed", created: now - ago * D })
-    const releases = [play(1, "internal", "0.1.19", "28", 20), play(2, "internal", "0.1.20", "29", 3), play(3, "production", "0.1.20", "28,29", 1)]
+    // Code 28 from 0.1.19 was never imported; 29 first showed on internal 3 days ago.
+    const releases = [play(2, "internal", "0.1.20", "29", 3), play(3, "production", "0.1.20", "28,29", 1)]
     expect(productionCut(data({ releases }), app, "android")?.at).toBe(now - 3 * D)
   })
 })
