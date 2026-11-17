@@ -411,6 +411,9 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         return if (head != null) guide(details) != null else c.str("type") !in untestable
     }
     /** The release live in its store (the panel's liveVersion): Google Play production, else the App Store version ready for sale, else the published direct download. */
+    /** A newer-numbered version whose store entries all stopped a month before the live release appeared was left behind, not next (the app log's rule). */
+    private fun abandoned(entries: List<JsonObject>, live: JsonObject) = entries.isNotEmpty() && entries.maxOf { it.long("created") } < live.long("created") - 30 * DAY
+
     private fun liveRelease(releases: List<JsonObject>, platform: String): JsonObject? {
         val mine = releases.filter { it.str("platform") == platform }.sortedByDescending { it.long("created") }
         return if (platform == "android") mine.firstOrNull { it.str("store") == "play" && it.str("track") == "production" }
@@ -439,7 +442,8 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         val rows = log.purchases(id)
         fun window(from: Long, to: Long) = (from until to).map { day.minusDays(it).toString() }.toSet().let { days -> rows.filter { it.str("day") in days } }
         val week = window(0, 7); val before = window(7, 14)
-        fun change(now: Double, then: Double) = if (then > 0) pct((now - then) / then) else null
+        // Percentages of small figures mislead ($90 → $0 reads −100%): below $MIN_CHANGE_BASE_USD only the difference is given.
+        fun change(now: Double, then: Double) = if (then >= MIN_CHANGE_BASE_USD) pct((now - then) / then) else null
         fun snap(r: JsonObject?, key: String) = (r?.get(key) as? JsonPrimitive)?.doubleOrNull
         val latest = rows.filter { snap(it, "mrr") != null }.maxByOrNull { it.str("day") }
         val ago = latest?.let { l -> rows.firstOrNull { it.str("day") == LocalDate.parse(l.str("day")).minusDays(30).toString() && snap(it, "mrr") != null } }
@@ -452,16 +456,17 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         val customers = if ("customers" in grant.scopes) log.customers(id).list("customers") else null
         return o("app" to app.str("slug"), "name" to app.str("name"), "today" to day.toString(),
             "figures" to o(
-                "mrrUsd" to latest?.let { money(it.num("mrr")) }, "mrrDay" to latest?.str("day"), "mrrChangePctVs30DaysAgo" to ago?.let { change(latest!!.num("mrr"), it.num("mrr")) },
+                "mrrUsd" to latest?.let { money(it.num("mrr")) }, "mrrDay" to latest?.str("day"), "mrrChangePctVs30DaysAgo" to ago?.let { change(latest!!.num("mrr"), it.num("mrr")) }, "mrrChangeUsdVs30DaysAgo" to ago?.let { money(latest!!.num("mrr") - it.num("mrr")) },
                 "activeSubscriptions" to snap(latest, "actives")?.toLong(), "activeTrials" to snap(latest, "activeTrials")?.toLong(),
                 "revenue7dUsd" to money(week.sumOf { it.num("revenue") }), "revenuePrevious7dUsd" to money(before.sumOf { it.num("revenue") }),
-                "revenueChangePct" to change(week.sumOf { it.num("revenue") }, before.sumOf { it.num("revenue") }),
+                "revenueChangePct" to change(week.sumOf { it.num("revenue") }, before.sumOf { it.num("revenue") }), "revenueChangeUsd" to money(week.sumOf { it.num("revenue") } - before.sumOf { it.num("revenue") }),
                 "newSubscribers7d" to week.sumOf { it.long("subscriptions") }, "trialsStarted7d" to week.sumOf { it.long("trials") },
                 "rating" to rating?.let { r -> o("platform" to r.str("platform"), "stars" to (r["rating"] as JsonPrimitive).double.let { (it * 100).roundToLong() / 100.0 }, "ratings" to r.long("count")) }),
             "platforms" to platforms.map { p ->
                 val live = liveRelease(releases, p); val v = live?.let { Health.plainVersion(it.str("version")) }
                 val health = v?.let { Health.release(versions, crash, issues, p, it) }
                 val newer = releases.filter { it.str("platform") == p && Health.plainVersion(it.str("version")).isNotEmpty() && (v == null || Health.older(v, Health.plainVersion(it.str("version")))) }
+                    .let { list -> list.filterNot { r -> live != null && abandoned(list.filter { it.str("version") == r.str("version") }, live) } }
                 val next = newer.map { Health.plainVersion(it.str("version")) }.distinct().sortedWith(Health.newestFirst).firstOrNull()
                 o("platform" to p,
                     "live" to live?.let { r -> val went = liveSince(r, id); o("version" to v, "store" to r.str("store"), "build" to shippedBuild(r, releases), "since" to iso(went.first), "sinceApproximate" to went.second.takeIf { it }) },
@@ -476,7 +481,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
             "customers" to customers?.let { all -> o("paying" to all.count(Portrait::paying), "subscribedNow" to all.count(Portrait::renewing), "inTrial" to all.count { it.str("status") == "trialing" },
                 "atRisk" to all.count { Portrait.risk(it) != null }, "atRiskMonthlyUsd" to money(all.sumOf { Portrait.risk(it)?.third ?: 0.0 })) },
             "lateImports" to log.importTimes().let { t -> importLimits.filter { (k, minutes) -> now - t.long(k) > minutes * 60_000L }.keys.toList() },
-            "about" to "Revenue figures are RevenueCat's (USD); MRR and active counts are the latest daily snapshot. Crash-free users count people and need $MIN_PEOPLE of them. Details: get_revenue, get_version, get_testing_queue, get_reviews, list_issues, list_customers.")
+            "about" to "Revenue figures are RevenueCat's (USD); MRR and active counts are the latest daily snapshot. Crash-free users count people and need $MIN_PEOPLE of them. Percent changes are left out when the earlier figure is under ${'$'}${MIN_CHANGE_BASE_USD.toInt()}; the USD difference is always given. Details: get_revenue, get_version, get_testing_queue, get_reviews, list_issues, list_customers.")
     }
 
     /** The platform's production release and when its shipped build was made (the app log's Testing tab uses the same rule). */
@@ -515,7 +520,10 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         val platform = platform(a) ?: releases.map { it.str("platform") }.distinct().singleOrNull()
             ?: throw IllegalArgumentException("Name the platform: ${releases.map { it.str("platform") }.distinct().joinToString()}.")
         val mine = releases.filter { it.str("platform") == platform }
-        val order = mine.map { Health.plainVersion(it.str("version")) }.distinct().sortedWith(Health.newestFirst)
+        val liveFirst = liveRelease(releases, platform); val liveNumber = liveFirst?.let { Health.plainVersion(it.str("version")) }
+        // A version left behind (a stray higher number from long ago) sorts last, so the newest real version leads.
+        fun left(x: String) = liveFirst != null && Health.older(liveNumber!!, x) && abandoned(mine.filter { Health.plainVersion(it.str("version")) == x }, liveFirst)
+        val order = mine.map { Health.plainVersion(it.str("version")) }.distinct().sortedWith(compareBy<String> { left(it) }.then(Health.newestFirst))
         val v = a.text("version")?.let { Health.plainVersion(it) } ?: order.firstOrNull() ?: throw NoSuchElementException("No $platform versions yet.")
         if (v !in order) throw NoSuchElementException("No version $v on $platform. Versions: ${order.take(10).joinToString()}.")
         fun first(version: String) = mine.filter { Health.plainVersion(it.str("version")) == version }.minOf { it.long("created") }
@@ -524,7 +532,8 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         val changes = log.changes(id, 2000).filter { c -> c.long("at") in (from + 1)..start && split(c.str("platforms")).let { it.isEmpty() || platform in it } }
         val health = Health.release(log.versionStats(id), log.crashFree(id), log.issues(id, System.currentTimeMillis() - 120 * DAY), platform, v)
         val live = liveRelease(releases, platform); val liveVersion = live?.let { Health.plainVersion(it.str("version")) }
-        fun stage(x: String) = when { liveVersion == null -> "unreleased"; x == liveVersion -> "live"; Health.older(liveVersion, x) -> "next"; else -> "older" }
+        fun stage(x: String) = when { liveVersion == null -> "unreleased"; x == liveVersion -> "live"
+            Health.older(liveVersion, x) && !abandoned(mine.filter { Health.plainVersion(it.str("version")) == x }, live!!) -> "next"; else -> "older" }
         val went = if (stage(v) == "live") liveSince(live!!, id) else null
         return o("app" to app.str("slug"), "platform" to platform, "version" to v, "stage" to stage(v),
             "live" to if (stage(v) == "live") o("store" to live!!.str("store"), "track" to live.str("track"), "since" to iso(went!!.first), "sinceApproximate" to went.second.takeIf { it },

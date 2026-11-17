@@ -83,13 +83,14 @@ describe("versions", () => {
     const kpis = Object.fromEntries(appKpis(d, app, undefined, [{ label: "App Store", average: 4.6, count: 120 }], now).map((k) => [k.key, k]))
     expect(kpis.mrr).toMatchObject({ value: 150, change: 0.5 })
     expect(kpis.actives).toMatchObject({ value: 40, note: "and 3 in a trial" })
-    expect(kpis.revenue).toMatchObject({ value: 50, change: 1 })
+    // $25 the week before is too little for a percentage: the figure gives the difference.
+    expect(kpis.revenue).toMatchObject({ value: 50, change: null, delta: 25 })
     expect(kpis.subscriptions).toMatchObject({ value: 2, note: "4 trials started" })
     expect(kpis.rating).toMatchObject({ value: 4.6, note: "120 ratings" })
     // Crash-free users of each live version, when Sentry has enough people on it.
     const live = data({ releases: [release(1, { store: "app_store", version: "1.11", status: "READY_FOR_SALE" })] })
     const analytics = { versions: [], days: [], crashFree: [{ appId: 1, platform: "ios", version: "1.11", release: "", sessions: 900, users: 400, crashFreeUsers: 0.995, crashFreeSessions: 0.999, newIssues: 0, url: "" }] } as unknown as Analytics
-    expect(appKpis(live, app, analytics, [], now).find((k) => k.key === "crash-ios")).toMatchObject({ value: 0.995, label: "Crash-free users, iOS 1.11" })
+    expect(appKpis(live, app, analytics, [], now).find((k) => k.key === "crash-ios")).toMatchObject({ value: 0.995, label: "Crash-free, iOS 1.11" })
   })
 })
 

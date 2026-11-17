@@ -442,13 +442,14 @@ class AppLog(private val db: Store) {
                 val notes = r.str("notes").trim().take(4000)
                 val dated = r.long("at") > 0; val at = if (dated) r.long("at").coerceAtMost(now) else now
                 val releasedAt = r.long("releasedAt").takeIf { it in 1..now }
-                val existing = db.rows("SELECT id, status FROM app_releases WHERE app_id=? AND key=?", appId, key).firstOrNull()
+                val existing = db.rows("SELECT id, status, notes FROM app_releases WHERE app_id=? AND key=?", appId, key).firstOrNull()
                 if (existing == null) {
                     db.execute("INSERT INTO app_releases(app_id,key,platform,store,track,version,build,status,url,created,updated,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", appId, key, platform, store, track, version, build, status, link, at, now, notes)
                     val id = db.rows("SELECT last_insert_rowid() id").single().long("id")
                     db.execute("INSERT INTO app_release_events(release_id,at,status,first,dated,baseline) VALUES(?,?,?,1,?,?)", id, at, status, if (dated) 1 else 0, if (store in tracked) 0 else 1); events++
                 } else {
-                    db.execute("UPDATE app_releases SET track=?,version=?,build=?,url=?,status=?,updated=?,notes=? WHERE id=?", track, version, build, link, status, now, notes, existing.long("id"))
+                    // Stores give release notes only while a version is being prepared (App Store) or on the track (Play): keep what was read.
+                    db.execute("UPDATE app_releases SET track=?,version=?,build=?,url=?,status=?,updated=?,notes=? WHERE id=?", track, version, build, link, status, now, notes.ifEmpty { existing.str("notes") }, existing.long("id"))
                     if (existing.str("status") != status) { db.execute("INSERT INTO app_release_events(release_id,at,status,first,dated) VALUES(?,?,?,0,1)", existing.long("id"), now, status); events++ }
                 }
                 // Releases found on the first import with no store date take their version-bump commit's date, marked approximate (dated=2).
@@ -635,6 +636,14 @@ class AppLog(private val db: Store) {
         return obj("customers" to rows.map { portrait(it, false) }, "links" to links(app))
     }
 
+    /** Every app's customers in brief, for the apps overview: paying, renewing, in a trial, and at risk with the monthly revenue at stake. */
+    fun customerSummary(): List<JsonObject> = apps().map { a ->
+        val all = customers(a.long("id")).list("customers")
+        obj("appId" to a.long("id"), "customers" to all.size, "paying" to all.count(Portrait::paying), "subscribedNow" to all.count(Portrait::renewing),
+            "inTrial" to all.count { it.str("status") == "trialing" }, "atRisk" to all.count { Portrait.risk(it) != null },
+            "atRiskMonthly" to Math.round(all.sumOf { Portrait.risk(it)?.third ?: 0.0 } * 100) / 100.0)
+    }
+
     /** One customer's full portrait with their whole RevenueCat history (trials, payments, renewals, cancellations, ...). */
     fun customer(app: Long, id: String): JsonObject {
         val row = db.rows("SELECT customer, status, spent, revenuecat, posthog, sentry, updated, posthog_checked posthogChecked FROM app_customers WHERE app_id=? AND customer=?", app, id).firstOrNull() ?: throw NoSuchElementException("Customer not found.")
@@ -674,6 +683,7 @@ fun Route.appLogRoutes(log: AppLog, db: Store, screens: ChangeScreens? = null) {
     get("/api/purchases") { val app = call.app(); call.json(obj("purchases" to log.purchases(app), "customers" to log.customerEvents(app))) }
     get("/api/analytics") { call.json(log.analytics(call.app())) }
     // Owner only: members are not allowed these routes.
+    get("/api/customers/summary") { call.json(obj("apps" to log.customerSummary())) }
     get("/api/customers") { call.json(log.customers(call.app() ?: throw IllegalArgumentException("Choose an app."))) }
     get("/api/customer") { call.json(log.customer(call.app() ?: throw IllegalArgumentException("Choose an app."), call.request.queryParameters["id"].orEmpty())) }
     get("/api/releases") { val app = call.app(); call.json(obj("releases" to log.releases(app), "events" to log.releaseEvents(app, call.request.queryParameters["limit"]?.toIntOrNull() ?: 600))) }

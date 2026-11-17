@@ -12,6 +12,7 @@ import {
   type Customer, type CustomerIssue, type CustomerLinks, type JourneyItem, type Session, atRisk, contact, grantEnds, isGrant, place, readAnalysis, usesNow, type AnalysisAction, type AnalysisSection, type CustomerAnalysis, type Finding, type FindingTone } from "@/lib/customers"
 import { clock, dateTime, dayLabel, money, number, plural, relative, time } from "@/lib/format"
 import { AdsSection } from "./reviews"
+import { FunnelSection } from "./funnel"
 import { isFailure } from "@/lib/health"
 import { useCustomer, useCustomerAnalysis, useCustomers } from "@/lib/queries"
 import { hrefWith, useParam, useRoute } from "@/lib/router"
@@ -308,6 +309,7 @@ export function CustomersTab({ app }: { app: App }) {
         <p className="text-xs text-muted-foreground">Last seen platform. Summary figures and customer counts below follow this selection.</p>
       </div>
       <Overview list={scoped} />
+      {platform === "all" && <FunnelSection app={app} />}
       {platform === "all" && <AdsSection app={app} />}
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <ToggleGroup type="single" variant="outline" size="sm" value={filter} onValueChange={(v) => v && setFilter(v as Filter)} aria-label="Show">

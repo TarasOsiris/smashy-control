@@ -12,6 +12,8 @@ internal const val DAY = 86_400_000L
 internal val failure = Regex("(_failed|_timed_out)$|^\\\$exception$")
 /** Fewer people than this behind a rate and it says little; the panel uses the same bar. */
 internal const val MIN_PEOPLE = 20
+/** Below this earlier figure (USD) a revenue change is given as a difference only: a percentage of a small figure misleads. */
+internal const val MIN_CHANGE_BASE_USD = 100.0
 
 internal fun iso(ms: Long): String? = if (ms <= 0) null else Instant.ofEpochMilli(ms).truncatedTo(ChronoUnit.SECONDS).toString()
 /**

@@ -209,6 +209,19 @@ def asc_token(config):
  import jwt
  now=int(time.time())
  return jwt.encode({'iss':config['issuer_id'],'iat':now,'exp':now+1200,'aud':'appstoreconnect-v1'},pathlib.Path(config['key_path']).expanduser().read_text(),algorithm='ES256',headers={'kid':config['key_id'],'typ':'JWT'})
+WHATS_NEW_STATES={'PREPARE_FOR_SUBMISSION','READY_FOR_REVIEW','WAITING_FOR_REVIEW','IN_REVIEW','DEVELOPER_REJECTED','REJECTED','METADATA_REJECTED','INVALID_BINARY','PENDING_DEVELOPER_RELEASE','PENDING_APPLE_RELEASE','ACCEPTED','PROCESSING_FOR_DISTRIBUTION'}
+def whats_new(localizations):
+ """A version's release notes: the English (US, then any English) localization's "What's New", else the first written one."""
+ notes={(l.get('attributes') or {}).get('locale') or '':((l.get('attributes') or {}).get('whatsNew') or '').strip() for l in localizations}
+ for pick in [notes.get('en-US')]+[v for k,v in notes.items() if k.startswith('en')]+list(notes.values()):
+  if pick:return pick[:4000]
+ return ''
+def play_notes(release):
+ """A Play release's notes: the en-US text, then any English, then the first."""
+ notes={n.get('language') or '':(n.get('text') or '').strip() for n in release.get('releaseNotes') or []}
+ for pick in [notes.get('en-US')]+[v for k,v in notes.items() if k.startswith('en')]+list(notes.values()):
+  if pick:return pick[:4000]
+ return ''
 def asc_releases(config,asc):
  """App Store versions (with their review state) and recent TestFlight builds of one App Store Connect app."""
  token=asc_token(config)
@@ -217,6 +230,11 @@ def asc_releases(config,asc):
  for version in get('/v1/apps/'+asc+'/appStoreVersions?limit=50&fields[appStoreVersions]=platform,versionString,appStoreState,appVersionState,createdDate')['data']:
   a=version['attributes'];platform=APPLE.get(a.get('platform'))
   if platform:items.append({'key':'asv:'+version['id'],'platform':platform,'store':'app_store','track':'App Store','version':a.get('versionString') or '','build':'','status':a.get('appVersionState') or a.get('appStoreState') or 'UNKNOWN','at':epoch_ms(a.get('createdDate')),'url':'https://appstoreconnect.apple.com/apps/'+asc+'/distribution'})
+ # "What's New" is read only for versions still on their way (one request each): live ones keep the notes read before.
+ for version in items:
+  if version['status'] in WHATS_NEW_STATES:
+   try:version['notes']=whats_new(get('/v1/appStoreVersions/'+version['key'][4:]+'/appStoreVersionLocalizations?fields[appStoreVersionLocalizations]=locale,whatsNew&limit=50').get('data',[]))
+   except (urllib.error.URLError,ValueError,KeyError):pass
  released=store_release_dates(asc)
  for item in items:
   if item['status'] in ('READY_FOR_DISTRIBUTION','READY_FOR_SALE') and (item['platform'],item['version']) in released:item['releasedAt']=released[(item['platform'],item['version'])]
@@ -244,7 +262,7 @@ def play_releases(token,package):
   for release in track.get('releases',[]):
    codes=[str(c) for c in release.get('versionCodes') or []];status=release.get('status') or 'unknown'
    if release.get('userFraction'):status+=' '+str(round(float(release['userFraction'])*100))+'%'
-   items.append({'key':'play:'+track['track']+':'+('-'.join(codes) or release.get('name') or 'draft'),'platform':'android','store':'play','track':track['track'],'version':release.get('name') or '','build':','.join(codes),'status':status,'at':0,'url':'https://play.google.com/store/apps/details?id='+package if track['track']=='production' else ''})
+   items.append({'key':'play:'+track['track']+':'+('-'.join(codes) or release.get('name') or 'draft'),'platform':'android','store':'play','track':track['track'],'version':release.get('name') or '','build':','.join(codes),'status':status,'at':0,'url':'https://play.google.com/store/apps/details?id='+package if track['track']=='production' else '','notes':play_notes(release)})
  return items
 def gh_search_commits(query):
  out=gh('api','-X','GET','search/commits','-f','q='+query,'-f','sort=committer-date','-f','order=asc','-f','per_page=100','--jq','.items[] | {date: .commit.committer.date, message: .commit.message}')

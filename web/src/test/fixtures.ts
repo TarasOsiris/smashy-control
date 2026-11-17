@@ -140,6 +140,8 @@ export function routes(session: unknown = owner) {
     if (path.startsWith("/api/purchases")) return purchases()
     if (path.startsWith("/api/analytics")) return analytics()
     if (path.startsWith("/api/customers?")) return customers()
+    if (path === "/api/customers/summary") return { apps: [{ appId: 1, customers: 3, paying: 2, subscribedNow: 1, inTrial: 0, atRisk: 2, atRiskMonthly: 7.32 }] }
+    if (path.startsWith("/api/reviews")) return reviews()
     if (path.startsWith("/api/customer?")) return customerDetail()
     if (path.startsWith("/api/projects?") || path === "/api/projects") return projects()
     if (path === "/api/bot") return bot()
@@ -150,3 +152,13 @@ export function routes(session: unknown = owner) {
     return undefined
   }
 }
+
+/** A happy App Store review and an unhappy Google Play one from yesterday, still without a reply. */
+export const reviews = () => ({
+  reviews: [
+    { appId: 1, store: "play", id: "gp:unhappy", at: Date.now() - 86400000, rating: 1, title: "", body: "Export stops at 99%.", territory: "", language: "de", version: "0.1.18", responded: false },
+    { appId: 1, store: "app_store", id: "as-happy", at: Date.now() - 2 * 86400000, rating: 5, title: "Great", body: "Love the karaoke captions.", territory: "USA", language: "", version: "", responded: true },
+  ],
+  ratings: [],
+  summary: [{ appId: 1, platform: "ios", day: today(), count: 17, rating: 4.9, version: "1.11", versionCount: 17, versionRating: 4.9, countries: ["US"] }],
+})

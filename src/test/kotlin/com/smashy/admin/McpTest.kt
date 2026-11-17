@@ -392,6 +392,15 @@ class McpTest {
             val ios = overview["platforms"]!!.jsonArray.map { it.jsonObject }.first { it.str("platform") == "ios" }
             assertEquals("1.11", ios["live"]!!.jsonObject.str("version")); assertEquals("1.12", ios["next"]!!.jsonObject.str("version"))
             assertEquals(2L, overview["testing"]!!.jsonObject.long("toCheck")); assertEquals(1L, overview["customers"]!!.jsonObject.long("atRisk"))
+            // The apps overview's customers in brief: the same counts per app.
+            val brief = log.customerSummary().first { it.long("appId") == app }
+            assertEquals(listOf(1L, 1L), listOf(brief.long("atRisk"), brief.long("subscribedNow"))); assertEquals(3.33, brief["atRiskMonthly"]!!.jsonPrimitive.double)
+            // A stray higher version from long before the live one (a build number once used as the version) is older, not next.
+            log.importReleases(obj("app" to app, "releases" to listOf(obj("key" to "asc:39", "platform" to "ios", "store" to "app_store", "status" to "READY_FOR_DISTRIBUTION", "version" to "39", "at" to now - 230 * 24 * hour))))
+            val newest = call("get_version", obj("app" to "captions-bro", "platform" to "ios"))
+            assertEquals("1.12", newest.str("version"))
+            assertEquals(listOf("1.12" to "next", "1.11" to "live", "39" to "older"), newest["versions"]!!.jsonArray.map { it.jsonObject.str("version") to it.jsonObject.str("stage") })
+            assertEquals("1.12", call("get_app_overview", obj("app" to "captions-bro"))["platforms"]!!.jsonArray.map { it.jsonObject }.first { it.str("platform") == "ios" }["next"]!!.jsonObject.str("version"))
             log.importPortraits(obj("app" to app, "project" to "proj1234567", "customers" to listOf(
                 obj("id" to "android", "status" to "free", "spent" to 0, "revenuecat" to obj("platform" to "iOS", "lastSeen" to now - hour, "appVersion" to "1.0"),
                     "posthog" to obj("os" to "Android", "lastSeen" to now, "recent" to listOf(listOf(now, "opened", "s1", "2.0", "Home", obj(), "Android")))),

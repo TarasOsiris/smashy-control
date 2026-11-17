@@ -1,5 +1,8 @@
+import { useState } from "react"
 import { useParam } from "@/lib/router"
-import { Clock, KeyRound, Languages, Megaphone, Meh, MessageSquare, MessageSquareReply, Tag, ThumbsDown, ThumbsUp, type LucideIcon } from "lucide-react"
+import { useSession } from "@/lib/session"
+import { ReplyDraft, reviewKey } from "./reply-draft"
+import { Clock, KeyRound, Languages, Megaphone, Meh, MessageSquare, MessageSquareReply, Sparkles, Tag, ThumbsDown, ThumbsUp, type LucideIcon } from "lucide-react"
 import { PlatformIcon, StoreIcon } from "@/components/platform-icon"
 import type { App } from "@/lib/applog"
 import { money, number, time } from "@/lib/format"
@@ -28,6 +31,8 @@ export function useLowReviews(app: App) {
 /** Store ratings per platform and every review of the last six months, newest first. */
 export function ReviewsTab({ app }: { app: App }) {
   const query = useReviews(app.id), [filter, setFilter] = useParam<Filter>("rating", "all", RATINGS)
+  // The owner and admins can have Codex draft a reply to one review at a time.
+  const { fullAccess } = useSession(), [drafting, setDrafting] = useState<string | null>(null)
   if (!query.data) return query.error ? <p role="alert" className="text-sm text-destructive">{query.error.message}</p> : <Skeleton className="h-48 rounded-lg" />
   const summary = (query.data.summary ?? []).filter((s) => s.appId === app.id), reviews = (query.data.reviews ?? []).filter((r) => r.appId === app.id)
   if (!summary.length && !reviews.length) return (
@@ -70,7 +75,13 @@ export function ReviewsTab({ app }: { app: App }) {
                 {r.territory && <span className="review-country">{flag(r.territory)} {countryName(r.territory)}</span>}
                 {!r.territory && r.language && <span className="review-language inline-flex items-center gap-1" title="Google Play gives the reviewer's language, not their country"><Languages className="size-3 shrink-0" />{languageName(r.language)}</span>}
                 {r.version && <span className="inline-flex items-center gap-1"><Tag className="size-3 shrink-0" />Version {r.version}</span>}
+                {fullAccess && drafting !== reviewKey(r) && (
+                  <button type="button" onClick={() => setDrafting(reviewKey(r))} className={cn("draft-reply inline-flex items-center gap-1 font-medium text-foreground hover:underline", r.responded && "text-muted-foreground")}>
+                    <Sparkles className="size-3 shrink-0" />{r.responded ? "Draft another reply" : "Draft a reply"}
+                  </button>
+                )}
               </div>
+              {fullAccess && drafting === reviewKey(r) && <ReplyDraft app={app} review={r} onClose={() => setDrafting(null)} />}
             </li>
           ))}
         </ul>

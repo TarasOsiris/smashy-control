@@ -59,6 +59,16 @@ export function statusTone(status: string, release?: { store: string; track: str
   return "neutral"
 }
 
+/** When a store entry reached the status it has now: its first dated event with that status, else when it was first seen. */
+export function statusSince(data: Pick<AppsData, "events">, r: Release) {
+  const went = data.events.filter((e) => e.releaseId === r.id && e.status === r.status).sort((x, y) => x.at - y.at)[0]
+  return went ? went.at : r.created
+}
+/** App Store states that leave nothing for the owner to do but wait (or release, once approved). */
+export const SUBMITTED = new Set(["WAITING_FOR_REVIEW", "IN_REVIEW", "PENDING_DEVELOPER_RELEASE", "PENDING_APPLE_RELEASE", "ACCEPTED", "PROCESSING_FOR_DISTRIBUTION"])
+/** App Store states the owner has to act on: still being prepared, or turned down. */
+export const NEEDS_OWNER = new Set(["PREPARE_FOR_SUBMISSION", "READY_FOR_REVIEW", "DEVELOPER_REJECTED", "REJECTED", "METADATA_REJECTED", "INVALID_BINARY", "PENDING_DEVELOPER_RELEASE"])
+
 export const platformsOf = (c: Pick<Change, "platforms">) => String(c.platforms || "").split(",").filter(Boolean)
 export const changeDay = (c: Pick<Change, "day" | "at">) => c.day || localDay(c.at)
 export const onPlatform = (platform: string, keys: string[]) => platform === "all" || keys.includes(platform)

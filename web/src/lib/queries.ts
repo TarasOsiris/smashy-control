@@ -4,6 +4,7 @@ import type { App, AppsData, Change, CustomerEvent, Purchase, Release, ReleaseEv
 import type { CustomerAnalysis, CustomerData, CustomersData } from "./customers"
 import type { Analytics } from "./health"
 import type { AdsData, ReviewsData } from "./insights"
+import type { CustomerSummary } from "./portfolio"
 import { useSession } from "./session"
 
 export type Container = { uuid: string; name: string }
@@ -42,6 +43,10 @@ export function useAnalytics() {
   return useQuery({ queryKey: ["analytics"], refetchInterval: 300000, queryFn: () => api<Analytics>("/api/analytics") })
 }
 
+/** Every app's paying, renewing and at-risk customers in brief, for the apps overview (owner and admins only). */
+export function useCustomerSummary(enabled = true) {
+  return useQuery({ queryKey: ["customers", "summary"], enabled, refetchInterval: 300000, queryFn: () => api<{ apps: CustomerSummary[] }>("/api/customers/summary") })
+}
 /** An app's customer portraits (owner only); they change hourly. */
 export function useCustomers(app: number, enabled = true) {
   return useQuery({ queryKey: ["customers", app], enabled, refetchInterval: 300000, queryFn: () => api<CustomersData>(`/api/customers?app=${app}`) })

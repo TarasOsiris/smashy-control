@@ -1,7 +1,7 @@
 import { CircleAlert, FlaskConical, FolderGit2, Globe, Package, Pencil, Plus, RefreshCw, ScrollText, Star, Users } from "lucide-react"
-import { LOG_VIEWS, PLATFORM_ORDER, PLATFORMS, liveVersion, releaseLines, staleImports, timeline, type App, type AppsData, type LogView } from "@/lib/applog"
+import { LOG_VIEWS, PLATFORM_ORDER, releaseLines, staleImports, timeline, type App, type AppsData, type LogView } from "@/lib/applog"
 import { relative } from "@/lib/format"
-import { useAnalytics, useAppsData, useCustomers, useRefreshAll } from "@/lib/queries"
+import { useAnalytics, useAppsData, useCustomerSummary, useCustomers, useRefreshAll } from "@/lib/queries"
 import { href, navigate, useRoute } from "@/lib/router"
 import { useSession } from "@/lib/session"
 import { cn } from "@/lib/utils"
@@ -16,9 +16,10 @@ import { PlatformChip } from "@/components/chips"
 import { PageHeader } from "@/components/page-header"
 import { useToast } from "@/components/toaster"
 import { AppFormDialog } from "./app-form"
-import { isPaying } from "@/lib/customers"
+import { atRisk, isPaying, SENTRY_ORG } from "@/lib/customers"
 import { CustomersTab } from "./customers"
 import { DailyLog, LogToolbar } from "./log"
+import { NeedsAttention, Portfolio } from "./portfolio"
 import { KpiStrip, TestingTab, VersionsTab } from "./versions"
 import { testingQueue } from "@/lib/versions"
 import { ratingsFor } from "@/lib/insights"
@@ -65,33 +66,17 @@ function useLogParams(keys: string[]) {
   return { platform, view, set }
 }
 
-/** One compact pill per app: icon, name and the live version on each platform. */
-function AppCard({ app, data }: { app: App; data: AppsData }) {
-  return (
-    <a href={href("apps", { app: app.slug })} className="app-card flex min-w-0 shrink-0 items-center gap-2.5 rounded-lg border bg-card py-1.5 pr-3 pl-1.5 transition-colors hover:border-foreground/20 hover:bg-muted/40">
-      <AppIcon app={app} className="size-8 rounded-md text-[9px]" />
-      <span className="min-w-0">
-        <span className="block truncate text-sm font-medium leading-tight">{app.name}</span>
-        <span className="live-versions mt-0.5 flex flex-wrap gap-x-2 text-[11px] leading-tight text-muted-foreground">
-          {app.platformKeys.map((k) => {
-            const live = liveVersion(data, app, k)
-            return <span key={k} className="whitespace-nowrap">{PLATFORMS[k]} <span className={cn("tabular-nums", live && "font-medium text-foreground")}>{live?.version ?? "—"}</span></span>
-          })}
-        </span>
-      </span>
-    </a>
-  )
-}
-
 function Dashboard({ data }: { data: AppsData }) {
   const { fullAccess } = useSession()
   const keys = PLATFORM_ORDER.filter((k) => data.apps.some((a) => a.platformKeys.includes(k)))
   const { platform, view, set } = useLogParams(keys)
   const apps = data.apps.filter((a) => platform === "all" || a.platformKeys.includes(platform)), ids = new Set(apps.map((a) => a.id)), analytics = useAnalytics().data
+  const reviews = useReviews().data, risk = useCustomerSummary(fullAccess).data?.apps
   return (
     <>
       <PageHeader title="Apps" actions={<><RefreshButton />{fullAccess && <AppFormDialog trigger={<Button aria-label="Add app"><Plus /><span className="hidden sm:inline">Add app</span></Button>} />}</>} />
-      <nav aria-label="Apps" className="mb-6 flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none] sm:flex-wrap sm:overflow-visible sm:pb-0">{apps.map((a) => <AppCard key={a.id} app={a} data={data} />)}</nav>
+      <NeedsAttention data={data} apps={data.apps} analytics={analytics} reviews={reviews} risk={fullAccess ? risk : undefined} />
+      <nav aria-label="Apps"><Portfolio data={data} apps={apps} analytics={analytics} reviews={reviews} risk={fullAccess ? risk ?? [] : undefined} /></nav>
       <LogToolbar platforms={keys} platform={platform} view={view} onPlatform={(p) => set({ platform: p })} onView={(v) => set({ show: v })} />
       <DailyLog key={`${platform}-${view}`} items={timeline(data, ids, platform, view, analytics)} data={data} perApp view={view} platform={platform} appIds={ids} analytics={analytics} />
     </>
@@ -131,9 +116,11 @@ function AppDetail({ app, data }: { app: App; data: AppsData }) {
   // Everyone sees the log, versions and the testing queue; only the owner and admins see the app's customers.
   const asked = params.get("tab") ?? "log"
   const tab = asked === "versions" || asked === "testing" || asked === "reviews" || (fullAccess && asked === "customers") ? asked : "log"
-  const waiting = testingQueue(data, app).filter((i) => !i.change.marked).length, low = useLowReviews(app), ratings = ratingsFor(useReviews(app.id).data, app.id)
+  const reviews = useReviews(app.id).data
+  const waiting = testingQueue(data, app).filter((i) => !i.change.marked).length, low = useLowReviews(app), ratings = ratingsFor(reviews, app.id)
   const customers = useCustomers(app.id, fullAccess).data?.customers
   const paying = customers?.filter(isPaying).length
+  const risk = customers?.length ? { atRisk: customers.filter((c) => atRisk(c)).length, atRiskMonthly: customers.reduce((n, c) => n + (atRisk(c)?.monthly ?? 0), 0) } : undefined
   const actions = (
     <>
       {app.website && <LinkButton url={app.website} label="Website" icon={<Globe />} />}
@@ -153,7 +140,7 @@ function AppDetail({ app, data }: { app: App; data: AppsData }) {
   return (
     <>
       <PageHeader title={app.name} icon={<AppIcon app={app} className="size-11" />} actions={actions} />
-      <KpiStrip app={app} data={data} analytics={analytics} ratings={ratings} />
+      <KpiStrip app={app} data={data} analytics={analytics} ratings={ratings} extras={{ reviews: reviews?.reviews?.filter((r) => r.appId === app.id), risk, sentryOrg: SENTRY_ORG }} />
       <Tabs value={tab} onValueChange={(t) => navigate(href("apps", { app: app.slug, tab: t === "log" ? undefined : t }))} className="gap-4">
         <TabsList variant="line" aria-label={`${app.name} sections`}>
           <TabsTrigger value="log"><ScrollText />Log</TabsTrigger>

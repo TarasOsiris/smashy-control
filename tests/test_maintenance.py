@@ -188,6 +188,30 @@ class ReleaseDateTest(unittest.TestCase):
 
 
 class PlayDateTest(unittest.TestCase):
+    def test_release_notes_prefer_us_english_then_any_english_then_the_first(self):
+        loc=lambda locale,text:{'attributes':{'locale':locale,'whatsNew':text}}
+        self.assertEqual(maintenance.whats_new([loc('de-DE','Neu'),loc('en-GB','New (UK)'),loc('en-US',' New ')]),'New')
+        self.assertEqual(maintenance.whats_new([loc('de-DE','Neu'),loc('en-GB','New (UK)')]),'New (UK)')
+        self.assertEqual(maintenance.whats_new([loc('en-US',''),loc('de-DE','Neu')]),'Neu')
+        self.assertEqual(maintenance.whats_new([]),'')
+        self.assertEqual(maintenance.play_notes({'releaseNotes':[{'language':'uk-UA','text':'Нове'},{'language':'en-US','text':'Fixes'}]}),'Fixes')
+        self.assertEqual(maintenance.play_notes({}),'')
+
+    def test_whats_new_is_read_only_for_versions_on_their_way(self):
+        asked=[]
+        def fake(url,headers,**kw):
+            asked.append(url)
+            if '/appStoreVersions?' in url:return {'data':[
+                {'id':'live','attributes':{'platform':'IOS','versionString':'1.11','appVersionState':'READY_FOR_DISTRIBUTION','createdDate':'2026-11-01T00:00:00Z'}},
+                {'id':'next','attributes':{'platform':'IOS','versionString':'1.12','appVersionState':'PREPARE_FOR_SUBMISSION','createdDate':'2026-11-10T00:00:00Z'}}]}
+            if '/appStoreVersions/next/' in url:return {'data':[{'attributes':{'locale':'en-US','whatsNew':'Karaoke captions'}}]}
+            if '/builds?' in url:return {'data':[]}
+            raise AssertionError(url)
+        with patch.object(maintenance,'asc_token',return_value='t'),patch.object(maintenance,'http_json',side_effect=fake),patch.object(maintenance,'store_release_dates',return_value={}):
+            items=maintenance.asc_releases({},'123')
+        self.assertEqual({i['version']:i.get('notes','') for i in items},{'1.11':'','1.12':'Karaoke captions'})
+        self.assertFalse(any('/appStoreVersions/live/' in u for u in asked))
+
     def test_play_releases_are_dated_by_their_version_bump_commit(self):
         commits={'repo:o/android "0.1.18"':[{'date':'2026-11-01T10:00:00Z','message':'Phase 0: 0.1.18 mentioned elsewhere'},{'date':'2026-11-10T10:00:00Z','message':'Bump Android version to 0.1.18 (26)'},{'date':'2026-11-12T18:33:42Z','message':'Bump Android version to 0.1.18 (27)'}],
                  'repo:o/android versionCode 27':[]}
