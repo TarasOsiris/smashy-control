@@ -7,7 +7,7 @@ import type { Analytics, Issue } from "@/lib/health"
 import type { AdsData, Review } from "@/lib/insights"
 import { appSummaries, applySnoozes, attention, totals, type Attention } from "@/lib/portfolio"
 import { riskReasons, type Customer } from "@/lib/customers"
-import { appKpis, byRisk, crashTone, newIssuesLink, relativeChange, releaseChecklist, riskMap, versionsOf, type TestItem } from "@/lib/versions"
+import { appKpis, byRisk, crashTone, productionCut, newIssuesLink, relativeChange, releaseChecklist, riskMap, versionsOf, type TestItem } from "@/lib/versions"
 import { mockApi, renderApp } from "./harness"
 import { member, routes } from "./fixtures"
 
@@ -333,6 +333,14 @@ describe("release notes drafts", () => {
     await renderApp("#apps?app=captions-bro&tab=versions&platform=ios")
     await waitFor(() => expect(document.querySelector(".release-checklist")).not.toBeNull())
     expect(screen.queryByRole("button", { name: /Draft with Codex/ })).toBeNull()
+  })
+})
+
+describe("production cut", () => {
+  it("dates a Google Play build by its first sighting on any track, whatever codes the releases list", () => {
+    const internal = release(1, { platform: "android", store: "play", track: "internal", version: "0.1.20", build: "28,29", created: now - 5 * D })
+    const live = release(2, { platform: "android", store: "play", track: "production", version: "0.1.20", build: "29", status: "completed", created: now - D })
+    expect(productionCut(data({ releases: [internal, live] }), app, "android")?.at).toBe(now - 5 * D)
   })
 })
 

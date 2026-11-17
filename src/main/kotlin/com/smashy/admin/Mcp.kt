@@ -511,11 +511,15 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         val mine = releases.filter { it.str("platform") == platform }
         val live = liveRelease(releases, platform) ?: return null
         val version = Health.plainVersion(live.str("version")); val same = mine.filter { Health.plainVersion(it.str("version")) == version }
-        val at = if (live.str("store") == "play") same.filter { it.str("store") == "play" && (live.str("build").isEmpty() || it.str("build") == live.str("build")) }.minOfOrNull { it.long("created") }
+        // Google Play lists a release's version codes ("28,29"): each shipped code was built when it first appeared on any track.
+        val plays = same.filter { it.str("store") == "play" }
+        val at = if (live.str("store") == "play") codes(live).mapNotNull { code -> plays.filter { code in codes(it) }.minOfOrNull { it.long("created") } }.maxOrNull() ?: plays.minOfOrNull { it.long("created") }
             else same.filter { it.str("store") in setOf("testflight", "direct") }.maxOfOrNull { it.long("created") }
         return live to (at ?: live.long("created"))
     }
 
+    /** A release's build codes: Google Play lists several ("28,29"), the other stores one. */
+    private fun codes(r: JsonObject) = r.str("build").split(",").map { it.trim() }.filter { it.isNotEmpty() }
     private fun platformKeys(app: JsonObject) = app["platformKeys"]!!.jsonArray.map { it.jsonPrimitive.content }
 
     /** Where a platform's testing queue starts: its production build, or 90 days back on a platform never released. */
@@ -531,7 +535,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         val mine = releases.filter { it.str("platform") == platform && Health.plainVersion(it.str("version")) == version }; val stores = mine.map { it.str("store") }.toSet()
         val from = queueStart(releases, platform, now)
         // A build was made when it first appeared: one promoted to another Google Play track (which lists its version codes, "29,30") is the same build.
-        val to = mine.filter { it.str("store") in installable }.flatMap { r -> r.str("build").split(",").map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { listOf("#" + r.long("id")) }.map { (r.str("store") + ":" + it) to r.long("created") } }
+        val to = mine.filter { it.str("store") in installable }.flatMap { r -> codes(r).ifEmpty { listOf("#" + r.long("id")) }.map { (r.str("store") + ":" + it) to r.long("created") } }
             .groupBy({ it.first }, { it.second }).values.maxOfOrNull { it.min() } ?: now
         val store = when { platform == "android" -> "Google Play"; "direct" in stores && "app_store" !in stores && "testflight" !in stores -> "direct download"; else -> "App Store" }
         val changes = log.changes(id, 2000).filter { c ->

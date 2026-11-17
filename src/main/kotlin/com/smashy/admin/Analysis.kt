@@ -105,7 +105,7 @@ class Analyses(private val db: Store, private val apps: () -> List<JsonObject>, 
         "notes" to Kind("version", notesSchema, ::notesPrompt) { subject, r, _ -> storeText(r, "notes", notesLimit(subject)) },
         // Every change sent, ranked exactly once: one left out would sort below the ranked ones whatever its risk.
         "triage" to Kind("testing queue", triageSchema, ::triagePrompt, sent = { d -> JsonArray(d["changes"]!!.jsonArray.map { it.jsonObject["id"]!! }).toString() }) { _, r, sent ->
-            val ids = (r["changes"] as? JsonArray)?.map { c -> (c as? JsonObject)?.takeIf { string(it, "risk") in risks }?.let { (it["id"] as? JsonPrimitive)?.longOrNull } }
+            val ids = (r["changes"] as? JsonArray)?.map { c -> (c as? JsonObject)?.takeIf { string(it, "risk") in risks }?.let { (it["id"] as? JsonPrimitive)?.takeUnless { p -> p.isString }?.longOrNull } }
             // A job claimed before jobs remembered what they sent can only be checked for its shape.
             val expected = sent.takeIf { it.isNotEmpty() }?.let { Json.parseToJsonElement(it).jsonArray.map { id -> id.jsonPrimitive.long }.toSet() }
             when {
@@ -257,7 +257,7 @@ class Analyses(private val db: Store, private val apps: () -> List<JsonObject>, 
     private fun notesPrompt(a: JsonObject, subject: String, data: JsonObject): String {
         val limit = notesLimit(subject); val play = subject.startsWith("android:"); val store = data.str("store")
         return """
-            |You write the release notes ("What's New") of ${a.str("name")} ${data.str("version")}, an indie app, for ${if (store == "direct download") "its direct download's update window" else "the $store"}. People read them ${if (store == "direct download") "when the app offers the update" else "on the store page and in their updates list"}.
+            |You write the release notes ("What's New") of ${a.str("name")} ${data.str("version")}, an indie app, for ${when (store) { "direct download" -> "its direct download's update window"; "App Store" -> "the App Store"; else -> store }}. People read them ${if (store == "direct download") "when the app offers the update" else "on the store page and in their updates list"}.
             |
             |Write the notes:
             |- in English, for the people who use the app, not developers: say what they can now do or what works better, never how it was built;

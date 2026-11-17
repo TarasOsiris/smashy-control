@@ -99,6 +99,8 @@ export function buildLabel(r: Release) {
  * (or direct-download) build of the live version, or for Google Play the first sighting of the production build number;
  * without one, when the store entry appeared.
  */
+/** A release's build codes: Google Play lists several ("28,29"), the other stores one. */
+const buildCodes = (r: Release) => r.build.split(",").map((c) => c.trim()).filter(Boolean)
 export type ProductionCut = { platform: string; release: Release; version: string; at: number }
 export function productionCut(data: AppsData, app: App, platform: string): ProductionCut | null {
   const live = liveVersion(data, app, platform)
@@ -106,7 +108,13 @@ export function productionCut(data: AppsData, app: App, platform: string): Produ
   const version = plainVersion(live.version)
   const same = data.releases.filter((r) => r.appId === app.id && r.platform === platform && plainVersion(r.version) === version)
   let at = live.created
-  if (live.store === "play") { const builds = same.filter((r) => r.store === "play" && (!live.build || r.build === live.build)); if (builds.length) at = Math.min(...builds.map((r) => r.created)) }
+  // Google Play lists a release's version codes ("28,29"): each shipped code was built when it first appeared on any track.
+  if (live.store === "play") {
+    const plays = same.filter((r) => r.store === "play")
+    const firsts = buildCodes(live).map((code) => Math.min(...plays.filter((r) => buildCodes(r).includes(code)).map((r) => r.created))).filter(Number.isFinite)
+    const t = firsts.length ? Math.max(...firsts) : Math.min(...plays.map((r) => r.created))
+    if (Number.isFinite(t)) at = t
+  }
   else { const builds = same.filter((r) => r.store === "testflight" || r.store === "direct"); if (builds.length) at = Math.max(...builds.map((r) => r.created)) }
   return { platform, release: live, version, at }
 }
