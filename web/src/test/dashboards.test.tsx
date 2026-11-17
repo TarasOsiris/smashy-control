@@ -5,8 +5,9 @@ import type { App, AppsData, Change, Release, ReleaseEvent } from "@/lib/applog"
 import { funnel } from "@/lib/funnel"
 import type { Analytics, Issue } from "@/lib/health"
 import type { AdsData, Review } from "@/lib/insights"
-import { appSummaries, attention, totals } from "@/lib/portfolio"
-import { appKpis, crashTone, newIssuesLink, relativeChange, releaseChecklist, versionsOf } from "@/lib/versions"
+import { appSummaries, applySnoozes, attention, totals, type Attention } from "@/lib/portfolio"
+import { riskReasons, type Customer } from "@/lib/customers"
+import { appKpis, byRisk, crashTone, newIssuesLink, relativeChange, releaseChecklist, riskMap, versionsOf, type TestItem } from "@/lib/versions"
 import { mockApi, renderApp } from "./harness"
 import { member, routes } from "./fixtures"
 
@@ -125,7 +126,8 @@ describe("apps overview", () => {
     const analytics = { versions: [], days: [], crashFree: [{ appId: 1, platform: "android", version: "0.1.18", release: "", sessions: 900, users: 129, crashFreeUsers: 0.938, crashFreeSessions: 0.99, newIssues: 6, url: "" }],
       issues: [issue("ESC", { substatus: "escalating", firstSeen: now - 20 * D, users: 21 }), issue("SMALL", { users: 2 }), issue("FIXED", { status: "resolved", users: 40 })] } as unknown as Analytics
     const reviews = [{ appId: 1, store: "play", rating: 1, responded: false, at: now - D }, { appId: 1, store: "play", rating: 2, responded: true, at: now - D }] as Review[]
-    const summaries = appSummaries(d, [app], analytics, undefined, [{ appId: 1, customers: 9, paying: 5, subscribedNow: 3, inTrial: 0, atRisk: 18, atRiskMonthly: 60.63 }], now)
+    const summaries = appSummaries(d, [app], analytics, undefined, [{ appId: 1, customers: 9, paying: 5, subscribedNow: 3, inTrial: 0, atRisk: 18, atRiskMonthly: 60.63,
+      riskReasons: [{ reason: "turned off renewal", customers: 9, monthly: 30 }, { reason: "payment failing", customers: 6, monthly: 20 }, { reason: "cancelled the trial", customers: 3, monthly: 10.63 }] }], now)
     const items = attention(d, summaries, analytics, reviews, now)
     expect(items.map((i) => [i.kind, i.tone, i.text])).toEqual([
       ["issue", "bad", "Error escalating: Issue ESC"],
@@ -136,7 +138,22 @@ describe("apps overview", () => {
       ["reviews", "warn", "1 unhappy review without a reply"],
     ])
     expect(items.find((i) => i.kind === "release")).toMatchObject({ detail: "TestFlight 1.12 (329) is ready", href: "#apps?app=captions-bro&tab=versions&platform=ios" })
+    expect(items.find((i) => i.kind === "risk")).toMatchObject({ detail: "$60.63 a month at stake · 9 turned off renewal, 6 payment failing, 3 cancelled the trial", measure: 18 })
+    // Keys name the version (a snooze never covers the next one) and leave out the days counted, so they hold from day to day.
+    expect(items.map((i) => i.key)).toEqual(expect.arrayContaining(["crash-1-crash-android-Android_0.1.18", "release-1-1.12-ios-warn"]))
+    expect(attention(d, summaries, analytics, reviews, now + D).find((i) => i.kind === "release")?.key).toBe("release-1-1.12-ios-warn")
     expect(attention(data({}), appSummaries(data({}), [app], undefined, undefined, undefined, now), undefined, [], now)).toEqual([])
+  })
+
+  it("hides snoozed items until they end or get clearly worse", () => {
+    const item = (key: string, measure?: number) => ({ key, appId: 1, kind: "risk", tone: "warn", text: key, measure }) as Attention
+    const snooze = (key: string, measure: number | null, until = now + D) => ({ key, until, measure, by: "taras", created: now - D })
+    const snoozes = [snooze("risk-1", 18), snooze("reviews-1", 1), snooze("revenue-1", null, now - 1), snooze("mrr-1", 0.2), snooze("release-1", null)]
+    const { shown, snoozed } = applySnoozes([item("risk-1", 22), item("reviews-1", 2), item("revenue-1"), item("mrr-1", 0.26), item("release-1"), item("crash-1", 0.07)], snoozes, now)
+    // 22 is under a quarter worse than 18; two unhappy reviews are twice one; the revenue snooze ended; recurring revenue fell 26% against 20%.
+    expect(shown.map((i) => i.key)).toEqual(["reviews-1", "revenue-1", "mrr-1", "crash-1"])
+    expect(snoozed.map((s) => s.item.key)).toEqual(["risk-1", "release-1"])
+    expect(applySnoozes([item("risk-1", 23)], snoozes, now).shown).toHaveLength(1)
   })
 
   it("adds up recurring revenue, revenue and customers at risk across apps", () => {
@@ -173,16 +190,40 @@ describe("apps home page", () => {
     expect(row).toHaveTextContent(/Captions Bro.*iOS 1\.11.*Android 0\.1\.18.*\$50\.94/)
     expect(within(row).getByRole("link", { name: /Captions Bro/ })).toHaveAttribute("href", "#apps?app=captions-bro")
     expect(await screen.findByRole("columnheader", { name: "At risk" })).toBeInTheDocument()
-    await waitFor(() => expect(document.querySelector('[data-kind="risk"]')).toHaveTextContent(/2 customers are about to stop paying.*\$7\.32 a month/))
+    await waitFor(() => expect(document.querySelector('[data-kind="risk"]')).toHaveTextContent(/2 customers are about to stop paying.*\$7\.32 a month at stake · 1 turned off renewal, 1 payment failing/))
     expect(document.querySelector('[data-kind="reviews"] a')).toHaveAttribute("href", "#apps?app=captions-bro&tab=reviews&rating=low")
   })
 
-  it("never asks for customers for members", async () => {
+  it("snoozes an item for a week and shows it again on request", async () => {
+    let snoozes: unknown[] = []
+    const base = routes()
+    const calls = mockApi((path, init) => {
+      if (path === "/api/attention/snoozes" && init?.method === "POST") { const b = JSON.parse(String(init.body)); snoozes = [{ key: b.key, until: now + b.days * D, measure: b.measure, by: "taras", created: now }]; return { snoozes } }
+      if (path === "/api/attention/snoozes/wake") { snoozes = []; return { snoozes } }
+      if (path === "/api/attention/snoozes") return { snoozes }
+      return base(path)
+    })
+    await renderApp()
+    const user = userEvent.setup()
+    await waitFor(() => expect(document.querySelector('[data-kind="risk"]')).not.toBeNull())
+    await user.click(screen.getByRole("button", { name: /Snooze: 2 customers are about to stop paying/ }))
+    await user.click(await screen.findByRole("menuitem", { name: "For a week" }))
+    await waitFor(() => expect(calls.find((c) => c.method === "POST" && c.path === "/api/attention/snoozes")?.body).toEqual({ key: "risk-1", days: 7, measure: 2 }))
+    await waitFor(() => expect(document.querySelector('[data-kind="risk"]')).toBeNull())
+    await user.click(screen.getByRole("button", { name: "1 snoozed" }))
+    const row = screen.getByText(/2 customers are about to stop paying/).closest("li")!
+    await user.click(within(row).getByRole("button", { name: "Show again" }))
+    await waitFor(() => expect(calls.find((c) => c.path === "/api/attention/snoozes/wake")?.body).toEqual({ key: "risk-1" }))
+    await waitFor(() => expect(document.querySelector('[data-kind="risk"]')).not.toBeNull())
+  })
+
+  it("never asks for customers or snoozes for members", async () => {
     const calls = mockApi(routes(member))
     await renderApp()
     await waitFor(() => expect(document.querySelector('[data-app="captions-bro"]')).not.toBeNull())
     expect(screen.queryByRole("columnheader", { name: "At risk" })).toBeNull()
-    expect(calls.some((c) => c.path.startsWith("/api/customers"))).toBe(false)
+    expect(calls.some((c) => c.path.startsWith("/api/customers") || c.path.startsWith("/api/attention"))).toBe(false)
+    expect(screen.queryByRole("button", { name: /^Snooze/ })).toBeNull()
   })
 })
 
@@ -218,7 +259,7 @@ describe("review replies", () => {
     const review = await waitFor(() => { const r = document.querySelector('[data-review="gp:unhappy"]'); expect(r).not.toBeNull(); return r as HTMLElement })
     await user.click(within(review).getByRole("button", { name: /Draft a reply/ }))
     await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.path === "/api/review/reply?app=1&id=play%3Agp%3Aunhappy")).toBe(true))
-    expect(await within(review).findByRole("status")).toHaveTextContent(/Codex is writing the reply/)
+    expect(await within(review).findByRole("status")).toHaveTextContent(/Codex is writing/)
     status = "done"
     const box = await within(review).findByRole("textbox", { name: "Reply" }, { timeout: 5000 })
     expect(box).toHaveValue(result.reply)
@@ -235,5 +276,94 @@ describe("review replies", () => {
     await renderApp("#apps?app=captions-bro&tab=reviews")
     await waitFor(() => expect(document.querySelector('[data-review="gp:unhappy"]')).not.toBeNull())
     expect(screen.queryByRole("button", { name: /Draft a reply/ })).toBeNull()
+  })
+})
+
+describe("customers at risk", () => {
+  const atRiskCustomer = (id: string, status: string, autoRenew: string, usd: number) => ({ id, status, spent: usd, updated: now, posthog: null, sentry: null,
+    revenuecat: { firstSeen: now - 40 * D, lastSeen: now, country: "US", attributes: {}, aliases: [], purchases: [], entitlements: [], subscriptions: [{ product: "Monthly", period: "month", store: "app_store", status, autoRenew, startsAt: now - 30 * D, periodStartsAt: now - 5 * D, periodEndsAt: now + 3 * D, endsAt: now + 3 * D, access: true, usd, country: "US", offering: "" }] } })
+  const list = [atRiskCustomer("a", "active", "will_not_renew", 4.99), atRiskCustomer("b", "in_billing_retry", "will_renew", 3.99), atRiskCustomer("c", "active", "will_not_renew", 2.99), atRiskCustomer("d", "active", "will_renew", 9.99)]
+
+  it("groups them by why, biggest first", () => {
+    expect(riskReasons(list as unknown as Customer[])).toEqual([{ reason: "Turned off renewal", customers: 2, monthly: 4.99 + 2.99 }, { reason: "Payment failing", customers: 1, monthly: 3.99 }])
+  })
+
+  it("shows why on the Customers tab and narrows the list to one reason", async () => {
+    const base = routes()
+    mockApi((path) => (path.startsWith("/api/customers?") ? { links: { project: "p", posthog: 1, posthogMatched: 0, sentry: 0, sentryMatched: 0 }, customers: list } : base(path)))
+    await renderApp("#apps?app=captions-bro&tab=customers&show=risk")
+    const user = userEvent.setup()
+    const reasons = await screen.findByRole("group", { name: "Why they are at risk" })
+    expect(reasons).toHaveTextContent(/Turned off renewal2\$7\.98 a month · Access runs to the end of the paid period/)
+    await user.click(within(reasons).getByRole("button", { name: /Payment failing/ }))
+    expect(location.hash).toContain("reason=Payment")
+    await waitFor(() => expect(document.querySelectorAll(".customer-list > li")).toHaveLength(1))
+    await user.click(within(reasons).getByRole("button", { name: /Payment failing/ }))
+    await waitFor(() => expect(document.querySelectorAll(".customer-list > li")).toHaveLength(3))
+  })
+})
+
+describe("release notes drafts", () => {
+  it("has Codex draft the next version's What's New from the release checklist", async () => {
+    let status: "none" | "done" = "none"
+    const result = { notes: "• Karaoke highlighting follows each word\n• Fixed the playhead sticking after seeking", check: ["Make sure karaoke is on iOS"] }
+    const base = routes()
+    const calls = mockApi((path, init) => {
+      if (path.startsWith("/api/release/notes")) { if (init?.method === "POST") status = "done"; return { status, job: null, analysis: status === "done" ? { id: 1, generated: now, model: "gpt-test", result } : null, runnerOnline: true } }
+      return base(path)
+    })
+    await renderApp("#apps?app=captions-bro&tab=versions&platform=ios")
+    const user = userEvent.setup()
+    const checklist = await waitFor(() => { const c = document.querySelector(".release-checklist"); expect(c).not.toBeNull(); return c as HTMLElement })
+    await user.click(within(checklist).getByRole("button", { name: /Draft with Codex/ }))
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.path === "/api/release/notes?app=1&platform=ios&version=1.12")).toBe(true))
+    expect(await within(checklist).findByRole("textbox", { name: "Release notes" })).toHaveValue(result.notes)
+    expect(checklist).toHaveTextContent(/What’s new in 1\.12/)
+    expect(checklist).toHaveTextContent(/\/ 4000/)
+    expect(checklist).toHaveTextContent(/Check before posting: Make sure karaoke is on iOS/)
+    expect(within(checklist).getByRole("link", { name: /Open App Store Connect/ })).toBeInTheDocument()
+  })
+
+  it("offers no drafts to members", async () => {
+    mockApi(routes(member))
+    await renderApp("#apps?app=captions-bro&tab=versions&platform=ios")
+    await waitFor(() => expect(document.querySelector(".release-checklist")).not.toBeNull())
+    expect(screen.queryByRole("button", { name: /Draft with Codex/ })).toBeNull()
+  })
+})
+
+describe("testing risk ranking", () => {
+  it("orders changes by Codex's risk, then the ones it hasn't ranked, newest first", () => {
+    const item = (id: number, at: number) => ({ change: { id, at } }) as TestItem
+    const risks = riskMap({ summary: "", changes: [{ id: 3, risk: "low", reason: "" }, { id: 1, risk: "high", reason: "" }, { id: 2, risk: "high", reason: "" }] })
+    expect(byRisk([item(1, 1), item(2, 2), item(3, 3), item(4, 4), item(5, 5)], risks).map((i) => i.change.id)).toEqual([1, 2, 3, 5, 4])
+  })
+
+  it("shows Codex's risk on each change and lists the riskiest first", async () => {
+    const result = { summary: "Test the playhead fix first: playback is the core of the editor.", changes: [{ id: 14, risk: "high", reason: "playback after seeking" }, { id: 11, risk: "low", reason: "highlight styling" }] }
+    const base = routes()
+    const calls = mockApi((path, init) => {
+      if (path.startsWith("/api/testing/triage")) return { status: init?.method === "POST" ? "queued" : "done", job: null, analysis: { id: 1, generated: now - 3600000, model: "gpt-test", result }, runnerOnline: true }
+      return base(path)
+    })
+    await renderApp("#apps?app=captions-bro&tab=testing")
+    const user = userEvent.setup()
+    const panel = await waitFor(() => { const p = document.querySelector(".testing-triage"); expect(p).toHaveTextContent(/Test the playhead fix first/); return p as HTMLElement })
+    expect(panel).toHaveTextContent(/1 high · 1 low · ranked 1h ago/)
+    expect(document.querySelector('[data-test="14"] .risk-tag')).toHaveTextContent("High risk· playback after seeking")
+    await user.click(screen.getByRole("button", { name: /Riskiest first/ }))
+    expect(location.hash).toContain("order=risk")
+    // High, then low, then the change Codex didn't rank, with the build it is in.
+    expect([...document.querySelectorAll(".test-by-risk > li")].map((li) => li.getAttribute("data-test"))).toEqual(["14", "11", "12"])
+    await user.click(within(panel).getByRole("button", { name: /Rank again/ }))
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.path === "/api/testing/triage?app=1")).toBe(true))
+  })
+
+  it("asks members for no ranking", async () => {
+    const calls = mockApi(routes(member))
+    await renderApp("#apps?app=captions-bro&tab=testing")
+    await waitFor(() => expect(document.querySelector('[data-test="14"]')).not.toBeNull())
+    expect(document.querySelector(".testing-triage")).toBeNull()
+    expect(calls.some((c) => c.path.startsWith("/api/testing/triage"))).toBe(false)
   })
 })

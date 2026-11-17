@@ -9,7 +9,7 @@ import { api, ApiError } from "@/lib/api"
 import { customerName, customerUrl, productName, type App, type CustomerEvent } from "@/lib/applog"
 import {
   acquisition, activitySeries, breakdown, currentPlan, customerState, deviceName, eventLabel, firstSeen, isPaying, journey, lastActive, overview, CUSTOMER_PLATFORMS, customerPlatform, normalizePlatform, type CustomerPlatform, posthogCustomerLink, sentryCustomerLink, sentryIssueLink, shortDate, utcDay,
-  type Customer, type CustomerIssue, type CustomerLinks, type JourneyItem, type Session, atRisk, contact, grantEnds, isGrant, place, readAnalysis, usesNow, type AnalysisAction, type AnalysisSection, type CustomerAnalysis, type Finding, type FindingTone } from "@/lib/customers"
+  type Customer, type CustomerIssue, riskReasons, RISK_REASONS, type CustomerLinks, type JourneyItem, type Session, atRisk, contact, grantEnds, isGrant, place, readAnalysis, usesNow, type AnalysisAction, type AnalysisSection, type CustomerAnalysis, type Finding, type FindingTone } from "@/lib/customers"
 import { clock, dateTime, dayLabel, money, number, plural, relative, time } from "@/lib/format"
 import { AdsSection } from "./reviews"
 import { FunnelSection } from "./funnel"
@@ -272,12 +272,29 @@ function Overview({ list }: { list: Customer[] }) {
   )
 }
 
+/** The at-risk customers by why, each with what it means; picking one narrows the list to it. */
+function RiskReasons({ list, reason, onReason }: { list: Customer[]; reason: string; onReason: (r: string) => void }) {
+  const rows = riskReasons(list)
+  if (!rows.length) return null
+  return (
+    <div className="risk-reasons mb-3 grid gap-2 sm:grid-cols-3" role="group" aria-label="Why they are at risk">
+      {rows.map((r) => (
+        <button key={r.reason} type="button" aria-pressed={reason === r.reason} onClick={() => onReason(reason === r.reason ? "" : r.reason)}
+          className={cn("rounded-lg border bg-card px-3 py-2 text-left text-sm transition-colors hover:bg-muted/40", reason === r.reason && "border-amber-500 bg-amber-500/10")}>
+          <span className="flex items-baseline justify-between gap-2"><span className="font-medium">{r.reason}</span><span className="tabular-nums">{number(r.customers)}</span></span>
+          <span className="block text-xs text-muted-foreground">{r.monthly > 0 && `${money(r.monthly, "USD")} a month · `}{RISK_REASONS[r.reason] ?? ""}</span>
+        </button>
+      ))}
+    </div>
+  )
+}
+
 export function CustomersTab({ app }: { app: App }) {
   const { params } = useRoute(), selected = params.get("customer")
   const query = useCustomers(app.id)
   // The list's filter, sort and search live in the address, so a link (and the way back from a portrait) keeps them.
   const [platform, setPlatform] = useParam("platform", "all", ["all", ...Object.keys(CUSTOMER_PLATFORMS)])
-  const [filter, setFilter] = useParam<Filter>("show", "paying", FILTERS), [sort, setSort] = useParam<Sort>("sort", "spent", Object.keys(SORTS) as Sort[]), [search, setSearch] = useParam<string>("q", "")
+  const [filter, setFilter] = useParam<Filter>("show", "paying", FILTERS), [reason, setReason] = useParam<string>("reason", ""), [sort, setSort] = useParam<Sort>("sort", "spent", Object.keys(SORTS) as Sort[]), [search, setSearch] = useParam<string>("q", "")
   if (selected) return <CustomerPortrait app={app} id={selected} />
   if (!query.data) {
     if (query.error) return <Alert variant="destructive"><OctagonAlert /><AlertDescription>{query.error.message}</AlertDescription></Alert>
@@ -293,7 +310,8 @@ export function CustomersTab({ app }: { app: App }) {
   // At-risk customers read soonest-ending first, whatever the sort says.
   const soonest = (a: Customer, b: Customer) => (atRisk(a)?.ends || Infinity) - (atRisk(b)?.ends || Infinity)
   const found = (c: Customer) => [c.id, customerName(c.id), contact(c).name, contact(c).email].some((x) => x.toLowerCase().includes(needle))
-  const shown = scoped.filter((c) => matches(c, filter) && (!needle || found(c))).sort(filter === "risk" ? soonest : SORTS[sort][1])
+  const byReason = (c: Customer) => filter !== "risk" || !reason || atRisk(c)?.reason === reason
+  const shown = scoped.filter((c) => matches(c, filter) && byReason(c) && (!needle || found(c))).sort(filter === "risk" ? soonest : SORTS[sort][1])
   const count = (f: Filter) => scoped.filter((c) => matches(c, f)).length
   return (
     <div className="customers-tab">
@@ -329,6 +347,7 @@ export function CustomersTab({ app }: { app: App }) {
           <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Find a name, email or ID" aria-label="Find a customer by name, email or ID" className="h-8 pl-8" />
         </div>
       </div>
+      {filter === "risk" && <RiskReasons list={scoped} reason={reason} onReason={setReason} />}
       {shown.length ? (
         <ul className="customer-list divide-y rounded-lg border bg-card">{shown.map((c) => <CustomerRow key={c.id} app={app} c={c} />)}</ul>
       ) : <p className="rounded-lg border px-4 py-6 text-center text-sm text-muted-foreground">No customers match.</p>}

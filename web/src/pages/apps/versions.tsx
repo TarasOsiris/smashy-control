@@ -4,12 +4,12 @@ import { api } from "@/lib/api"
 import { useToast } from "@/components/toaster"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { useParam } from "@/lib/router"
-import { ArrowDown, ArrowUp, Bug, Check, CheckCheck, ChevronDown, Circle, CircleCheck, CircleDollarSign, ExternalLink, Eye, EyeOff, FlaskConical, Layers, ListChecks, Package, Repeat, ShieldCheck, Star, TriangleAlert, UserPlus, Users, Wallet, type LucideIcon } from "lucide-react"
+import { ArrowDown, ArrowUp, Bug, Check, CheckCheck, ChevronDown, Circle, CircleCheck, CircleDollarSign, ExternalLink, Eye, EyeOff, FlaskConical, Layers, ListChecks, Package, Repeat, LoaderCircle, OctagonAlert, ShieldAlert, ShieldCheck, Sparkles, Star, TriangleAlert, UserPlus, Users, Wallet, type LucideIcon } from "lucide-react"
 import { PLATFORMS, splitGuide, STORES, statusLabel, statusTone, TRACKS, type App, type AppsData, type Release } from "@/lib/applog"
-import { money, number, plural, time } from "@/lib/format"
+import { money, number, plural, relative, time } from "@/lib/format"
 import type { Analytics } from "@/lib/health"
 import { cn } from "@/lib/utils"
-import { appKpis, buildLabel, byBuild, productionCut, testingQueue, UNRELEASED_DAYS, versionsOf, releaseChecklist, type CheckStep, type Kpi, type KpiExtras, type KpiTone, type Rating, type TestItem, type VersionInfo } from "@/lib/versions"
+import { appKpis, buildLabel, byBuild, byRisk, riskMap, type ChangeRisk, productionCut, testingQueue, UNRELEASED_DAYS, versionsOf, releaseChecklist, type CheckStep, type Kpi, type KpiExtras, type KpiTone, type Rating, type TestItem, type VersionInfo } from "@/lib/versions"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
@@ -18,6 +18,10 @@ import { PlatformChip, StatusPill } from "@/components/chips"
 import { PlatformIcon, StoreIcon } from "@/components/platform-icon"
 import { TrendLine } from "@/components/trend-line"
 import { GuideCard, HealthDetails, Screens, TypeBadge, useMark } from "./log"
+import { NotesDraft } from "./drafts"
+import type { AiJob, TriageResult } from "@/lib/customers"
+import { triagePath, useTriage } from "@/lib/queries"
+import { useSession } from "@/lib/session"
 
 /* ---------- Headline figures ---------- */
 
@@ -96,8 +100,9 @@ function storeLine(v: VersionInfo) {
 const LIVE_WHERE: Record<string, string> = { app_store: "App Store", play: "Google Play", direct: "direct download" }
 
 /** The next version's way to the store: each step done or open, with what is missing. */
-function Checklist({ steps }: { steps: CheckStep[] }) {
-  const done = steps.filter((s) => s.done).length
+/** What the version still needs; the owner and admins can have Codex draft its release notes from the changes. */
+function Checklist({ steps, app, v }: { steps: CheckStep[]; app: App; v: VersionInfo }) {
+  const done = steps.filter((s) => s.done).length, { fullAccess } = useSession(), [drafting, setDrafting] = useState(false)
   return (
     <div className="release-checklist mt-3 rounded-md border bg-muted/30 px-3 py-2">
       <div className="mb-1.5 flex items-center gap-2 text-xs font-medium text-muted-foreground"><ListChecks className="size-3.5" />Release checklist · {done} of {steps.length} done</div>
@@ -105,10 +110,13 @@ function Checklist({ steps }: { steps: CheckStep[] }) {
         {steps.map((s) => (
           <li key={s.key} data-step={s.key} data-done={s.done || undefined} className="flex min-w-0 items-start gap-2">
             {s.done ? <CircleCheck className="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-label="Done" /> : <Circle className={cn("mt-0.5 size-4 shrink-0", s.tone ? TONE_TEXT[s.tone] : "text-muted-foreground")} aria-label="Open" />}
-            <span className="min-w-0"><span className="font-medium">{s.label}</span> <span className={cn("text-muted-foreground", !s.done && s.tone && TONE_TEXT[s.tone])}>{s.detail}</span></span>
+            <span className="min-w-0"><span className="font-medium">{s.label}</span> <span className={cn("text-muted-foreground", !s.done && s.tone && TONE_TEXT[s.tone])}>{s.detail}</span>
+              {s.key === "notes" && fullAccess && !drafting && <Button variant="link" size="sm" className="ml-1 h-auto p-0 text-xs" onClick={() => setDrafting(true)}><Sparkles className="size-3" />{s.done ? "Redraft with Codex" : "Draft with Codex"}</Button>}
+            </span>
           </li>
         ))}
       </ul>
+      {drafting && <NotesDraft app={app} v={v} onClose={() => setDrafting(false)} />}
     </div>
   )
 }
@@ -148,7 +156,7 @@ function VersionCard({ v, app, open, checklist }: { v: VersionInfo; app: App; op
           )
         })}
       </div>
-      {checklist && <Checklist steps={checklist} />}
+      {checklist && <Checklist steps={checklist} app={app} v={v} />}
       {v.health && <HealthDetails h={v.health} app={app} />}
       <Collapsible open={showChanges} onOpenChange={setShowChanges} className="mt-3 border-t pt-2">
         <CollapsibleTrigger className="group flex w-full items-center gap-2 text-left text-sm">
@@ -219,7 +227,14 @@ function MarkButton({ id, marked }: { id: number; marked: boolean }) {
     : <Button size="sm" variant="outline" disabled={mark.isPending} onClick={() => mark.mutate(true)}><Check />Mark checked</Button>
 }
 
-function TestRow({ item: { change: c, guide, platforms } }: { item: TestItem }) {
+const RISK_TAG: Record<ChangeRisk["risk"], [string, string]> = {
+  high: ["High risk", "border-destructive/40 bg-destructive/10 text-destructive"],
+  medium: ["Medium risk", "border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300"],
+  low: ["Low risk", "border-border bg-muted text-muted-foreground"],
+}
+
+/** One change to check: its type, title, check mark, platforms, Codex's risk (when ranked), the build it is in (`showBuild`) and its guide. */
+function TestRow({ item: { change: c, guide, platforms, build }, risk, showBuild }: { item: TestItem; risk?: ChangeRisk; showBuild?: boolean }) {
   const [open, setOpen] = useState(!c.marked)
   const body = splitGuide(c.details).text.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 4)
   return (
@@ -230,8 +245,10 @@ function TestRow({ item: { change: c, guide, platforms } }: { item: TestItem }) 
         <MarkButton id={c.id} marked={c.marked} />
       </div>
       <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        {risk && <span className={cn("risk-tag inline-flex items-center gap-1 rounded-full border px-1.5 py-px font-medium", RISK_TAG[risk.risk][1])} title="Codex’s estimate of what could break">{RISK_TAG[risk.risk][0]}<span className="font-normal">· {risk.reason}</span></span>}
         {platforms.map((p) => <PlatformChip key={p} platform={p} />)}
         <span>{time(c.at)}</span>{c.author && <span>{c.author}</span>}
+        {showBuild && <span>{build ? `in ${buildLabel(build)}` : "not in a build yet"}</span>}
         <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="inline-flex items-center gap-0.5 font-medium text-foreground hover:underline">
           {guide ? "How to test" : "Details"}<ChevronDown className={cn("size-3.5 transition-transform", open && "rotate-180")} /></button>
       </div>
@@ -259,7 +276,7 @@ function useMarkMany() {
 }
 
 /** One build's changes; `all` is the whole group, so its count stays true while checked changes are hidden. */
-function TestGroup({ build, items, all }: { build: Release | null; items: TestItem[]; all: TestItem[] }) {
+function TestGroup({ build, items, all, risks }: { build: Release | null; items: TestItem[]; all: TestItem[]; risks: Map<number, ChangeRisk> }) {
   const markMany = useMarkMany(), open = all.filter((i) => !i.change.marked)
   // Changes with a testing guide lead; the rest fold away in a long group, since they say less about what to try.
   const guided = items.filter((i) => i.guide), unguided = items.filter((i) => !i.guide)
@@ -272,13 +289,13 @@ function TestGroup({ build, items, all }: { build: Release | null; items: TestIt
         <span className="font-normal text-muted-foreground">· {all.length - open.length} of {all.length} checked</span>
         {open.length > 1 && <Button size="sm" variant="outline" className="ml-auto" disabled={markMany.isPending} onClick={() => markMany.mutate(open.map((i) => i.change.id))}><CheckCheck />Mark all {open.length} checked</Button>}
       </h3>
-      <ul className="grid gap-2">{(fold ? guided : [...guided, ...unguided]).map((item) => <TestRow key={item.change.id} item={item} />)}</ul>
+      <ul className="grid gap-2">{(fold ? guided : [...guided, ...unguided]).map((item) => <TestRow key={item.change.id} item={item} risk={risks.get(item.change.id)} />)}</ul>
       {fold && (
         <Collapsible className="mt-2">
           <CollapsibleTrigger className="group flex items-center gap-1 text-sm font-medium text-muted-foreground hover:text-foreground">
             {plural(unguided.length, "more change")} without a testing guide<ChevronDown className="size-4 transition-transform group-data-[state=open]:rotate-180" />
           </CollapsibleTrigger>
-          <CollapsibleContent><ul className="mt-2 grid gap-2">{unguided.map((item) => <TestRow key={item.change.id} item={item} />)}</ul></CollapsibleContent>
+          <CollapsibleContent><ul className="mt-2 grid gap-2">{unguided.map((item) => <TestRow key={item.change.id} item={item} risk={risks.get(item.change.id)} />)}</ul></CollapsibleContent>
         </Collapsible>
       )}
     </section>
@@ -286,11 +303,49 @@ function TestGroup({ build, items, all }: { build: Release | null; items: TestIt
 }
 
 /**
+ * Codex's risk ranking of the unchecked changes, for the owner and admins: ask for one, see it being written, its summary
+ * and how many changes came since, and rank again.
+ */
+function Triage({ app, open, risks, query }: { app: App; open: TestItem[]; risks: Map<number, ChangeRisk>; query: ReturnType<typeof useTriage> }) {
+  const client = useQueryClient(), toast = useToast(), [asking, setAsking] = useState(false)
+  const rank = async () => {
+    setAsking(true)
+    try { client.setQueryData(["triage", app.id], await api<AiJob<TriageResult>>(triagePath(app.id), { method: "POST" })) }
+    catch (e) { toast(e instanceof Error ? e.message : "Couldn’t ask Codex.", true) }
+    finally { setAsking(false) }
+  }
+  const a = query.data, working = a?.status === "queued" || a?.status === "running", written = a?.analysis?.result
+  if (!a || (!open.length && !written)) return null
+  const unranked = open.filter((i) => !risks.has(i.change.id)).length
+  const counts = (["high", "medium", "low"] as const).map((r) => [r, open.filter((i) => risks.get(i.change.id)?.risk === r).length] as const).filter(([, n]) => n)
+  const button = <Button size="sm" variant={written ? "outline" : "default"} onClick={rank} disabled={asking || working || !open.length}>{working ? <LoaderCircle className="animate-spin" /> : <Sparkles />}{written ? "Rank again" : "Rank by risk"}</Button>
+  return (
+    <div className="testing-triage rounded-lg border bg-muted/30 px-3 py-2.5 text-sm">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <Sparkles className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+        <span className="min-w-0 flex-1">
+          {working ? <span role="status">{a.status === "running" ? "Codex is ranking the changes. This takes a minute or two." : a.runnerOnline ? "Waiting for Codex…" : "Waiting for the host’s AI runner, which hasn’t checked in lately."}</span>
+            : written ? <>{written.summary}</>
+            : <>Codex can rank the {plural(open.length, "unchecked change")} by what could break, so you test the riskiest first.</>}
+          {written && a.analysis && <span className="block text-xs text-muted-foreground">
+            {counts.map(([r, n]) => `${n} ${r}`).join(" · ")}{counts.length ? " · " : ""}ranked {relative(a.analysis.generated)}{unranked ? ` · ${plural(unranked, "change")} since aren’t ranked` : ""}</span>}
+        </span>
+        {button}
+      </div>
+      {a.status === "failed" && <p role="alert" className="mt-1.5 flex items-center gap-1.5 text-xs text-destructive"><OctagonAlert className="size-3.5 shrink-0" />{a.job?.error || "The ranking failed."}</p>}
+    </div>
+  )
+}
+
+/**
  * Every change to check since each platform's production release, grouped by the first build made after it, with
  * platform and build filters. Checked changes stay in the list, marked done, so the list is the whole release's test
- * plan, unless "Hide checked" is on.
+ * plan, unless "Hide checked" is on. With Codex's ranking, "Riskiest first" lists them in one list by risk instead.
  */
 export function TestingTab({ app, data }: { app: App; data: AppsData }) {
+  const { fullAccess } = useSession(), triage = useTriage(app.id, fullAccess)
+  const risks = riskMap(triage.data?.analysis?.result)
+  const [order, setOrder] = useParam<"risk" | "">("order", "", ["risk", ""])
   const [platform, setPlatform] = useParam<string>("platform", "all", ["all", ...app.platformKeys])
   const all = testingQueue(data, app, platform), groups = byBuild(all)
   const groupKey = (g: { build: Release | null }) => (g.build ? String(g.build.id) : "none")
@@ -302,6 +357,8 @@ export function TestingTab({ app, data }: { app: App; data: AppsData }) {
   const chosen = groups.filter((g) => build === "all" || groupKey(g) === build)
   const items = chosen.flatMap((g) => g.items), checked = items.filter((i) => i.change.marked).length
   const shown = chosen.map((g) => ({ ...g, all: g.items, items: hide ? g.items.filter((i) => !i.change.marked) : g.items })).filter((g) => g.items.length)
+  const riskiest = order === "risk" && risks.size > 0
+  const open = all.filter((i) => !i.change.marked)
   return (
     <div className="testing-tab grid gap-4">
       <div className="flex flex-wrap items-center gap-2">
@@ -323,6 +380,9 @@ export function TestingTab({ app, data }: { app: App; data: AppsData }) {
         {all.length > 0 && (
           <Button size="sm" variant={hide ? "secondary" : "outline"} aria-pressed={!!hide} onClick={() => setHide(hide ? "" : "checked")}>{hide ? <EyeOff /> : <Eye />}Hide checked</Button>
         )}
+        {risks.size > 0 && all.length > 0 && (
+          <Button size="sm" variant={riskiest ? "secondary" : "outline"} aria-pressed={riskiest} onClick={() => setOrder(riskiest ? "" : "risk")}><ShieldAlert />Riskiest first</Button>
+        )}
         {items.length > 0 && (
           <span className="testing-progress inline-flex items-center gap-2 text-sm text-muted-foreground">
             <span aria-hidden className="h-1.5 w-24 overflow-hidden rounded-full bg-muted"><span className="block h-full rounded-full bg-emerald-600 dark:bg-emerald-400" style={{ width: `${Math.round((checked / items.length) * 100)}%` }} /></span>
@@ -330,6 +390,7 @@ export function TestingTab({ app, data }: { app: App; data: AppsData }) {
           </span>
         )}
       </div>
+      {fullAccess && <Triage app={app} open={open} risks={risks} query={triage} />}
       <p className="production-since flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
         <span>Since the production release:</span>
         {cuts.map(({ platform: p, cut }) => (
@@ -340,7 +401,9 @@ export function TestingTab({ app, data }: { app: App; data: AppsData }) {
       {!shown.length ? (
         <Empty className="border"><EmptyHeader><EmptyTitle>{items.length ? "Everything here is checked" : "Nothing to test"}</EmptyTitle>
           <EmptyDescription>{items.length ? "Turn off “Hide checked” to see the checked changes." : `Every change with something to check is already in production${platform === "all" ? "" : ` on ${PLATFORMS[platform] ?? platform}`}.`}</EmptyDescription></EmptyHeader></Empty>
-      ) : shown.map((g) => <TestGroup key={g.build?.id ?? "none"} build={g.build} items={g.items} all={g.all} />)}
+      ) : riskiest ? (
+        <ul className="test-by-risk grid gap-2">{byRisk(shown.flatMap((g) => g.items), risks).map((item) => <TestRow key={item.change.id} item={item} risk={risks.get(item.change.id)} showBuild />)}</ul>
+      ) : shown.map((g) => <TestGroup key={g.build?.id ?? "none"} build={g.build} items={g.items} all={g.all} risks={risks} />)}
     </div>
   )
 }

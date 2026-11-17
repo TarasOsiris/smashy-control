@@ -51,7 +51,7 @@ export function readAnalysis(raw: unknown): AnalysisResult {
     gaps: list(r.gaps).map(String).filter(Boolean),
   }
 }
-/** Something Codex writes on the host for the owner (a customer analysis, a review reply draft), as the panel reports it. */
+/** Something Codex writes on the host for the owner (a customer analysis, a reply draft, release notes, a testing ranking), as the panel reports it. */
 export type AiJob<R> = {
   /** The newest request: waiting, being written, written or failed. */
   status: "none" | "queued" | "running" | "done" | "failed"
@@ -64,6 +64,10 @@ export type AiJob<R> = {
 export type CustomerAnalysis = AiJob<AnalysisResult>
 /** A reply draft to a store review. */
 export type ReplyResult = { reply: string; language: string; check: string[] }
+/** Release notes Codex drafted for a version. */
+export type NotesResult = { notes: string; check: string[] }
+/** Codex's ranking of the changes waiting to be tested, riskiest first. */
+export type TriageResult = { summary: string; changes: { id: number; risk: "high" | "medium" | "low"; reason: string }[] }
 export type CustomersData = { customers: Customer[]; links: CustomerLinks }
 export type CustomerData = { customer: Customer; events: CustomerEvent[]; links: CustomerLinks }
 
@@ -169,6 +173,22 @@ export function atRisk(c: Customer): { reason: string; ends: number; monthly: nu
   if (plan?.autoRenew === "will_not_renew" && c.status === "active") return { reason: "Turned off renewal", ends, monthly }
   if (plan?.autoRenew === "will_not_renew" && c.status === "trialing") return { reason: "Cancelled the trial", ends, monthly }
   return null
+}
+/** Why customers are at risk, as `atRisk` names it, with what that means for the owner. */
+export const RISK_REASONS: Record<string, string> = {
+  "Turned off renewal": "Access runs to the end of the paid period. Asking why, or a win-back offer, can still keep them.",
+  "Payment failing": "The store keeps retrying the payment for weeks, and many recover without you.",
+  "Cancelled the trial": "The trial ends without a first payment.",
+}
+/** At-risk customers by reason, biggest first, with what they pay a month. */
+export function riskReasons(list: Customer[]) {
+  const map = new Map<string, { reason: string; customers: number; monthly: number }>()
+  for (const c of list) {
+    const r = atRisk(c); if (!r) continue
+    const b = map.get(r.reason) ?? { reason: r.reason, customers: 0, monthly: 0 }
+    b.customers++; b.monthly += r.monthly; map.set(r.reason, b)
+  }
+  return [...map.values()].sort((a, b) => b.customers - a.customers || b.monthly - a.monthly)
 }
 const MONTHS: Record<string, number> = { week: 12 / 52, month: 1, "2 months": 2, "3 months": 3, "6 months": 6, year: 12 }
 /** A subscription's price per month: a yearly $39.98 plan is worth $3.33 a month. */

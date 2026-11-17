@@ -395,6 +395,12 @@ class McpTest {
             // The apps overview's customers in brief: the same counts per app.
             val brief = log.customerSummary().first { it.long("appId") == app }
             assertEquals(listOf(1L, 1L), listOf(brief.long("atRisk"), brief.long("subscribedNow"))); assertEquals(3.33, brief["atRiskMonthly"]!!.jsonPrimitive.double)
+            assertEquals(listOf("turned off renewal" to 1L), brief["riskReasons"]!!.jsonArray.map { it.jsonObject.str("reason") to it.jsonObject.long("customers") })
+            assertEquals(3.33, overview["customers"]!!.jsonObject["riskReasons"]!!.jsonArray.single().jsonObject["monthlyUsd"]!!.jsonPrimitive.double)
+            // What Codex reads for 1.12's release notes and for ranking the testing queue.
+            val appJson = log.apps().first { it.long("id") == app }
+            assertEquals(listOf("Fix the iPhone timeline", "Speed up export on iPhone"), mcp.notesContext(appJson, "ios:1.12")["changes"]!!.jsonArray.map { it.jsonObject.str("title") })
+            assertEquals(listOf("Fix the iPhone timeline", "Speed up export on iPhone"), mcp.triageContext(appJson)["changes"]!!.jsonArray.map { it.jsonObject.str("title") })
             // A stray higher version from long before the live one (a build number once used as the version) is older, not next.
             log.importReleases(obj("app" to app, "releases" to listOf(obj("key" to "asc:39", "platform" to "ios", "store" to "app_store", "status" to "READY_FOR_DISTRIBUTION", "version" to "39", "at" to now - 230 * 24 * hour))))
             // Release notes stay when an import didn't read them, and clear when the store has none any more.

@@ -126,7 +126,8 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
     val insights=features?.insights?:Insights(store)
     val oauth=OAuth(store,origin)
     val mcp=Mcp(appLog,store,projects,bot,features,secrets,screens,insights)
-    val analyses=Analyses(store,mcp::customerContext,appLog::apps) { app, key -> reviewContext(appLog,insights,app,key) }
+    val analyses=Analyses(store,appLog::apps,mapOf("customer" to mcp::customerContext, "review" to { app, key -> reviewContext(appLog,insights,app,key) },
+        "notes" to mcp::notesContext, "triage" to { app, _ -> mcp.triageContext(app) }))
     routing {
         if(features!=null && vault!=null)featureRoutes(features,account,vault,secureCookies)
         appLogRoutes(appLog,store,screens)
@@ -135,6 +136,7 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
         oauthRoutes(oauth,store)
         mcpRoutes(mcp,oauth)
         analysisRoutes(analyses,appLog,store,insights)
+        attentionRoutes(Snoozes(store),store)
         post("/api/recover") {
             call.verificationAttempt(store)
             val b=call.input()

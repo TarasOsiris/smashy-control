@@ -11,8 +11,10 @@ import { href } from "./router"
 import { appKpis, CRASH_FREE, isCrash, people, relativeChange, releaseChecklist, testingQueue, versionsOf, type Kpi, type RiskSummary } from "./versions"
 
 const DAY = 86400000
-/** One app's customers in brief, from `/api/customers/summary` (owner and admins only). */
-export type CustomerSummary = RiskSummary & { appId: number; customers: number; paying: number; subscribedNow: number; inTrial: number }
+/** Why customers are about to stop paying, from the server's customer brief: "payment failing", "turned off renewal" or "cancelled the trial". */
+export type RiskReason = { reason: string; customers: number; monthly: number }
+/** One app's customers in brief, from `/api/customers/summary` (owner and admins only), with its at-risk customers by reason, biggest first. */
+export type CustomerSummary = RiskSummary & { appId: number; customers: number; paying: number; subscribedNow: number; inTrial: number; riskReasons?: RiskReason[] }
 
 export type AppSummary = { app: App; kpis: Record<string, Kpi>; crash: Kpi | null; toTest: number; risk?: CustomerSummary }
 
@@ -46,6 +48,8 @@ export type Attention = {
   key: string; appId: number; tone: "bad" | "warn"
   kind: "issue" | "crash" | "risk" | "release" | "revenue" | "reviews"
   text: string; detail?: string; href?: string; external?: boolean
+  /** How bad it is now, higher is worse (people hit, customers at risk, ...): a snoozed item comes back when this grows clearly. */
+  measure?: number
 }
 /** How far back unanswered one- and two-star reviews count. */
 export const UNANSWERED_DAYS = 14
@@ -62,11 +66,13 @@ export function attention(data: AppsData, summaries: AppSummary[], analytics?: A
     for (const i of issues) {
       const where = [PLATFORMS[i.platform] ?? i.platform, i.version && plainVersion(i.version)].filter(Boolean).join(" ")
       out.push({ key: `issue-${i.id}`, appId: app.id, kind: "issue", tone: isCrash(i) || i.users >= MIN_PEOPLE ? "bad" : "warn",
-        text: `${isCrash(i) ? "Crash" : "Error"} ${i.substatus === "escalating" ? "escalating" : "new this week"}: ${i.title}`, detail: `${people(i.users)}${where ? ` on ${where}` : ""}`, href: i.url, external: true })
+        text: `${isCrash(i) ? "Crash" : "Error"} ${i.substatus === "escalating" ? "escalating" : "new this week"}: ${i.title}`, detail: `${people(i.users)}${where ? ` on ${where}` : ""}`, href: i.url, external: true, measure: i.users })
     }
     for (const k of Object.values(kpis).filter((k) => k.key.startsWith("crash-") && k.value !== null && k.value < CRASH_FREE.bad))
-      out.push({ key: `crash-${app.id}-${k.key}`, appId: app.id, kind: "crash", tone: "bad", text: `Only ${percentFine(k.value!)} of people crash-free on ${k.where}`, detail: k.note, href: k.href, external: true })
-    if (own?.atRisk) out.push({ key: `risk-${app.id}`, appId: app.id, kind: "risk", tone: "warn", text: `${own.atRisk} ${own.atRisk === 1 ? "customer is" : "customers are"} about to stop paying`, detail: `${money(own.atRiskMonthly, "USD")} a month at stake`, href: href("apps", { app: app.slug, tab: "customers", show: "risk" }) })
+      // The key names the version, so snoozing one version's rate never hides the next one's.
+      out.push({ key: safeKey(`crash-${app.id}-${k.key}-${k.where}`), appId: app.id, kind: "crash", tone: "bad", text: `Only ${percentFine(k.value!)} of people crash-free on ${k.where}`, detail: k.note, href: k.href, external: true, measure: 1 - k.value! })
+    if (own?.atRisk) out.push({ key: `risk-${app.id}`, appId: app.id, kind: "risk", tone: "warn", text: `${own.atRisk} ${own.atRisk === 1 ? "customer is" : "customers are"} about to stop paying`,
+      detail: [`${money(own.atRiskMonthly, "USD")} a month at stake`, own.riskReasons?.map((r) => `${r.customers} ${r.reason}`).join(", ")].filter(Boolean).join(" · "), href: href("apps", { app: app.slug, tab: "customers", show: "risk" }), measure: own.atRisk })
     // The newest version on its way per platform, when its store entry waits on the owner; platforms on the same version and state share a row.
     const stuck = new Map<string, { platforms: string[]; version: string; detail: string; tone: "bad" | "warn"; build?: string }>()
     for (const p of app.platformKeys) {
@@ -77,16 +83,37 @@ export function attention(data: AppsData, summaries: AppSummary[], analytics?: A
       const key = `${v.version}|${store.detail}`, row = stuck.get(key)
       if (row) row.platforms.push(p); else stuck.set(key, { platforms: [p], version: v.version, detail: store.detail, tone: store.tone, build: build?.done ? build.detail : undefined })
     }
-    for (const [key, s] of stuck) out.push({ key: `release-${app.id}-${key}`, appId: app.id, kind: "release", tone: s.tone, text: `${s.version} on ${s.platforms.map((p) => PLATFORMS[p] ?? p).join(" and ")}: ${s.detail.charAt(0).toLowerCase()}${s.detail.slice(1)}`,
+    // Keyed by version, platforms and how bad, not by the days counted in the detail, so a snooze outlives the count.
+    for (const s of stuck.values()) out.push({ key: safeKey(`release-${app.id}-${s.version}-${s.platforms.join("+")}-${s.tone}`), appId: app.id, kind: "release", tone: s.tone, text: `${s.version} on ${s.platforms.map((p) => PLATFORMS[p] ?? p).join(" and ")}: ${s.detail.charAt(0).toLowerCase()}${s.detail.slice(1)}`,
       detail: s.build ? `${s.build} is ready` : undefined, href: href("apps", { app: app.slug, tab: "versions", platform: s.platforms[0] }) })
     const { revenue, mrr } = kpis
     if (revenue && revenue.value === 0 && revenue.delta != null && revenue.delta < 0)
       out.push({ key: `revenue-${app.id}`, appId: app.id, kind: "revenue", tone: "warn", text: "No revenue in the last 7 days", detail: `${money(-revenue.delta, "USD")} the 7 days before`, href: href("apps", { app: app.slug, show: "purchases" }) })
     if (mrr?.change != null && mrr.change <= -MRR_DROP)
-      out.push({ key: `mrr-${app.id}`, appId: app.id, kind: "revenue", tone: "warn", text: `Recurring revenue down ${Math.round(-mrr.change * 100)}% in 30 days`, detail: `${money(mrr.value ?? 0, "USD")} a month now`, href: href("apps", { app: app.slug, show: "purchases" }) })
+      out.push({ key: `mrr-${app.id}`, appId: app.id, kind: "revenue", tone: "warn", text: `Recurring revenue down ${Math.round(-mrr.change * 100)}% in 30 days`, detail: `${money(mrr.value ?? 0, "USD")} a month now`, href: href("apps", { app: app.slug, show: "purchases" }), measure: -mrr.change })
     const unhappy = (reviews ?? []).filter((r) => r.appId === app.id && r.rating <= 2 && !r.responded && r.at >= now - UNANSWERED_DAYS * DAY)
-    if (unhappy.length) out.push({ key: `reviews-${app.id}`, appId: app.id, kind: "reviews", tone: "warn", text: `${unhappy.length} unhappy ${unhappy.length === 1 ? "review" : "reviews"} without a reply`, detail: `1–2 stars in the last ${UNANSWERED_DAYS} days`, href: href("apps", { app: app.slug, tab: "reviews", rating: "low" }) })
+    if (unhappy.length) out.push({ key: `reviews-${app.id}`, appId: app.id, kind: "reviews", tone: "warn", text: `${unhappy.length} unhappy ${unhappy.length === 1 ? "review" : "reviews"} without a reply`, detail: `1–2 stars in the last ${UNANSWERED_DAYS} days`, href: href("apps", { app: app.slug, tab: "reviews", rating: "low" }), measure: unhappy.length })
   }
   const order = new Map(summaries.map((s, i) => [s.app.id, i]))
   return out.sort((x, y) => Number(y.tone === "bad") - Number(x.tone === "bad") || (order.get(x.appId) ?? 0) - (order.get(y.appId) ?? 0))
+}
+
+/** Attention keys travel to the server as snooze names: letters, digits and a few separators only. */
+const safeKey = (key: string) => key.replace(/[^A-Za-z0-9:._|+-]/g, "_").slice(0, 200)
+
+/** A snoozed attention item, from `/api/attention/snoozes`: hidden until `until`, or until it gets clearly worse than `measure`. */
+export type Snooze = { key: string; until: number; measure: number | null; by: string; created: number }
+/** How much worse than when snoozed an item must get to come back early: a quarter. */
+export const WORSE = 1.25
+const worse = (item: Attention, s: Snooze) => item.measure != null && s.measure != null && item.measure > s.measure && item.measure >= s.measure * WORSE
+
+/** The items still showing, and the snoozed ones with their snoozes; a snoozed item that got clearly worse shows again. */
+export function applySnoozes(items: Attention[], snoozes: Snooze[] = [], now = Date.now()) {
+  const byKey = new Map(snoozes.filter((s) => s.until > now).map((s) => [s.key, s]))
+  const shown: Attention[] = [], snoozed: { item: Attention; snooze: Snooze }[] = []
+  for (const item of items) {
+    const s = byKey.get(item.key)
+    if (s && !worse(item, s)) snoozed.push({ item, snooze: s }); else shown.push(item)
+  }
+  return { shown, snoozed }
 }

@@ -500,7 +500,8 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
             "reviews30d" to o("count" to reviews.size, "unhappy" to reviews.count { it.long("rating") <= 2 }, "averageStars" to reviews.takeIf { it.isNotEmpty() }?.map { it.long("rating") }?.average()?.let(::round1)),
             "newIssues7d" to o("count" to newIssues.size, "crashes" to newIssues.count { it.str("level") == "fatal" || it.long("unhandled") == 1L },
                 "top" to newIssues.sortedByDescending { it.long("users") }.take(3).map { Health.issueBrief(it, null) }),
-            "customers" to customers?.let { all -> AppLog.customerBrief(all).let { b -> JsonObject(b - "customers" - "atRiskMonthly" + ("atRiskMonthlyUsd" to b["atRiskMonthly"]!!)) } },
+            "customers" to customers?.let { all -> AppLog.customerBrief(all).let { b -> JsonObject(b - "customers" - "atRiskMonthly" + ("atRiskMonthlyUsd" to b["atRiskMonthly"]!!) +
+                ("riskReasons" to JsonArray(b["riskReasons"]!!.jsonArray.map { r -> r.jsonObject.let { JsonObject(it - "monthly" + ("monthlyUsd" to it["monthly"]!!)) } }))) } },
             "lateImports" to log.importTimes().let { t -> importLimits.filter { (k, minutes) -> now - t.long(k) > minutes * 60_000L }.keys.toList() },
             "about" to "Revenue figures are RevenueCat's (USD); MRR and active counts are the latest daily snapshot. Crash-free users count people and need $MIN_PEOPLE of them. Percent changes are left out when the earlier figure is under ${'$'}${MIN_CHANGE_BASE_USD.toInt()}; the USD difference is always given. Details: get_revenue, get_version, get_testing_queue, get_reviews, list_issues, list_customers.")
     }
@@ -513,6 +514,33 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         val at = if (live.str("store") == "play") same.filter { it.str("store") == "play" && (live.str("build").isEmpty() || it.str("build") == live.str("build")) }.minOfOrNull { it.long("created") }
             else same.filter { it.str("store") in setOf("testflight", "direct") }.maxOfOrNull { it.long("created") }
         return live to (at ?: live.long("created"))
+    }
+
+    /**
+     * What Codex needs for a version's release notes (`<platform>:<version>`): the changes people notice (with something to test) made on that
+     * platform since its production build and up to the version's newest test build, and the platform's earlier notes.
+     */
+    internal fun notesContext(app: JsonObject, subject: String): JsonObject {
+        val (platform, version) = subject.split(":", limit = 2); val id = app.long("id"); val now = System.currentTimeMillis()
+        val releases = log.releases(id); val keys = app["platformKeys"]!!.jsonArray.map { it.jsonPrimitive.content }
+        val from = productionCut(releases, platform)?.second ?: (now - 90 * DAY)
+        val to = releases.filter { it.str("platform") == platform && Health.plainVersion(it.str("version")) == version && it.str("store") in installable }.maxOfOrNull { it.long("created") } ?: now
+        val changes = log.changes(id, 2000).filter { c ->
+            val tagged = split(c.str("platforms")).filter { it in keys }
+            // A commit that says there is nothing to test is nothing people notice either.
+            c.long("at") in (from + 1)..to && c.str("type") in NOTICEABLE && markable(c) && (tagged.isEmpty() || platform in tagged)
+        }.take(80).map { o("at" to utcDay(it.long("at")), "type" to it.str("type"), "title" to it.str("title").take(200), "howToTest" to guide(it.str("details"))?.take(400)) }
+        val earlier = releases.filter { it.str("platform") == platform && it.str("notes").isNotBlank() && Health.plainVersion(it.str("version")) != version }.take(3)
+            .map { o("version" to Health.plainVersion(it.str("version")), "notes" to it.str("notes").take(800)) }
+        return obj("app" to o("name" to app.str("name"), "website" to app.str("website"), "platform" to platform), "version" to version, "changes" to JsonArray(changes), "earlierNotes" to JsonArray(earlier))
+    }
+
+    /** What Codex needs to rank the testing queue: the app and every change nobody has checked yet (the Testing tab's queue). */
+    internal fun triageContext(app: JsonObject): JsonObject {
+        val queue = testingQueue(obj("app" to app.str("slug"), "limit" to 300)).jsonObject
+        val open = queue["list"]!!.jsonArray.map { it.jsonObject }.filter { it["checked"] != JsonPrimitive(true) }
+            .map { c -> JsonObject(c.filterKeys { it in setOf("id", "title", "type", "platforms", "howToTest") }) }
+        return obj("app" to o("name" to app.str("name"), "website" to app.str("website")), "changes" to JsonArray(open))
     }
 
     private fun testingQueue(a: JsonObject): JsonElement {

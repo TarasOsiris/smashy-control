@@ -1,7 +1,7 @@
 import { useState } from "react"
 import { useParam } from "@/lib/router"
 import { useSession } from "@/lib/session"
-import { ReplyDraft, reviewKey } from "./reply-draft"
+import { ReplyDraft, reviewKey } from "./drafts"
 import { Clock, KeyRound, Languages, Megaphone, Meh, MessageSquare, MessageSquareReply, Sparkles, Tag, ThumbsDown, ThumbsUp, type LucideIcon } from "lucide-react"
 import { PlatformIcon, StoreIcon } from "@/components/platform-icon"
 import type { App } from "@/lib/applog"

@@ -80,7 +80,7 @@ function Dashboard({ data }: { data: AppsData }) {
   return (
     <>
       <PageHeader title="Apps" actions={<><RefreshButton />{fullAccess && <AppFormDialog trigger={<Button aria-label="Add app"><Plus /><span className="hidden sm:inline">Add app</span></Button>} />}</>} />
-      <NeedsAttention items={items} apps={data.apps} />
+      <NeedsAttention items={items} apps={data.apps} canSnooze={fullAccess} />
       <nav aria-label="Apps"><Portfolio data={data} rows={summaries.filter((s) => ids.has(s.app.id))} showRisk={fullAccess} /></nav>
       <LogToolbar platforms={keys} platform={platform} view={view} onPlatform={(p) => set({ platform: p })} onView={(v) => set({ show: v })} />
       <DailyLog key={`${platform}-${view}`} items={timeline(data, ids, platform, view, analytics)} data={data} perApp view={view} platform={platform} appIds={ids} analytics={analytics} />

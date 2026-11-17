@@ -20,10 +20,16 @@ class AppLog(private val db: Store) {
     companion object {
         /** The customers an app's lists read: biggest spenders first, at most 5,000 (the Customers tab and the overview count the same ones). */
         private const val CUSTOMER_ORDER = "ORDER BY spent DESC, customer LIMIT 5000"
-        /** Customers in brief: paying, renewing, in a trial, and at risk with the monthly revenue at stake (USD, cents). */
-        fun customerBrief(all: List<JsonObject>) = obj("customers" to all.size, "paying" to all.count(Portrait::paying), "subscribedNow" to all.count(Portrait::renewing),
-            "inTrial" to all.count { it.str("status") == "trialing" }, "atRisk" to all.count { Portrait.risk(it) != null },
-            "atRiskMonthly" to money(all.sumOf { Portrait.risk(it)?.third ?: 0.0 }))
+        /**
+         * Customers in brief: paying, renewing, in a trial, and at risk with the monthly revenue at stake (USD, cents),
+         * by why (a failing payment the store retries, renewal turned off, a cancelled trial), biggest first.
+         */
+        fun customerBrief(all: List<JsonObject>): JsonObject {
+            val risks = all.mapNotNull(Portrait::risk)
+            val reasons = risks.groupBy { it.first }.map { (why, list) -> obj("reason" to why, "customers" to list.size, "monthly" to money(list.sumOf { it.third })) }.sortedByDescending { it.long("customers") }
+            return obj("customers" to all.size, "paying" to all.count(Portrait::paying), "subscribedNow" to all.count(Portrait::renewing),
+                "inTrial" to all.count { it.str("status") == "trialing" }, "atRisk" to risks.size, "atRiskMonthly" to money(risks.sumOf { it.third }), "riskReasons" to reasons)
+        }
         /** Device platforms an app can list, and the log platform each belongs to. */
         val devices = linkedMapOf("iPhone" to "ios", "iPad" to "ios", "Watch" to "ios", "Mac" to "mac", "Android" to "android", "Windows" to "windows", "Linux" to "linux", "Web" to "web")
         val platformKeys = listOf("ios", "mac", "android", "windows", "linux", "web")

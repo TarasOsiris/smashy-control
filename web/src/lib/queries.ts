@@ -1,10 +1,10 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { api } from "./api"
 import type { App, AppsData, Change, CustomerEvent, Purchase, Release, ReleaseEvent } from "./applog"
-import type { AiJob, AnalysisResult, CustomerData, CustomersData, ReplyResult } from "./customers"
+import type { AiJob, AnalysisResult, CustomerData, CustomersData, NotesResult, ReplyResult, TriageResult } from "./customers"
 import type { Analytics } from "./health"
 import type { AdsData, ReviewsData } from "./insights"
-import type { CustomerSummary } from "./portfolio"
+import type { CustomerSummary, Snooze } from "./portfolio"
 import { useSession } from "./session"
 
 export type Container = { uuid: string; name: string }
@@ -47,19 +47,29 @@ export function useAnalytics() {
 export function useCustomerSummary(enabled = true) {
   return useQuery({ queryKey: ["customers", "summary"], enabled, refetchInterval: 300000, queryFn: () => api<{ apps: CustomerSummary[] }>("/api/customers/summary") })
 }
+/** The "Needs attention" items the owner snoozed (owner and admins only). */
+export function useSnoozes(enabled = true) {
+  return useQuery({ queryKey: ["snoozes"], enabled, queryFn: () => api<{ snoozes: Snooze[] }>("/api/attention/snoozes") })
+}
 /** An app's customer portraits (owner only); they change hourly. */
 export function useCustomers(app: number, enabled = true) {
   return useQuery({ queryKey: ["customers", app], enabled, refetchInterval: 300000, queryFn: () => api<CustomersData>(`/api/customers?app=${app}`) })
 }
 /** A Codex job's latest state; checked every few seconds while Codex writes it. */
-function useAiJob<R>(queryKey: unknown[], path: string) {
-  return useQuery({ queryKey, queryFn: () => api<AiJob<R>>(path), refetchInterval: (q) => (q.state.data?.status === "queued" || q.state.data?.status === "running" ? 3000 : false) })
+function useAiJob<R>(queryKey: unknown[], path: string, enabled = true) {
+  return useQuery({ queryKey, enabled, queryFn: () => api<AiJob<R>>(path), refetchInterval: (q) => (q.state.data?.status === "queued" || q.state.data?.status === "running" ? 3000 : false) })
 }
 /** The customer's latest AI analysis. */
 export const useCustomerAnalysis = (app: number, id: string) => useAiJob<AnalysisResult>(["analysis", app, id], `/api/customer/analysis?app=${app}&id=${encodeURIComponent(id)}`)
 /** The latest reply draft to a review; `key` is `<store>:<review id>`. */
 export const replyPath = (app: number, key: string) => `/api/review/reply?app=${app}&id=${encodeURIComponent(key)}`
 export const useReviewReply = (app: number, key: string) => useAiJob<ReplyResult>(["reply", app, key], replyPath(app, key))
+/** The latest release notes Codex drafted for a version on its way. */
+export const notesPath = (app: number, platform: string, version: string) => `/api/release/notes?app=${app}&platform=${platform}&version=${encodeURIComponent(version)}`
+export const useReleaseNotes = (app: number, platform: string, version: string) => useAiJob<NotesResult>(["notes", app, platform, version], notesPath(app, platform, version))
+/** Codex's latest risk ranking of an app's testing queue. */
+export const triagePath = (app: number) => `/api/testing/triage?app=${app}`
+export const useTriage = (app: number, enabled = true) => useAiJob<TriageResult>(["triage", app], triagePath(app), enabled)
 export function useCustomer(app: number, id: string | null) {
   return useQuery({ queryKey: ["customer", app, id], enabled: !!id, queryFn: () => api<CustomerData>(`/api/customer?app=${app}&id=${encodeURIComponent(id ?? "")}`) })
 }

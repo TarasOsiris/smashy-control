@@ -3,7 +3,7 @@ import { compareVersions, ISSUE_MIN_PEOPLE, percentFine, plainVersion, releaseHe
 import { money, number, plural } from "./format"
 import type { Review } from "./insights"
 import { href } from "./router"
-import { SENTRY_ORG, utcDay } from "./customers"
+import { SENTRY_ORG, utcDay, type TriageResult } from "./customers"
 
 const DAY = 86400000
 /** A change touches a platform when it is tagged with it, or tagged with nothing (shared code). */
@@ -148,6 +148,19 @@ export function byBuild(items: TestItem[]) {
     g.items.push(item); groups.set(key, g)
   }
   return [...groups.values()].sort((x, y) => (x.build?.created ?? Infinity) > (y.build?.created ?? Infinity) ? -1 : 1)
+}
+
+/** Codex's word on one change waiting to be tested: how risky, why, and its place in the ranking (0 is riskiest). */
+export type ChangeRisk = { risk: "high" | "medium" | "low"; reason: string; rank: number }
+const RISK_ORDER = { high: 0, medium: 1, low: 2 }
+/** Codex's ranking by change id. */
+export function riskMap(result?: TriageResult | null) {
+  return new Map<number, ChangeRisk>((result?.changes ?? []).map((c, rank) => [c.id, { risk: c.risk, reason: c.reason, rank }]))
+}
+/** The changes riskiest first: high, medium, low in Codex's order, then the changes it hasn't ranked (made since), newest first. */
+export function byRisk(items: TestItem[], risks: Map<number, ChangeRisk>) {
+  const key = (i: TestItem) => { const r = risks.get(i.change.id); return r ? [RISK_ORDER[r.risk], r.rank] : [3, -i.change.at] }
+  return [...items].sort((x, y) => { const a = key(x), b = key(y); return a[0] - b[0] || a[1] - b[1] })
 }
 
 /** How a figure reads for the business: the card colors its value and icon. */

@@ -140,7 +140,10 @@ export function routes(session: unknown = owner) {
     if (path.startsWith("/api/purchases")) return purchases()
     if (path.startsWith("/api/analytics")) return analytics()
     if (path.startsWith("/api/customers?")) return customers()
-    if (path === "/api/customers/summary") return { apps: [{ appId: 1, customers: 3, paying: 2, subscribedNow: 1, inTrial: 0, atRisk: 2, atRiskMonthly: 7.32 }] }
+    if (path === "/api/customers/summary") return { apps: [{ appId: 1, customers: 3, paying: 2, subscribedNow: 1, inTrial: 0, atRisk: 2, atRiskMonthly: 7.32,
+      riskReasons: [{ reason: "turned off renewal", customers: 1, monthly: 3.33 }, { reason: "payment failing", customers: 1, monthly: 3.99 }] }] }
+    if (path === "/api/attention/snoozes") return { snoozes: [] }
+    if (path.startsWith("/api/testing/triage") || path.startsWith("/api/release/notes")) return { status: "none", job: null, analysis: null, runnerOnline: true }
     if (path.startsWith("/api/reviews")) return reviews()
     if (path.startsWith("/api/customer?")) return customerDetail()
     if (path.startsWith("/api/projects?") || path === "/api/projects") return projects()
