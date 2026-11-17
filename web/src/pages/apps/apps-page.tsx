@@ -16,16 +16,17 @@ import { PlatformChip } from "@/components/chips"
 import { PageHeader } from "@/components/page-header"
 import { useToast } from "@/components/toaster"
 import { AppFormDialog } from "./app-form"
-import { atRisk, isPaying, SENTRY_ORG } from "@/lib/customers"
+import { isPaying, overview } from "@/lib/customers"
 import { CustomersTab } from "./customers"
 import { DailyLog, LogToolbar } from "./log"
 import { NeedsAttention, Portfolio } from "./portfolio"
+import { appSummaries, attention } from "@/lib/portfolio"
 import { KpiStrip, TestingTab, VersionsTab } from "./versions"
 import { testingQueue } from "@/lib/versions"
 import { ratingsFor } from "@/lib/insights"
 import { useReviews } from "@/lib/queries"
 import { ReviewsTab, useLowReviews } from "./reviews"
-import { useState } from "react"
+import { useMemo, useState } from "react"
 
 function RefreshButton() {
   const refresh = useRefreshAll(), toast = useToast(), [busy, setBusy] = useState(false)
@@ -71,12 +72,16 @@ function Dashboard({ data }: { data: AppsData }) {
   const keys = PLATFORM_ORDER.filter((k) => data.apps.some((a) => a.platformKeys.includes(k)))
   const { platform, view, set } = useLogParams(keys)
   const apps = data.apps.filter((a) => platform === "all" || a.platformKeys.includes(platform)), ids = new Set(apps.map((a) => a.id)), analytics = useAnalytics().data
+  // Customers at risk are the owner's and admins' only: members never ask, so `risk` stays undefined for them.
   const reviews = useReviews().data, risk = useCustomerSummary(fullAccess).data?.apps
+  // Every app's figures, once per data change: the attention list reads them for all apps, the table for the filtered ones.
+  const summaries = useMemo(() => appSummaries(data, data.apps, analytics, reviews, fullAccess ? risk ?? [] : undefined), [data, analytics, reviews, risk, fullAccess])
+  const items = useMemo(() => attention(data, summaries, analytics, reviews?.reviews), [data, summaries, analytics, reviews])
   return (
     <>
       <PageHeader title="Apps" actions={<><RefreshButton />{fullAccess && <AppFormDialog trigger={<Button aria-label="Add app"><Plus /><span className="hidden sm:inline">Add app</span></Button>} />}</>} />
-      <NeedsAttention data={data} apps={data.apps} analytics={analytics} reviews={reviews} risk={fullAccess ? risk : undefined} />
-      <nav aria-label="Apps"><Portfolio data={data} apps={apps} analytics={analytics} reviews={reviews} risk={fullAccess ? risk ?? [] : undefined} /></nav>
+      <NeedsAttention items={items} apps={data.apps} />
+      <nav aria-label="Apps"><Portfolio data={data} rows={summaries.filter((s) => ids.has(s.app.id))} showRisk={fullAccess} /></nav>
       <LogToolbar platforms={keys} platform={platform} view={view} onPlatform={(p) => set({ platform: p })} onView={(v) => set({ show: v })} />
       <DailyLog key={`${platform}-${view}`} items={timeline(data, ids, platform, view, analytics)} data={data} perApp view={view} platform={platform} appIds={ids} analytics={analytics} />
     </>
@@ -120,7 +125,7 @@ function AppDetail({ app, data }: { app: App; data: AppsData }) {
   const waiting = testingQueue(data, app).filter((i) => !i.change.marked).length, low = useLowReviews(app), ratings = ratingsFor(reviews, app.id)
   const customers = useCustomers(app.id, fullAccess).data?.customers
   const paying = customers?.filter(isPaying).length
-  const risk = customers?.length ? { atRisk: customers.filter((c) => atRisk(c)).length, atRiskMonthly: customers.reduce((n, c) => n + (atRisk(c)?.monthly ?? 0), 0) } : undefined
+  const risk = useMemo(() => (customers?.length ? overview(customers) : undefined), [customers])
   const actions = (
     <>
       {app.website && <LinkButton url={app.website} label="Website" icon={<Globe />} />}
@@ -140,7 +145,7 @@ function AppDetail({ app, data }: { app: App; data: AppsData }) {
   return (
     <>
       <PageHeader title={app.name} icon={<AppIcon app={app} className="size-11" />} actions={actions} />
-      <KpiStrip app={app} data={data} analytics={analytics} ratings={ratings} extras={{ reviews: reviews?.reviews?.filter((r) => r.appId === app.id), risk, sentryOrg: SENTRY_ORG }} />
+      <KpiStrip app={app} data={data} analytics={analytics} ratings={ratings} extras={{ reviews: reviews?.reviews?.filter((r) => r.appId === app.id), risk }} />
       <Tabs value={tab} onValueChange={(t) => navigate(href("apps", { app: app.slug, tab: t === "log" ? undefined : t }))} className="gap-4">
         <TabsList variant="line" aria-label={`${app.name} sections`}>
           <TabsTrigger value="log"><ScrollText />Log</TabsTrigger>

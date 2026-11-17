@@ -18,6 +18,10 @@ import kotlinx.serialization.json.*
  */
 class AppLog(private val db: Store) {
     companion object {
+        /** Customers in brief: paying, renewing, in a trial, and at risk with the monthly revenue at stake (USD, cents). */
+        fun customerBrief(all: List<JsonObject>) = obj("customers" to all.size, "paying" to all.count(Portrait::paying), "subscribedNow" to all.count(Portrait::renewing),
+            "inTrial" to all.count { it.str("status") == "trialing" }, "atRisk" to all.count { Portrait.risk(it) != null },
+            "atRiskMonthly" to money(all.sumOf { Portrait.risk(it)?.third ?: 0.0 }))
         /** Device platforms an app can list, and the log platform each belongs to. */
         val devices = linkedMapOf("iPhone" to "ios", "iPad" to "ios", "Watch" to "ios", "Mac" to "mac", "Android" to "android", "Windows" to "windows", "Linux" to "linux", "Web" to "web")
         val platformKeys = listOf("ios", "mac", "android", "windows", "linux", "web")
@@ -393,6 +397,13 @@ class AppLog(private val db: Store) {
     }
 
     /** Recent customer events, newest first. */
+    /** Renewals per app over the last `days` days, counted in full (the event feed above stops at 4,000 events). */
+    fun renewals(app: Long?, days: Long = 90): List<JsonObject> {
+        val sql = "SELECT app_id appId, COUNT(*) count FROM app_customer_events WHERE kind='renewal' AND at>=? ${if (app == null) "" else "AND app_id=?"} GROUP BY app_id"
+        val since = System.currentTimeMillis() - days * 86_400_000
+        return if (app == null) db.rows(sql, since) else db.rows(sql, since, app)
+    }
+
     fun customerEvents(app: Long?): List<JsonObject> {
         val since = System.currentTimeMillis() - 180L * 86_400_000
         val sql = "SELECT id, app_id appId, at, kind, project, customer, product, period, store, country, usd, amount, currency FROM app_customer_events WHERE at>=? ${if (app == null) "" else "AND app_id=?"} ORDER BY at DESC LIMIT 4000"
@@ -448,8 +459,8 @@ class AppLog(private val db: Store) {
                     val id = db.rows("SELECT last_insert_rowid() id").single().long("id")
                     db.execute("INSERT INTO app_release_events(release_id,at,status,first,dated,baseline) VALUES(?,?,?,1,?,?)", id, at, status, if (dated) 1 else 0, if (store in tracked) 0 else 1); events++
                 } else {
-                    // Stores give release notes only while a version is being prepared (App Store) or on the track (Play): keep what was read.
-                    db.execute("UPDATE app_releases SET track=?,version=?,build=?,url=?,status=?,updated=?,notes=? WHERE id=?", track, version, build, link, status, now, notes.ifEmpty { existing.str("notes") }, existing.long("id"))
+                    // An import that didn't read a release's notes leaves them out (the App Store's are read only while a version is on its way): keep what was read.
+                    db.execute("UPDATE app_releases SET track=?,version=?,build=?,url=?,status=?,updated=?,notes=? WHERE id=?", track, version, build, link, status, now, if ("notes" in r) notes else existing.str("notes"), existing.long("id"))
                     if (existing.str("status") != status) { db.execute("INSERT INTO app_release_events(release_id,at,status,first,dated) VALUES(?,?,?,0,1)", existing.long("id"), now, status); events++ }
                 }
                 // Releases found on the first import with no store date take their version-bump commit's date, marked approximate (dated=2).
@@ -636,12 +647,12 @@ class AppLog(private val db: Store) {
         return obj("customers" to rows.map { portrait(it, false) }, "links" to links(app))
     }
 
-    /** Every app's customers in brief, for the apps overview: paying, renewing, in a trial, and at risk with the monthly revenue at stake. */
-    fun customerSummary(): List<JsonObject> = apps().map { a ->
-        val all = customers(a.long("id")).list("customers")
-        obj("appId" to a.long("id"), "customers" to all.size, "paying" to all.count(Portrait::paying), "subscribedNow" to all.count(Portrait::renewing),
-            "inTrial" to all.count { it.str("status") == "trialing" }, "atRisk" to all.count { Portrait.risk(it) != null },
-            "atRiskMonthly" to Math.round(all.sumOf { Portrait.risk(it)?.third ?: 0.0 } * 100) / 100.0)
+    /** Every app's customers in brief, for the apps overview (the browser gets the counts, not every portrait). */
+    fun customerSummary(): List<JsonObject> = db.rows("SELECT id FROM apps ORDER BY id").map { a ->
+        // Only what the counts read: status, spend and the RevenueCat plans, without PostHog and Sentry.
+        val rows = db.rows("SELECT status, spent, revenuecat FROM app_customers WHERE app_id=? LIMIT 5000", a.long("id"))
+            .map { obj("status" to it.str("status"), "spent" to it.num("spent"), "revenuecat" to parsed(it, "revenuecat")) }
+        JsonObject(obj("appId" to a.long("id")) + customerBrief(rows))
     }
 
     /** One customer's full portrait with their whole RevenueCat history (trials, payments, renewals, cancellations, ...). */
@@ -680,7 +691,7 @@ fun Route.appLogRoutes(log: AppLog, db: Store, screens: ChangeScreens? = null) {
         call.response.header(HttpHeaders.CacheControl, "private, max-age=31536000, immutable")
         call.respondBytes(java.nio.file.Files.readAllBytes(file), ContentType.Image.JPEG)
     }
-    get("/api/purchases") { val app = call.app(); call.json(obj("purchases" to log.purchases(app), "customers" to log.customerEvents(app))) }
+    get("/api/purchases") { val app = call.app(); call.json(obj("purchases" to log.purchases(app), "customers" to log.customerEvents(app), "renewals" to log.renewals(app))) }
     get("/api/analytics") { call.json(log.analytics(call.app())) }
     // Owner only: members are not allowed these routes.
     get("/api/customers/summary") { call.json(obj("apps" to log.customerSummary())) }

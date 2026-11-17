@@ -97,6 +97,13 @@ class Insights(private val db: Store) {
      * Reviews of the last 180 days, newest first, and App Store rating snapshots of those days per platform and storefront.
      * `summary` combines each app's storefronts on the latest day per platform: counts add up and averages are weighted by them.
      */
+    /** One review by `<store>:<review id>`, as `reviews` lists it, or null. */
+    fun review(app: Long, key: String): JsonObject? {
+        val store = key.substringBefore(':'); val id = key.substringAfter(':', "")
+        return db.rows("SELECT app_id appId, store, review_id id, at, rating, title, body, territory, language, version, responded FROM app_reviews WHERE app_id=? AND store=? AND review_id=?", app, store, id)
+            .firstOrNull()?.let { JsonObject(it + ("responded" to JsonPrimitive(it.long("responded") == 1L))) }
+    }
+
     fun reviews(app: Long?): JsonObject {
         val filter = if (app == null) "" else "AND app_id=?"
         fun query(sql: String, since: Any) = if (app == null) db.rows(sql, since) else db.rows(sql, since, app)

@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react"
-import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useQueryClient } from "@tanstack/react-query"
 import { Copy, ExternalLink, LoaderCircle, OctagonAlert, RefreshCw, Sparkles, TriangleAlert, X } from "lucide-react"
 import { api } from "@/lib/api"
 import type { App } from "@/lib/applog"
+import type { AiJob, ReplyResult } from "@/lib/customers"
+import { replyPath, useReviewReply } from "@/lib/queries"
 import { relative } from "@/lib/format"
 import type { Review } from "@/lib/insights"
 import { cn } from "@/lib/utils"
@@ -13,15 +15,7 @@ import { useToast } from "@/components/toaster"
 
 /** Google Play refuses longer replies; App Store Connect takes up to 5,970 characters. */
 export const REPLY_LIMIT: Record<Review["store"], number> = { play: 350, app_store: 5970 }
-export type ReplyResult = { reply: string; language: string; check: string[] }
-export type ReplyJob = {
-  status: "none" | "queued" | "running" | "done" | "failed"
-  job: { id: number; requested: number; started: number; finished: number; error: string } | null
-  analysis: { id: number; generated: number; model: string; result: ReplyResult | null } | null
-  runnerOnline: boolean
-}
 export const reviewKey = (r: Review) => `${r.store}:${r.id}`
-const path = (app: App, r: Review) => `/api/review/reply?app=${app.id}&id=${encodeURIComponent(reviewKey(r))}`
 
 /** Where the owner posts the reply: the app's ratings and reviews in App Store Connect, or the Play Console. */
 export function consoleLink(app: App, r: Review) {
@@ -33,12 +27,11 @@ export function consoleLink(app: App, r: Review) {
  * owner edits it, copies it and posts it in the store's console: the panel holds no store credentials, so it never posts.
  */
 export function ReplyDraft({ app, review, onClose }: { app: App; review: Review; onClose: () => void }) {
-  const client = useQueryClient(), toast = useToast(), key = ["reply", app.id, reviewKey(review)]
-  const query = useQuery({ queryKey: key, queryFn: () => api<ReplyJob>(path(app, review)), refetchInterval: (q) => (q.state.data?.status === "queued" || q.state.data?.status === "running" ? 3000 : false) })
+  const client = useQueryClient(), toast = useToast(), query = useReviewReply(app.id, reviewKey(review))
   const [asking, setAsking] = useState(false), [text, setText] = useState<string | null>(null), asked = useRef(false)
   const draft = async () => {
     setAsking(true)
-    try { client.setQueryData(key, await api<ReplyJob>(path(app, review), { method: "POST" })); setText(null) }
+    try { client.setQueryData(["reply", app.id, reviewKey(review)], await api<AiJob<ReplyResult>>(replyPath(app.id, reviewKey(review)), { method: "POST" })); setText(null) }
     catch (e) { toast(e instanceof Error ? e.message : "Couldn’t ask for a draft.", true) }
     finally { setAsking(false) }
   }

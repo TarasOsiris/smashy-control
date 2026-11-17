@@ -1,8 +1,9 @@
-import { isProduction, liveVersion, markable, NEEDS_OWNER, platformsOf, splitGuide, statusLabel, statusSince, statusTone, STORES, SUBMITTED, TRACKS, type App, type AppsData, type Change, type Purchase, type Release, type ReleaseEvent, type TestGuide } from "./applog"
-import { compareVersions, ISSUE_MIN_PEOPLE, plainVersion, releaseHealth, type Analytics, type Issue, type ReleaseHealth } from "./health"
+import { IN_PROGRESS, isProduction, liveVersion, markable, NEEDS_OWNER, platformsOf, PLATFORMS, splitGuide, statusLabel, statusSince, statusTone, STORES, SUBMITTED, TRACKS, type App, type AppsData, type Change, type Purchase, type Release, type ReleaseEvent, type TestGuide } from "./applog"
+import { compareVersions, ISSUE_MIN_PEOPLE, percentFine, plainVersion, releaseHealth, type Analytics, type Issue, type ReleaseHealth } from "./health"
 import { money, number, plural } from "./format"
 import type { Review } from "./insights"
 import { href } from "./router"
+import { SENTRY_ORG, utcDay } from "./customers"
 
 const DAY = 86400000
 /** A change touches a platform when it is tagged with it, or tagged with nothing (shared code). */
@@ -32,10 +33,17 @@ export type VersionInfo = {
   health: ReleaseHealth | null
 }
 
-/** A newer-numbered version whose store entries all stopped a month before the live release appeared is left behind, not next. */
+/**
+ * A newer-numbered version with no store activity (an entry or a status change) in the month before the live release
+ * appeared was left behind (a build number once used as the version, an old rejected submission), not next. A version
+ * still being prepared, reviewed or rolled out never is, however long it has waited.
+ */
 export const ABANDONED_DAYS = 30
-export function abandoned(entries: Pick<Release, "created">[], live: Pick<Release, "created">) {
-  return entries.length > 0 && Math.max(...entries.map((r) => r.created)) < live.created - ABANDONED_DAYS * DAY
+export function abandoned(entries: Release[], events: Pick<ReleaseEvent, "releaseId" | "at">[], live: Pick<Release, "created">) {
+  if (entries.some((r) => IN_PROGRESS.has(r.status.split(" ")[0]))) return false
+  const ids = new Set(entries.map((r) => r.id))
+  const last = Math.max(...entries.map((r) => r.created), ...events.filter((e) => ids.has(e.releaseId)).map((e) => e.at))
+  return last < live.created - ABANDONED_DAYS * DAY
 }
 
 /** A platform's versions, newest first, from the store imports. */
@@ -48,16 +56,19 @@ export function versionsOf(data: AppsData, app: App, platform: string, analytics
   }
   const live = liveVersion(data, app, platform)
   // Versions left behind (a stray higher number from long ago) go to the end, so the newest real version leads.
-  const left = (v: string) => !!live && compareVersions(v, plainVersion(live.version)) > 0 && abandoned(groups.get(v)!, live)
-  const order = [...groups.keys()].sort((a, b) => Number(left(a)) - Number(left(b)) || compareVersions(b, a))
+  const left = (v: string) => !!live && compareVersions(v, plainVersion(live.version)) > 0 && abandoned(groups.get(v)!, data.events, live)
+  const numeric = [...groups.keys()].sort((a, b) => compareVersions(b, a)), real = numeric.filter((v) => !left(v))
+  const order = [...real, ...numeric.filter(left)]
   const first = (v: string) => Math.min(...groups.get(v)!.map((r) => r.created))
   const changes = data.changes.filter((c) => c.appId === app.id && touches(c, platform))
-  return order.slice(0, limit).map((v, i) => {
-    const previous = order[i + 1] ?? null, start = first(v)
+  return order.slice(0, limit).map((v) => {
+    // The version before is the next lower real one, so a left-behind version never shapes another's commit window
+    // (and gets none itself: its neighbours by number came long after it).
+    const previous = left(v) ? null : real.find((x) => compareVersions(x, v) < 0) ?? null, start = first(v)
     // The oldest known version gets the two months before it, not the whole history.
     const from = previous ? first(previous) : start - 60 * DAY
     const isLive = !!live && plainVersion(live.version) === v
-    const stage: VersionInfo["stage"] = !live ? "unreleased" : isLive ? "live" : compareVersions(v, plainVersion(live.version)) > 0 && !abandoned(groups.get(v)!, live) ? "next" : "older"
+    const stage: VersionInfo["stage"] = !live ? "unreleased" : isLive ? "live" : compareVersions(v, plainVersion(live.version)) > 0 && !left(v) ? "next" : "older"
     // When the live entry reached its live status (its first such event), and which build shipped: Play names it, elsewhere the newest build of the version.
     const went = isLive ? data.events.filter((e) => e.releaseId === live!.id && isProduction(e)).sort((x, y) => x.at - y.at)[0] : undefined
     const builds = groups.get(v)!.filter((r) => r.store === "testflight" || r.store === "direct").sort((x, y) => y.created - x.created)
@@ -151,8 +162,9 @@ export type Kpi = {
   /** Daily values, oldest first, for a small trend line. */
   spark?: number[]
   href?: string; external?: boolean
+  /** For per-platform figures, the platform and version they are about ("iOS 1.11"). */
+  where?: string
 }
-const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10)
 /** Subscription snapshots the purchases import may carry (MRR, active subscriptions and trials), newest day that has them. */
 type Snapshot = Purchase & { mrr?: number | null; actives?: number | null; activeTrials?: number | null }
 export type Rating = { label: string; average: number | null; count: number | null }
@@ -171,7 +183,6 @@ export function relativeChange(now: number, then: number, format: "money" | "num
 export const CRASH_FREE = { good: 0.995, bad: 0.98 }
 export const crashTone = (rate: number): KpiTone => (rate >= CRASH_FREE.good ? "good" : rate >= CRASH_FREE.bad ? "warn" : "bad")
 export const people = (n: number) => (n === 1 ? "1 person" : `${number(n)} people`)
-const PLATFORM_NAME: Record<string, string> = { ios: "iOS", android: "Android", mac: "Mac", windows: "Windows", linux: "Linux", web: "Web" }
 
 /** People active in the app in the last seven days (PostHog's platform totals), with the share per platform. */
 export function weeklyUsers(analytics: Analytics | undefined, app: App) {
@@ -207,7 +218,7 @@ export function playReviewAverage(reviews: Review[] | undefined, app: App) {
   return mine.length ? { average: mine.reduce((n, r) => n + r.rating, 0) / mine.length, count: mine.length } : null
 }
 
-export type KpiExtras = { reviews?: Review[]; risk?: RiskSummary; sentryOrg?: string }
+export type KpiExtras = { reviews?: Review[]; risk?: RiskSummary }
 
 /**
  * How an app is doing at a glance: recurring revenue and subscriptions with their trend, revenue and new subscribers
@@ -236,7 +247,7 @@ export function appKpis(data: AppsData, app: App, analytics?: Analytics, ratings
     kpis.push({ key: "subscriptions", label: "New subscribers, 7 days", value: subs, format: "number", change: relativeChange(subs, subsWas, "number"), delta: subs - subsWas, note: `${sum(week, "trials")} trials started` })
   }
   const users = weeklyUsers(analytics, app)
-  if (users.total) kpis.push({ key: "users", label: "Active users, 7 days", value: users.total, format: "number", note: users.platforms.length > 1 ? users.platforms.map((p) => `${PLATFORM_NAME[p.platform] ?? p.platform} ${p.users}`).join(" · ") : "people who opened the app", spark: dailyUsers(analytics, app, 30, now) })
+  if (users.total) kpis.push({ key: "users", label: "Active users, 7 days", value: users.total, format: "number", note: users.platforms.length > 1 ? users.platforms.map((p) => `${PLATFORMS[p.platform] ?? p.platform} ${p.users}`).join(" · ") : "people who opened the app", spark: dailyUsers(analytics, app, 30, now) })
   const rated = ratings.filter((r) => r.average != null && (r.count ?? 0) > 0).sort((x, y) => (y.count ?? 0) - (x.count ?? 0))[0]
   if (rated) kpis.push({ key: "rating", label: `Rating, ${rated.label}`, value: rated.average, format: "rating", note: `${rated.count} ratings` })
   const play = app.platformKeys.includes("android") ? playReviewAverage(extras.reviews, app) : null
@@ -244,12 +255,12 @@ export function appKpis(data: AppsData, app: App, analytics?: Analytics, ratings
   for (const p of app.platformKeys) {
     const live = liveVersion(data, app, p)
     const crash = live ? releaseHealth(analytics, app.id, [p], live.version)?.crash : null
-    if (crash && crash.rate !== null) kpis.push({ key: `crash-${p}`, label: `Crash-free, ${PLATFORM_NAME[p] ?? p} ${plainVersion(live!.version)}`, value: crash.rate, format: "percent", tone: crashTone(crash.rate), note: crash.before ? `${crash.before.version}: ${(crash.before.rate * 100).toFixed(1)}%` : `${crash.users} users`, href: crash.url || undefined, external: true })
+    if (crash && crash.rate !== null) kpis.push({ key: `crash-${p}`, label: `Crash-free, ${PLATFORMS[p] ?? p} ${plainVersion(live!.version)}`, where: `${PLATFORMS[p] ?? p} ${plainVersion(live!.version)}`, value: crash.rate, format: "percent", tone: crashTone(crash.rate), note: crash.before ? `${crash.before.version}: ${percentFine(crash.before.rate)}` : `${crash.users} users`, href: crash.url || undefined, external: true })
   }
   if (analytics?.issues) {
     const fresh = newIssues(analytics, app, now), crashes = fresh.filter(isCrash), widest = Math.max(0, ...fresh.map((i) => i.users))
     kpis.push({ key: "issues", label: "New issues, 7 days", value: fresh.length, format: "number", note: fresh.length ? `${crashes.length === 1 ? "1 crash" : `${crashes.length} crashes`}, the widest hit ${people(widest)}` : "nothing new in Sentry",
-      tone: crashes.some((i) => i.users >= ISSUE_MIN_PEOPLE) ? "bad" : fresh.length ? "warn" : "good", href: newIssuesLink(analytics, app, extras.sentryOrg ?? "nineva-studios") ?? [...fresh].sort((x, y) => y.users - x.users)[0]?.url, external: true })
+      tone: crashes.some((i) => i.users >= ISSUE_MIN_PEOPLE) ? "bad" : fresh.length ? "warn" : "good", href: newIssuesLink(analytics, app, SENTRY_ORG) ?? [...fresh].sort((x, y) => y.users - x.users)[0]?.url, external: true })
   }
   if (extras.risk) kpis.push({ key: "risk", label: "Customers at risk", value: extras.risk.atRisk, format: "number", tone: extras.risk.atRisk ? "warn" : "good", note: extras.risk.atRisk ? `${money(extras.risk.atRiskMonthly, "USD")} a month at stake` : "no one is about to lapse", href: href("apps", { app: app.slug, tab: "customers", show: "risk" }) })
   return kpis
@@ -266,26 +277,31 @@ const forDays = (ms: number) => { const d = days(ms); return d < 1 ? "since toda
  * What a version still needs before it reaches people: a build testers can install, its changes checked, release notes
  * written and its store submission, with how long the store entry has been in its state.
  */
-export function releaseChecklist(data: AppsData, app: App, v: VersionInfo, now = Date.now()): CheckStep[] {
+export function releaseChecklist(data: AppsData, app: App, v: VersionInfo, now = Date.now(), tested = true): CheckStep[] {
   const steps: CheckStep[] = []
   const builds = v.releases.filter((r) => (r.store === "testflight" && r.status === "VALID") || (r.store === "play" && r.track !== "production") || (r.store === "direct" && r.status !== "published"))
   const build = builds.sort((x, y) => y.created - x.created)[0]
   steps.push(build ? { key: "build", label: "Test build", done: true, detail: buildLabel(build) } : { key: "build", label: "Test build", done: false, detail: v.platform === "android" ? "Not on a Google Play testing track yet" : "No TestFlight build ready to test yet" })
-  const queue = testingQueue(data, app, v.platform, now).filter((i) => i.build && plainVersion(i.build.version) === v.version)
+  // Changes first built in an earlier unreleased version ride along in this one, so they count too.
+  const queue = tested ? testingQueue(data, app, v.platform, now).filter((i) => i.build && compareVersions(plainVersion(i.build.version), v.version) <= 0) : []
   const checked = queue.filter((i) => i.change.marked).length
-  steps.push({ key: "tested", label: "Tested", done: checked === queue.length, detail: queue.length ? `${checked} of ${plural(queue.length, "change")} checked` : "Nothing to check in its builds", tone: checked < queue.length ? "warn" : undefined })
+  if (tested) steps.push({ key: "tested", label: "Tested", done: checked === queue.length, detail: queue.length ? `${checked} of ${plural(queue.length, "change")} checked` : "Nothing to check in its builds", tone: checked < queue.length ? "warn" : undefined })
   const noted = v.releases.find((r) => r.store !== "testflight" && r.notes?.trim())
   steps.push({ key: "notes", label: "What’s new", done: !!noted, detail: noted ? noted.notes.trim().split("\n")[0].replace(/^[•\-*]\s*/, "").slice(0, 80) : "No release notes in the store entry yet" })
   if (v.platform === "android") {
     const production = v.releases.find((r) => r.store === "play" && r.track === "production")
-    steps.push(production ? { key: "store", label: "Google Play", done: true, detail: `${statusLabel(production.status)} ${forDays(now - statusSince(data, production))}`, tone: statusTone(production.status, production) === "bad" ? "bad" : undefined }
+    const halted = statusTone(production?.status ?? "", production) === "bad"
+    steps.push(production ? { key: "store", label: "Google Play", done: !halted, detail: `${statusLabel(production.status)} ${forDays(now - statusSince(data, production))}`, tone: halted ? "bad" : undefined }
       : { key: "store", label: "Google Play", done: false, detail: build ? `On ${TRACKS[build.track] ?? build.track}, not promoted to production` : "Not uploaded" })
   } else {
     const entry = v.releases.find((r) => r.store === "app_store"), direct = v.releases.find((r) => r.store === "direct")
     if (entry) {
       const word = entry.status.split(" ")[0], since = now - statusSince(data, entry)
-      const tone: KpiTone | undefined = statusTone(entry.status, entry) === "bad" || word === "DEVELOPER_REJECTED" ? "bad" : word === "PENDING_DEVELOPER_RELEASE" || (NEEDS_OWNER.has(word) && build && days(since) >= STUCK_DAYS) ? "warn" : undefined
-      steps.push({ key: "store", label: "App Store", done: SUBMITTED.has(word) && word !== "PENDING_DEVELOPER_RELEASE", detail: `${statusLabel(entry.status)} ${forDays(since)}`, tone })
+      // Turned down reads bad; approved and waiting for you, or prepared too long with a build ready, reads as stuck.
+      let tone: KpiTone | undefined
+      if (statusTone(entry.status, entry) === "bad" || word === "DEVELOPER_REJECTED") tone = "bad"
+      else if (word === "PENDING_DEVELOPER_RELEASE" || (NEEDS_OWNER.has(word) && build && days(since) >= STUCK_DAYS)) tone = "warn"
+      steps.push({ key: "store", label: "App Store", done: SUBMITTED.has(word), detail: `${statusLabel(entry.status)} ${forDays(since)}`, tone })
     } else if (!direct) steps.push({ key: "store", label: "App Store", done: false, detail: "No App Store version created yet" })
   }
   return steps

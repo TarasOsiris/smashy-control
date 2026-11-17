@@ -51,15 +51,19 @@ export function readAnalysis(raw: unknown): AnalysisResult {
     gaps: list(r.gaps).map(String).filter(Boolean),
   }
 }
-export type CustomerAnalysis = {
+/** Something Codex writes on the host for the owner (a customer analysis, a review reply draft), as the panel reports it. */
+export type AiJob<R> = {
   /** The newest request: waiting, being written, written or failed. */
   status: "none" | "queued" | "running" | "done" | "failed"
   job: { id: number; requested: number; started: number; finished: number; error: string } | null
-  /** The newest analysis that was written; it stays while a refresh runs or after one fails. */
-  analysis: { id: number; generated: number; model: string; result: AnalysisResult | null } | null
+  /** The newest result that was written; it stays while a refresh runs or after one fails. */
+  analysis: { id: number; generated: number; model: string; result: R | null } | null
   /** Whether the host runner asked for work in the last 90 seconds. */
   runnerOnline: boolean
 }
+export type CustomerAnalysis = AiJob<AnalysisResult>
+/** A reply draft to a store review. */
+export type ReplyResult = { reply: string; language: string; check: string[] }
 export type CustomersData = { customers: Customer[]; links: CustomerLinks }
 export type CustomerData = { customer: Customer; events: CustomerEvent[]; links: CustomerLinks }
 

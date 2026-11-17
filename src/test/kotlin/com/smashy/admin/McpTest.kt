@@ -397,6 +397,11 @@ class McpTest {
             assertEquals(listOf(1L, 1L), listOf(brief.long("atRisk"), brief.long("subscribedNow"))); assertEquals(3.33, brief["atRiskMonthly"]!!.jsonPrimitive.double)
             // A stray higher version from long before the live one (a build number once used as the version) is older, not next.
             log.importReleases(obj("app" to app, "releases" to listOf(obj("key" to "asc:39", "platform" to "ios", "store" to "app_store", "status" to "READY_FOR_DISTRIBUTION", "version" to "39", "at" to now - 230 * 24 * hour))))
+            // Release notes stay when an import didn't read them, and clear when the store has none any more.
+            fun notes() = log.releases(app).first { it.str("version") == "1.12" && it.str("store") == "app_store" }.str("notes")
+            fun next(vararg extra: Pair<String, Any?>) = log.importReleases(obj("app" to app, "releases" to listOf(obj("key" to "asc:1.12", "platform" to "ios", "store" to "app_store", "status" to "PREPARE_FOR_SUBMISSION", "version" to "1.12", "at" to now - hour, *extra))))
+            next("notes" to "Faster export"); next(); assertEquals("Faster export", notes())
+            next("notes" to ""); assertEquals("", notes())
             val newest = call("get_version", obj("app" to "captions-bro", "platform" to "ios"))
             assertEquals("1.12", newest.str("version"))
             assertEquals(listOf("1.12" to "next", "1.11" to "live", "39" to "older"), newest["versions"]!!.jsonArray.map { it.jsonObject.str("version") to it.jsonObject.str("stage") })

@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { api } from "./api"
 import type { App, AppsData, Change, CustomerEvent, Purchase, Release, ReleaseEvent } from "./applog"
-import type { CustomerAnalysis, CustomerData, CustomersData } from "./customers"
+import type { AiJob, AnalysisResult, CustomerData, CustomersData, ReplyResult } from "./customers"
 import type { Analytics } from "./health"
 import type { AdsData, ReviewsData } from "./insights"
 import type { CustomerSummary } from "./portfolio"
@@ -31,9 +31,9 @@ export function useAppsData() {
         api<{ apps: App[]; platforms: string[]; imports: Record<string, number> }>("/api/apps"),
         api<{ changes: Change[] }>("/api/changes?limit=1500"),
         api<{ releases: Release[]; events: ReleaseEvent[] }>("/api/releases?limit=1500"),
-        api<{ purchases: Purchase[]; customers?: CustomerEvent[] }>("/api/purchases"),
+        api<{ purchases: Purchase[]; customers?: CustomerEvent[]; renewals?: AppsData["renewals"] }>("/api/purchases"),
       ])
-      return { apps: apps.apps, platforms: apps.platforms, imports: apps.imports ?? {}, changes: changes.changes, releases: releases.releases, events: releases.events, purchases: purchases.purchases, customers: purchases.customers ?? [] }
+      return { apps: apps.apps, platforms: apps.platforms, imports: apps.imports ?? {}, changes: changes.changes, releases: releases.releases, events: releases.events, purchases: purchases.purchases, customers: purchases.customers ?? [], renewals: purchases.renewals }
     },
   })
 }
@@ -51,13 +51,15 @@ export function useCustomerSummary(enabled = true) {
 export function useCustomers(app: number, enabled = true) {
   return useQuery({ queryKey: ["customers", app], enabled, refetchInterval: 300000, queryFn: () => api<CustomersData>(`/api/customers?app=${app}`) })
 }
-/** The customer's latest AI analysis; checked every few seconds while Codex writes it. */
-export function useCustomerAnalysis(app: number, id: string) {
-  return useQuery({
-    queryKey: ["analysis", app, id], queryFn: () => api<CustomerAnalysis>(`/api/customer/analysis?app=${app}&id=${encodeURIComponent(id)}`),
-    refetchInterval: (q) => (q.state.data?.status === "queued" || q.state.data?.status === "running" ? 3000 : false),
-  })
+/** A Codex job's latest state; checked every few seconds while Codex writes it. */
+function useAiJob<R>(queryKey: unknown[], path: string) {
+  return useQuery({ queryKey, queryFn: () => api<AiJob<R>>(path), refetchInterval: (q) => (q.state.data?.status === "queued" || q.state.data?.status === "running" ? 3000 : false) })
 }
+/** The customer's latest AI analysis. */
+export const useCustomerAnalysis = (app: number, id: string) => useAiJob<AnalysisResult>(["analysis", app, id], `/api/customer/analysis?app=${app}&id=${encodeURIComponent(id)}`)
+/** The latest reply draft to a review; `key` is `<store>:<review id>`. */
+export const replyPath = (app: number, key: string) => `/api/review/reply?app=${app}&id=${encodeURIComponent(key)}`
+export const useReviewReply = (app: number, key: string) => useAiJob<ReplyResult>(["reply", app, key], replyPath(app, key))
 export function useCustomer(app: number, id: string | null) {
   return useQuery({ queryKey: ["customer", app, id], enabled: !!id, queryFn: () => api<CustomerData>(`/api/customer?app=${app}&id=${encodeURIComponent(id ?? "")}`) })
 }

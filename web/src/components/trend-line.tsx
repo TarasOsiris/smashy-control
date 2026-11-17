@@ -9,7 +9,7 @@ export function TrendLine({ values, className, label }: { values: number[]; clas
   // Nothing to show for too few days, or a line that stayed at zero.
   if (points.length < 3 || points.every((v) => v === 0)) return null
   const w = 64, h = 20, pad = 2
-  const min = Math.min(...points), max = Math.max(...points), span = max - min || 1
+  const min = Math.min(...points), max = Math.max(...points), span = max - min
   const x = (i: number) => pad + (i / (points.length - 1)) * (w - 2 * pad)
   const y = (v: number) => (max === min ? h / 2 : h - pad - ((v - min) / span) * (h - 2 * pad))
   const d = points.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(" ")

@@ -113,6 +113,11 @@ class AnalysisTest {
         val reply = obj("reply" to "Danke! Exporte, die bei 99 % hingen, laufen jetzt durch: bitte aktualisiere die App.", "language" to "German", "check" to listOf("Make sure the fix is live"))
         http.post("/internal/ai/finish") { header("X-Host-Token", token); contentType(ContentType.Application.Json); setBody(obj("id" to job.long("id"), "result" to obj("language" to "German")).toString()) }
         assertEquals("failed", http.get("/api/review/reply?app=$app&id=$id") { page(session) }.json().str("status"))
+        // Google Play refuses replies over 350 characters, so a longer one fails rather than becoming a draft.
+        http.post("/api/review/reply?app=$app&id=$id") { page(session) }
+        val long = http.get("/internal/ai/next?wait=0") { header("X-Host-Token", token) }.json()
+        http.post("/internal/ai/finish") { header("X-Host-Token", token); contentType(ContentType.Application.Json); setBody(obj("id" to long.long("id"), "result" to obj("reply" to "x".repeat(351))).toString()) }
+        assertEquals("Codex wrote 351 characters; the store takes 350. Try again.", http.get("/api/review/reply?app=$app&id=$id") { page(session) }.json()["job"]!!.jsonObject.str("error"))
         http.post("/api/review/reply?app=$app&id=$id") { page(session) }
         val again = http.get("/internal/ai/next?wait=0") { header("X-Host-Token", token) }.json()
         http.post("/internal/ai/finish") { header("X-Host-Token", token); contentType(ContentType.Application.Json); setBody(obj("id" to again.long("id"), "result" to reply, "model" to "gpt-test").toString()) }

@@ -24,7 +24,11 @@ export type ReleaseEvent = { id: number; releaseId: number; at: number; status: 
 export type Purchase = { appId: number; day: string; currency: string; revenue: number; transactions: number; subscriptions: number; trials: number; refunds: number; expired: number; cancellations: number | null; incomplete: number }
 /** One thing that happened to a RevenueCat customer: a trial, payment, renewal, cancellation, expiry, ... */
 export type CustomerEvent = { id: number; appId: number; at: number; kind: string; project: string; customer: string; product: string; period: string; store: string; country: string; usd: number; amount: number; currency: string }
-export type AppsData = { apps: App[]; platforms: string[]; imports: Record<string, number>; changes: Change[]; releases: Release[]; events: ReleaseEvent[]; purchases: Purchase[]; customers: CustomerEvent[] }
+export type AppsData = {
+  apps: App[]; platforms: string[]; imports: Record<string, number>; changes: Change[]; releases: Release[]; events: ReleaseEvent[]; purchases: Purchase[]; customers: CustomerEvent[]
+  /** Renewals per app over the last 90 days, counted on the server (the customer event feed is capped). */
+  renewals?: { appId: number; count: number }[]
+}
 
 export const PLATFORMS: Record<string, string> = { ios: "iOS", mac: "Mac", android: "Android", windows: "Windows", linux: "Linux", web: "Web" }
 export const PLATFORM_ORDER = Object.keys(PLATFORMS)
@@ -59,15 +63,22 @@ export function statusTone(status: string, release?: { store: string; track: str
   return "neutral"
 }
 
-/** When a store entry reached the status it has now: its first dated event with that status, else when it was first seen. */
+/**
+ * When a store entry last moved into the status it has now: the first event of the latest run of that status (a version
+ * rejected, resubmitted and rejected again counts from the second rejection), else when it was first seen.
+ */
 export function statusSince(data: Pick<AppsData, "events">, r: Release) {
-  const went = data.events.filter((e) => e.releaseId === r.id && e.status === r.status).sort((x, y) => x.at - y.at)[0]
-  return went ? went.at : r.created
+  const events = data.events.filter((e) => e.releaseId === r.id).sort((x, y) => y.at - x.at)
+  let since: number | null = null
+  for (const e of events) { if (e.status !== r.status) break; since = e.at }
+  return since ?? r.created
 }
-/** App Store states that leave nothing for the owner to do but wait (or release, once approved). */
-export const SUBMITTED = new Set(["WAITING_FOR_REVIEW", "IN_REVIEW", "PENDING_DEVELOPER_RELEASE", "PENDING_APPLE_RELEASE", "ACCEPTED", "PROCESSING_FOR_DISTRIBUTION"])
-/** App Store states the owner has to act on: still being prepared, or turned down. */
-export const NEEDS_OWNER = new Set(["PREPARE_FOR_SUBMISSION", "READY_FOR_REVIEW", "DEVELOPER_REJECTED", "REJECTED", "METADATA_REJECTED", "INVALID_BINARY", "PENDING_DEVELOPER_RELEASE"])
+/** App Store states that leave nothing for the owner to do but wait. */
+export const SUBMITTED = new Set(["WAITING_FOR_REVIEW", "IN_REVIEW", "PENDING_APPLE_RELEASE", "ACCEPTED", "PROCESSING_FOR_DISTRIBUTION"])
+/** App Store states the owner has to act on: still being prepared, turned down, or approved and waiting to be released. */
+export const NEEDS_OWNER = new Set(["PREPARE_FOR_SUBMISSION", "READY_FOR_REVIEW", "WAITING_FOR_EXPORT_COMPLIANCE", "DEVELOPER_REJECTED", "REJECTED", "METADATA_REJECTED", "INVALID_BINARY", "PENDING_DEVELOPER_RELEASE"])
+/** Store states of a version still on its way: being prepared, reviewed, released or rolled out. */
+export const IN_PROGRESS = new Set([...SUBMITTED, "PREPARE_FOR_SUBMISSION", "READY_FOR_REVIEW", "WAITING_FOR_EXPORT_COMPLIANCE", "PENDING_DEVELOPER_RELEASE", "inProgress", "draft", "halted"])
 
 export const platformsOf = (c: Pick<Change, "platforms">) => String(c.platforms || "").split(",").filter(Boolean)
 export const changeDay = (c: Pick<Change, "day" | "at">) => c.day || localDay(c.at)

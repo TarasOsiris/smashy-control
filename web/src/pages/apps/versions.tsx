@@ -28,11 +28,10 @@ function figure(k: Kpi) {
   if (k.format === "rating") return `${k.value.toFixed(1)} ★`
   return number(k.value)
 }
+/** "$12.30", "3": the size of a difference. */
+const amount = (delta: number, format: Kpi["format"]) => (format === "money" ? money(Math.abs(delta), "USD") : number(Math.abs(Math.round(delta))))
 /** "+$12.30", "−$90", "+3": the plain difference, signed. */
-export function signedDelta(delta: number, format: Kpi["format"]) {
-  const sign = delta > 0 ? "+" : delta < 0 ? "−" : ""
-  return sign + (format === "money" ? money(Math.abs(delta), "USD") : number(Math.abs(Math.round(delta))))
-}
+export const signedDelta = (delta: number, format: Kpi["format"]) => (delta > 0 ? "+" : delta < 0 ? "−" : "") + amount(delta, format)
 export const TONE_TEXT: Record<KpiTone, string> = { good: "text-emerald-700 dark:text-emerald-300", warn: "text-amber-700 dark:text-amber-300", bad: "text-destructive" }
 
 /** Up or down, by a percentage when the earlier figure was large enough, otherwise by the plain difference. */
@@ -43,7 +42,7 @@ export function ChangeTag({ change, delta, format }: { change?: number | null; d
   return (
     <span className={cn("kpi-change inline-flex items-center font-medium tabular-nums", tint)}>
       {direction > 0 ? <ArrowUp className="size-3" aria-hidden /> : direction < 0 ? <ArrowDown className="size-3" aria-hidden /> : null}
-      {change != null ? `${Math.abs(Math.round(change * 100))}%` : signedDelta(Math.abs(delta!), format).replace(/^\+/, "")}
+      {change != null ? `${Math.abs(Math.round(change * 100))}%` : amount(delta!, format)}
       {change != null && delta != null && <span className="ml-1 font-normal text-muted-foreground">({signedDelta(delta, format)})</span>}
     </span>
   )
@@ -252,15 +251,16 @@ const FOLD_AFTER = 6
 function useMarkMany() {
   const client = useQueryClient(), toast = useToast()
   return useMutation({
-    mutationFn: async (ids: number[]) => { for (const id of ids) await api(`/api/changes/${id}`, { method: "POST", body: { marked: true } }) },
+    mutationFn: (ids: number[]) => Promise.all(ids.map((id) => api(`/api/changes/${id}`, { method: "POST", body: { marked: true } }))),
     onMutate: (ids) => { const set = new Set(ids); client.setQueryData<AppsData>(["apps"], (d) => d && { ...d, changes: d.changes.map((c) => (set.has(c.id) ? { ...c, marked: true } : c)) }) },
     onSuccess: (_, ids) => toast(`Marked ${plural(ids.length, "change")} checked.`),
     onError: (e) => { toast(e.message, true); void client.invalidateQueries({ queryKey: ["apps"] }) },
   })
 }
 
-function TestGroup({ build, items }: { build: Release | null; items: TestItem[] }) {
-  const markMany = useMarkMany(), open = items.filter((i) => !i.change.marked)
+/** One build's changes; `all` is the whole group, so its count stays true while checked changes are hidden. */
+function TestGroup({ build, items, all }: { build: Release | null; items: TestItem[]; all: TestItem[] }) {
+  const markMany = useMarkMany(), open = all.filter((i) => !i.change.marked)
   // Changes with a testing guide lead; the rest fold away in a long group, since they say less about what to try.
   const guided = items.filter((i) => i.guide), unguided = items.filter((i) => !i.guide)
   const fold = items.length > FOLD_AFTER && guided.length > 0 && unguided.length > 0
@@ -269,7 +269,7 @@ function TestGroup({ build, items }: { build: Release | null; items: TestItem[] 
       <h3 className="mb-2 flex flex-wrap items-center gap-2 text-sm font-semibold">
         {build ? <Package className="size-4 text-muted-foreground" /> : <FlaskConical className="size-4 text-muted-foreground" />}
         {build ? <>In {buildLabel(build)} <PlatformChip platform={build.platform} /><span className="font-normal text-muted-foreground">{time(build.created)}</span></> : "Not in a build yet"}
-        <span className="font-normal text-muted-foreground">· {items.length - open.length} of {items.length} checked</span>
+        <span className="font-normal text-muted-foreground">· {all.length - open.length} of {all.length} checked</span>
         {open.length > 1 && <Button size="sm" variant="outline" className="ml-auto" disabled={markMany.isPending} onClick={() => markMany.mutate(open.map((i) => i.change.id))}><CheckCheck />Mark all {open.length} checked</Button>}
       </h3>
       <ul className="grid gap-2">{(fold ? guided : [...guided, ...unguided]).map((item) => <TestRow key={item.change.id} item={item} />)}</ul>
@@ -293,14 +293,15 @@ function TestGroup({ build, items }: { build: Release | null; items: TestItem[] 
 export function TestingTab({ app, data }: { app: App; data: AppsData }) {
   const [platform, setPlatform] = useParam<string>("platform", "all", ["all", ...app.platformKeys])
   const all = testingQueue(data, app, platform), groups = byBuild(all)
-  const buildKeys = groups.map((g) => (g.build ? String(g.build.id) : "none"))
+  const groupKey = (g: { build: Release | null }) => (g.build ? String(g.build.id) : "none")
+  const buildKeys = groups.map(groupKey)
   const [build, setBuild] = useParam<string>("build", "all", ["all", ...buildKeys])
   const [hide, setHide] = useParam<"checked" | "">("hide", "", ["checked", ""])
   const keys = platform === "all" ? app.platformKeys : [platform]
   const cuts = keys.map((p) => ({ platform: p, cut: productionCut(data, app, p) }))
-  const chosen = groups.filter((g) => build === "all" || (g.build ? String(g.build.id) : "none") === build)
+  const chosen = groups.filter((g) => build === "all" || groupKey(g) === build)
   const items = chosen.flatMap((g) => g.items), checked = items.filter((i) => i.change.marked).length
-  const shown = chosen.map((g) => ({ ...g, items: hide ? g.items.filter((i) => !i.change.marked) : g.items })).filter((g) => g.items.length)
+  const shown = chosen.map((g) => ({ ...g, all: g.items, items: hide ? g.items.filter((i) => !i.change.marked) : g.items })).filter((g) => g.items.length)
   return (
     <div className="testing-tab grid gap-4">
       <div className="flex flex-wrap items-center gap-2">
@@ -315,7 +316,7 @@ export function TestingTab({ app, data }: { app: App; data: AppsData }) {
             <SelectTrigger size="sm" aria-label="Build"><Package className="text-muted-foreground" /><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="all">Every build</SelectItem>
-              {groups.map((g) => <SelectItem key={g.build?.id ?? "none"} value={g.build ? String(g.build.id) : "none"}>{g.build ? `${buildLabel(g.build)} · ${PLATFORMS[g.build.platform] ?? g.build.platform}` : "Not in a build yet"} ({g.items.filter((i) => !i.change.marked).length} to check)</SelectItem>)}
+              {groups.map((g) => <SelectItem key={groupKey(g)} value={groupKey(g)}>{g.build ? `${buildLabel(g.build)} · ${PLATFORMS[g.build.platform] ?? g.build.platform}` : "Not in a build yet"} ({g.items.filter((i) => !i.change.marked).length} to check)</SelectItem>)}
             </SelectContent>
           </Select>
         )}
@@ -339,7 +340,7 @@ export function TestingTab({ app, data }: { app: App; data: AppsData }) {
       {!shown.length ? (
         <Empty className="border"><EmptyHeader><EmptyTitle>{items.length ? "Everything here is checked" : "Nothing to test"}</EmptyTitle>
           <EmptyDescription>{items.length ? "Turn off “Hide checked” to see the checked changes." : `Every change with something to check is already in production${platform === "all" ? "" : ` on ${PLATFORMS[platform] ?? platform}`}.`}</EmptyDescription></EmptyHeader></Empty>
-      ) : shown.map((g) => <TestGroup key={g.build?.id ?? "none"} build={g.build} items={g.items} />)}
+      ) : shown.map((g) => <TestGroup key={g.build?.id ?? "none"} build={g.build} items={g.items} all={g.all} />)}
     </div>
   )
 }

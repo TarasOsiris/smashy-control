@@ -61,6 +61,8 @@ class Analyses(private val db: Store, private val context: (app: JsonObject, cus
             "check" to texts("What the owner should check or change before posting, one short phrase each (a promised fix, a feature you were unsure of); empty when nothing is."),
         )
         val kinds = setOf("customer", "review")
+        /** The most characters a reply to the review `<store>:<id>` may have. */
+        fun replyLimit(key: String) = if (key.startsWith("play:")) PLAY_REPLY_LIMIT else APP_STORE_REPLY_LIMIT
     }
 
     /** When the host runner last asked for work; the page says when it seems to be gone. */
@@ -170,8 +172,7 @@ class Analyses(private val db: Store, private val context: (app: JsonObject, cus
     fun replyPrompt(app: Long, key: String): String {
         val a = apps().firstOrNull { it.long("id") == app } ?: throw NoSuchElementException("App not found.")
         val data = (reviewContext ?: throw IllegalStateException("Review replies are not set up."))(a, key)
-        val review = data["review"]!!.jsonObject; val play = review.str("store") == "play"
-        val limit = if (play) PLAY_REPLY_LIMIT else APP_STORE_REPLY_LIMIT
+        val review = data["review"]!!.jsonObject; val play = review.str("store") == "play"; val limit = replyLimit(key)
         return """
             |You write for the owner of ${a.str("name")}, an indie app, a public reply to one ${if (play) "Google Play" else "App Store"} review. The reply appears under the review for everyone to read.
             |
@@ -202,15 +203,23 @@ class Analyses(private val db: Store, private val context: (app: JsonObject, cus
         val now = System.currentTimeMillis()
         val result = body["result"] as? JsonObject
         val row = db.rows("SELECT app_id, customer, kind FROM customer_analyses WHERE id=? AND status='running'", id).firstOrNull() ?: throw NoSuchElementException("No running analysis $id.")
-        val valid = result != null && if (row.str("kind") == "review") (result["reply"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.let { it.isNotBlank() && it.length <= APP_STORE_REPLY_LIMIT } == true
+        val review = row.str("kind") == "review"
+        val reply = (result?.get("reply") as? JsonPrimitive)?.takeIf { it.isString }?.content
+        // Stores count characters, not UTF-16 units: an emoji is one.
+        val length = reply?.let { it.codePointCount(0, it.length) } ?: 0; val limit = replyLimit(row.str("customer")); val tooLong = review && length > limit
+        val valid = result != null && if (review) !reply.isNullOrBlank() && !tooLong
             else listOf("headline", "summary").all { (result[it] as? JsonPrimitive)?.isString == true } && result["sections"] is JsonArray && result["outlook"] is JsonObject
-        val error = body.str("error").take(500).ifEmpty { if (valid) "" else "Codex answered in an unexpected shape. Try again." }
+        val error = body.str("error").take(500).ifEmpty { when {
+            valid -> ""
+            tooLong -> "Codex wrote $length characters; the store takes $limit. Try again."
+            else -> "Codex answered in an unexpected shape. Try again."
+        } }
         db.atomic {
             db.execute("UPDATE customer_analyses SET status=?, result=?, error=?, model=?, finished=? WHERE id=?",
                 if (valid && error.isEmpty()) "done" else "failed", if (valid && error.isEmpty()) result.toString().take(100_000) else null, error, body.str("model").take(80), now, id)
+            val subject = arrayOf<Any>(row.long("app_id"), row.str("customer"), row.str("kind"))
             db.execute("DELETE FROM customer_analyses WHERE app_id=? AND customer=? AND kind=? AND id NOT IN (SELECT id FROM customer_analyses WHERE app_id=? AND customer=? AND kind=? ORDER BY id DESC LIMIT $KEEP) " +
-                "AND id IS NOT (SELECT MAX(id) FROM customer_analyses WHERE app_id=? AND customer=? AND kind=? AND status='done')",
-                row.long("app_id"), row.str("customer"), row.str("kind"), row.long("app_id"), row.str("customer"), row.str("kind"), row.long("app_id"), row.str("customer"), row.str("kind"))
+                "AND id IS NOT (SELECT MAX(id) FROM customer_analyses WHERE app_id=? AND customer=? AND kind=? AND status='done')", *subject, *subject, *subject)
         }
     }
 }
@@ -221,21 +230,21 @@ class Analyses(private val db: Store, private val context: (app: JsonObject, cus
  */
 fun reviewContext(log: AppLog, insights: Insights, app: JsonObject, key: String): JsonObject {
     val id = app.long("id")
-    val review = insights.reviews(id).list("reviews").firstOrNull { "${it.str("store")}:${it.str("id")}" == key } ?: throw NoSuchElementException("Review not found.")
+    val review = insights.review(id, key) ?: throw NoSuchElementException("Review not found.")
     val changes = log.changes(id, 600).filter { it.long("at") >= review.long("at") - 60 * DAY && it.str("type") in setOf("feature", "fix", "perf", "design") }.take(60)
-        .map { o("at" to LocalDate.ofEpochDay(it.long("at") / DAY).toString(), "type" to it.str("type"), "title" to it.str("title").take(200), "platforms" to it.str("platforms")) }
+        .map { o("at" to utcDay(it.long("at")), "type" to it.str("type"), "title" to it.str("title").take(200), "platforms" to it.str("platforms")) }
     val notes = log.releases(id).filter { it.str("notes").isNotBlank() }.take(6)
         .map { o("version" to it.str("version"), "platform" to it.str("platform"), "store" to it.str("store"), "status" to it.str("status"), "notes" to it.str("notes").take(800)) }
     return obj("app" to o("name" to app.str("name"), "website" to app.str("website"), "platforms" to app["platformKeys"]),
         "review" to o("store" to review.str("store"), "stars" to review.long("rating"), "title" to review.str("title"), "text" to review.str("body"), "country" to review.str("territory"), "language" to review.str("language"),
-            "version" to review.str("version"), "date" to LocalDate.ofEpochDay(review.long("at") / DAY).toString()),
+            "version" to review.str("version"), "date" to utcDay(review.long("at"))),
         "changes" to JsonArray(changes), "releaseNotes" to JsonArray(notes))
 }
 
 /** Paths only the host runner calls, from inside the container. */
 internal val hostPaths = setOf("/internal/ai/next", "/internal/ai/finish")
 
-fun Route.analysisRoutes(analyses: Analyses, log: AppLog, db: Store, insights: Insights? = null) {
+fun Route.analysisRoutes(analyses: Analyses, log: AppLog, db: Store, insights: Insights) {
     fun ApplicationCall.app(): Long = request.queryParameters["app"]?.toLongOrNull() ?: throw IllegalArgumentException("Choose an app.")
     fun ApplicationCall.customer(): String = request.queryParameters["id"]?.takeIf { it.isNotBlank() && it.length <= 200 } ?: throw IllegalArgumentException("Choose a customer.")
     /**
@@ -261,7 +270,7 @@ fun Route.analysisRoutes(analyses: Analyses, log: AppLog, db: Store, insights: I
     post("/api/review/reply") {
         val app = call.app(); val review = call.review()
         // 404 for a review the panel doesn't have.
-        insights?.reviews(app)?.list("reviews")?.firstOrNull { "${it.str("store")}:${it.str("id")}" == review } ?: throw NoSuchElementException("Review not found.")
+        insights.review(app, review) ?: throw NoSuchElementException("Review not found.")
         val job = analyses.request(app, review, "review")
         db.audit(call.actor(db), "review:$app:${review.takeLast(16)}", "ai-reply", "requested")
         call.json(job)

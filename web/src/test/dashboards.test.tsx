@@ -61,9 +61,35 @@ describe("versions on their way", () => {
   const live = release(2, { platform: "mac", store: "app_store", version: "4.28", status: "READY_FOR_DISTRIBUTION", created: now - 8 * D })
   const next = release(3, { platform: "mac", version: "4.29", build: "171", created: now - 4 * D })
 
-  it("treats a long-abandoned higher version as older and lists it last", () => {
-    const versions = versionsOf(data({ releases: [live, stray, next] }), mac, "mac")
-    expect(versions.map((v) => [v.version, v.stage])).toEqual([["4.29", "next"], ["4.28", "live"], ["39", "older"]])
+  it("treats a long-abandoned higher version as older and lists it last, without it shaping another's changes", () => {
+    const oldest = release(9, { platform: "mac", version: "4.27", build: "160", created: now - 40 * D })
+    const versions = versionsOf(data({ releases: [live, stray, next, oldest] }), mac, "mac")
+    expect(versions.map((v) => [v.version, v.stage, v.previous])).toEqual([["4.29", "next", "4.28"], ["4.28", "live", "4.27"], ["4.27", "older", null], ["39", "older", null]])
+    // An old submission that was turned down is left behind too...
+    const rejected = { ...stray, status: "REJECTED" }
+    expect(versionsOf(data({ releases: [live, rejected] }), mac, "mac").map((v) => [v.version, v.stage])).toEqual([["4.28", "live"], ["39", "older"]])
+    // ...unless it moved lately, and a version still in preparation is next however old its entry is.
+    expect(versionsOf(data({ releases: [live, rejected], events: [event(1, rejected, now - D)] }), mac, "mac")[0]).toMatchObject({ version: "39", stage: "next" })
+    expect(versionsOf(data({ releases: [live, { ...stray, status: "PREPARE_FOR_SUBMISSION" }] }), mac, "mac")[0]).toMatchObject({ version: "39", stage: "next" })
+  })
+
+  it("dates a store state from when the entry last entered it", () => {
+    const entry = release(4, { platform: "mac", store: "app_store", version: "4.29", status: "PREPARE_FOR_SUBMISSION", created: now - 20 * D })
+    const went = (id: number, status: string, ago: number) => ({ ...event(id, entry, now - ago * D), status })
+    const d = data({ releases: [live, next, entry], events: [went(1, "PREPARE_FOR_SUBMISSION", 20), went(2, "WAITING_FOR_REVIEW", 10), went(3, "DEVELOPER_REJECTED", 9), went(4, "PREPARE_FOR_SUBMISSION", 1)] })
+    expect(releaseChecklist(d, mac, versionsOf(d, mac, "mac")[0], now).find((s) => s.key === "store")).toMatchObject({ detail: "Preparing for submission for 1 day", tone: undefined })
+  })
+
+  it("counts changes first built in an earlier unreleased version, and never calls a halted rollout done", () => {
+    const droid = { ...app, platformKeys: ["android"] } as App
+    const prod = release(1, { platform: "android", store: "play", track: "production", version: "1.0", build: "10", status: "completed", created: now - 30 * D })
+    const b11 = release(2, { platform: "android", store: "play", track: "internal", version: "1.1", build: "11", status: "completed", created: now - 10 * D })
+    const b12 = release(3, { platform: "android", store: "play", track: "internal", version: "1.2", build: "12", status: "completed", created: now - 2 * D })
+    const d = data({ releases: [prod, b11, b12], changes: [change(1, 12 * D, { platforms: "android" }), change(2, 3 * D, { platforms: "android", marked: true })] })
+    expect(releaseChecklist(d, droid, versionsOf(d, droid, "android")[0], now).find((s) => s.key === "tested")).toMatchObject({ done: false, detail: "1 of 2 changes checked" })
+    const halted = release(4, { platform: "android", store: "play", track: "production", version: "1.2", build: "12", status: "halted", created: now - D })
+    const h = data({ releases: [prod, b12, halted] })
+    expect(releaseChecklist(h, droid, versionsOf(h, droid, "android").find((v) => v.version === "1.2")!, now).find((s) => s.key === "store")).toMatchObject({ done: false, tone: "bad" })
   })
 
   it("checks the next version's build, testing, release notes and App Store state, and calls a long preparation stuck", () => {
@@ -95,7 +121,8 @@ describe("apps overview", () => {
     const analytics = { versions: [], days: [], crashFree: [{ appId: 1, platform: "android", version: "0.1.18", release: "", sessions: 900, users: 129, crashFreeUsers: 0.938, crashFreeSessions: 0.99, newIssues: 6, url: "" }],
       issues: [issue("ESC", { substatus: "escalating", firstSeen: now - 20 * D, users: 21 }), issue("SMALL", { users: 2 }), issue("FIXED", { status: "resolved", users: 40 })] } as unknown as Analytics
     const reviews = [{ appId: 1, store: "play", rating: 1, responded: false, at: now - D }, { appId: 1, store: "play", rating: 2, responded: true, at: now - D }] as Review[]
-    const items = attention(d, [app], analytics, reviews, [{ appId: 1, customers: 9, paying: 5, subscribedNow: 3, inTrial: 0, atRisk: 18, atRiskMonthly: 60.63 }], now)
+    const summaries = appSummaries(d, [app], analytics, undefined, [{ appId: 1, customers: 9, paying: 5, subscribedNow: 3, inTrial: 0, atRisk: 18, atRiskMonthly: 60.63 }], now)
+    const items = attention(d, summaries, analytics, reviews, now)
     expect(items.map((i) => [i.kind, i.tone, i.text])).toEqual([
       ["issue", "bad", "Error escalating: Issue ESC"],
       ["crash", "bad", "Only 93.8% of people crash-free on Android 0.1.18"],
@@ -105,14 +132,14 @@ describe("apps overview", () => {
       ["reviews", "warn", "1 unhappy review without a reply"],
     ])
     expect(items.find((i) => i.kind === "release")).toMatchObject({ detail: "TestFlight 1.12 (329) is ready", href: "#apps?app=captions-bro&tab=versions&platform=ios" })
-    expect(attention(data({}), [app], undefined, [], undefined, now)).toEqual([])
+    expect(attention(data({}), appSummaries(data({}), [app], undefined, undefined, undefined, now), undefined, [], now)).toEqual([])
   })
 
   it("adds up recurring revenue, revenue and customers at risk across apps", () => {
     const other = { ...app, id: 2, slug: "screenshot-bro" } as App
     const d = data({ apps: [app, other], purchases: [purchase(0, 60, { mrr: 150 }), purchase(30, 0, { mrr: 100 }), purchase(9, 30), { ...purchase(0, 40, { mrr: 50 }), appId: 2 }] as AppsData["purchases"] })
     const rows = appSummaries(d, [app, other], undefined, undefined, [{ appId: 1, customers: 1, paying: 1, subscribedNow: 1, inTrial: 0, atRisk: 2, atRiskMonthly: 7.5 }], now)
-    expect(totals(rows)).toMatchObject({ mrr: 200, mrrDelta: 50, mrrChange: 0.5, revenue: 100, revenueDelta: 70, atRisk: 2, atRiskMonthly: 7.5, hasRisk: true })
+    expect(totals(rows)).toMatchObject({ mrr: 200, mrrDelta: 50, mrrChange: 0.5, revenue: 100, revenueDelta: 70, atRisk: 2, atRiskMonthly: 7.5 })
   })
 })
 
@@ -120,7 +147,7 @@ describe("funnel", () => {
   it("follows people from the paywall to renewals and returns what ads paid back", () => {
     const d = data({
       purchases: [purchase(3, 10, { trials: 4, subscriptions: 2, newCustomers: 100, trialConversions: 1, completedTrials: 3, refunds: 1 }), purchase(120, 99, { trials: 50 })] as AppsData["purchases"],
-      customers: [{ id: 1, appId: 1, at: now - D, kind: "renewal" }, { id: 2, appId: 1, at: now - 200 * D, kind: "renewal" }] as AppsData["customers"],
+      renewals: [{ appId: 1, count: 1 }, { appId: 2, count: 40 }],
     })
     const analytics = { versions: [{ appId: 1, platform: "ios", version: "", users: 2260, weekUsers: 0, firstSeen: 0, lastSeen: 0, events: { $paywall: [3000, 1949], $purchase: [80, 70] } }], days: [] } as unknown as Analytics
     const ads = { since: "2026-10-01", currency: "USD", campaigns: [{ spend: 50, revenue: 75, trials: 6, paying: 3 }] } as unknown as AdsData
@@ -129,6 +156,8 @@ describe("funnel", () => {
       subscriptions: { newCustomers: 100, trials: 4, completedTrials: 3, trialConversions: 1, newPaid: 2, renewals: 1, refunds: 1 },
       ads: { since: "2026-10-01", spend: 50, currency: "USD", revenue: 75, trials: 6, paying: 3, roas: 1.5 },
     })
+    // Without the server's count, renewals are unknown rather than zero.
+    expect(funnel({ ...d, renewals: undefined }, app, analytics, undefined, now).subscriptions?.renewals).toBeNull()
   })
 })
 
@@ -162,6 +191,8 @@ describe("testing tab", () => {
     await user.click(screen.getByRole("button", { name: /Hide checked/ }))
     expect(location.hash).toContain("hide=checked")
     expect(document.querySelector('[data-test="12"]')).toBeNull()
+    // Group counts still cover the checked changes they hide.
+    expect([...document.querySelectorAll(".test-group h3")].map((h) => h.textContent?.match(/\d+ of \d+ checked/)?.[0])).toContain("1 of 3 checked")
     await user.click(screen.getByRole("button", { name: /Mark all 2 checked/ }))
     await waitFor(() => expect(calls.filter((c) => c.method === "POST" && /^\/api\/changes\/(11|14)$/.test(c.path)).map((c) => c.body)).toEqual([{ marked: true }, { marked: true }]))
     expect(await screen.findByText("Everything here is checked")).toBeInTheDocument()

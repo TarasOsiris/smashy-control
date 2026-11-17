@@ -266,6 +266,7 @@ class Alerts(private val db: Store, private val log: AppLog, private val notifie
     }
     private fun count(n: Long, one: String, many: String = one + "s") = "$n ${if (n == 1L) one else many}"
     private fun price(amount: Double, currency: String) = String.format(Locale.ROOT, "%.2f", amount).let { when (currency.uppercase()) { "USD", "" -> "$$it"; "EUR" -> "€$it"; "GBP" -> "£$it"; else -> "$it ${currency.uppercase()}" } }
-    private fun change(now: Double, before: Double) = if (before <= 0) "" else ((now - before) / before * 100).roundToLong().let { if (it > 0) ", up $it%" else if (it < 0) ", down ${-it}%" else ", flat" }
+    // A percentage of a small figure misleads ($90 → $0 reads "down 100%"), so small weeks show only both amounts.
+    private fun change(now: Double, before: Double) = if (before < MIN_CHANGE_BASE_USD) "" else ((now - before) / before * 100).roundToLong().let { if (it > 0) ", up $it%" else if (it < 0) ", down ${-it}%" else ", flat" }
     private fun ago(ms: Long) = (ms / 60_000).let { m -> if (m < 120) count(m, "minute") else if (m < 48 * 60) count(m / 60, "hour") else count(m / 1440, "day") }
 }

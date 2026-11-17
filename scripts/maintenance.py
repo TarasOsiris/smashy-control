@@ -209,19 +209,18 @@ def asc_token(config):
  import jwt
  now=int(time.time())
  return jwt.encode({'iss':config['issuer_id'],'iat':now,'exp':now+1200,'aud':'appstoreconnect-v1'},pathlib.Path(config['key_path']).expanduser().read_text(),algorithm='ES256',headers={'kid':config['key_id'],'typ':'JWT'})
-WHATS_NEW_STATES={'PREPARE_FOR_SUBMISSION','READY_FOR_REVIEW','WAITING_FOR_REVIEW','IN_REVIEW','DEVELOPER_REJECTED','REJECTED','METADATA_REJECTED','INVALID_BINARY','PENDING_DEVELOPER_RELEASE','PENDING_APPLE_RELEASE','ACCEPTED','PROCESSING_FOR_DISTRIBUTION'}
+WHATS_NEW_STATES={'PREPARE_FOR_SUBMISSION','READY_FOR_REVIEW','WAITING_FOR_EXPORT_COMPLIANCE','WAITING_FOR_REVIEW','IN_REVIEW','DEVELOPER_REJECTED','REJECTED','METADATA_REJECTED','INVALID_BINARY','PENDING_DEVELOPER_RELEASE','PENDING_APPLE_RELEASE','ACCEPTED','PROCESSING_FOR_DISTRIBUTION'}
+def pick_notes(notes):
+ """Release notes by language: US English, then any English, then the first written."""
+ for pick in [notes.get('en-US')]+[v for k,v in notes.items() if k.startswith('en')]+list(notes.values()):
+  if pick:return pick[:4000]
+ return ''
 def whats_new(localizations):
- """A version's release notes: the English (US, then any English) localization's "What's New", else the first written one."""
- notes={(l.get('attributes') or {}).get('locale') or '':((l.get('attributes') or {}).get('whatsNew') or '').strip() for l in localizations}
- for pick in [notes.get('en-US')]+[v for k,v in notes.items() if k.startswith('en')]+list(notes.values()):
-  if pick:return pick[:4000]
- return ''
+ """A version's App Store "What's New"."""
+ return pick_notes({(l.get('attributes') or {}).get('locale') or '':((l.get('attributes') or {}).get('whatsNew') or '').strip() for l in localizations})
 def play_notes(release):
- """A Play release's notes: the en-US text, then any English, then the first."""
- notes={n.get('language') or '':(n.get('text') or '').strip() for n in release.get('releaseNotes') or []}
- for pick in [notes.get('en-US')]+[v for k,v in notes.items() if k.startswith('en')]+list(notes.values()):
-  if pick:return pick[:4000]
- return ''
+ """A Play release's notes."""
+ return pick_notes({n.get('language') or '':(n.get('text') or '').strip() for n in release.get('releaseNotes') or []})
 def asc_releases(config,asc):
  """App Store versions (with their review state) and recent TestFlight builds of one App Store Connect app."""
  token=asc_token(config)

@@ -2,11 +2,11 @@ import { ChevronRight, Filter, Megaphone, Smartphone, Wallet } from "lucide-reac
 import type { App } from "@/lib/applog"
 import { money, number } from "@/lib/format"
 import { funnel, FUNNEL_DAYS, shareOf } from "@/lib/funnel"
+import { percent } from "@/lib/health"
 import { useAds, useAnalytics, useAppsData } from "@/lib/queries"
 
 type Step = { label: string; value: number | null; share?: number | null; of?: string; display?: string }
 
-const pct = (r: number) => `${(r * 100).toFixed(r < 0.1 ? 1 : 0)}%`
 
 /** One line of steps, each with its share of the step before and a bar scaled to the line's first step. */
 function Steps({ title, icon: Icon, steps, note }: { title: string; icon: typeof Filter; steps: Step[]; note?: string }) {
@@ -21,7 +21,7 @@ function Steps({ title, icon: Icon, steps, note }: { title: string; icon: typeof
             <div className="min-w-0 flex-1 rounded-md border bg-background px-2.5 py-2">
               <div className="truncate text-xs text-muted-foreground" title={s.label}>{s.label}</div>
               <div className="text-lg font-semibold tabular-nums">{s.display ?? (s.value === null ? "—" : number(s.value))}</div>
-              <div className="truncate text-xs text-muted-foreground">{s.share != null ? <><b className="font-medium text-foreground">{pct(s.share)}</b> {s.of}</> : s.of ?? " "}</div>
+              <div className="truncate text-xs text-muted-foreground">{s.share != null ? <><b className="font-medium text-foreground">{percent(s.share)}</b> {s.of}</> : s.of ?? " "}</div>
               <div aria-hidden className="mt-1.5 h-1 overflow-hidden rounded-full bg-muted"><div className="h-full rounded-full bg-sky-600 dark:bg-sky-400" style={{ width: `${Math.round(((s.value ?? 0) / top) * 100)}%` }} /></div>
             </div>
           </li>
@@ -56,7 +56,7 @@ export function FunnelSection({ app }: { app: App }) {
         {s && (
           <Steps title="Subscriptions (RevenueCat)" icon={Wallet} steps={[
             ...(s.newCustomers !== null ? [{ label: "New customers", value: s.newCustomers }] : []),
-            { label: "Trials started", value: s.trials, share: s.newCustomers ? shareOf(s.trials, s.newCustomers) : null, of: s.newCustomers ? "of new customers" : undefined },
+            { label: "Trials started", value: s.trials, share: shareOf(s.trials, s.newCustomers), of: s.newCustomers ? "of new customers" : undefined },
             ...(s.trialConversions !== null ? [{ label: "Trials converted", value: s.trialConversions, share: shareOf(s.trialConversions, s.completedTrials), of: s.completedTrials ? `of ${number(s.completedTrials)} finished trials` : undefined }] : []),
             { label: "New paid subscriptions", value: s.newPaid },
             { label: "Renewals", value: s.renewals },
@@ -66,7 +66,7 @@ export function FunnelSection({ app }: { app: App }) {
           <Steps title={`Apple Ads (since ${f.ads.since})`} icon={Megaphone} steps={[
             { label: "Spent", value: f.ads.spend, display: money(f.ads.spend, f.ads.currency) },
             { label: "Trials from ads", value: f.ads.trials },
-            { label: "Paying customers", value: f.ads.paying, share: shareOf(f.ads.paying, f.ads.trials), of: "of trials" },
+            { label: "Paying customers", value: f.ads.paying },
             { label: "They paid", value: f.ads.revenue, display: money(f.ads.revenue, "USD") },
             { label: "Return on ad spend", value: null, display: f.ads.roas !== null ? `${f.ads.roas.toFixed(2)}×` : "—", of: f.ads.roas !== null ? (f.ads.roas >= 1 ? "paid back" : "not paid back yet") : `spend is in ${f.ads.currency}` },
           ]} note="Revenue is what the customers the ads brought paid so far, before store fees, so the return grows as they renew." />

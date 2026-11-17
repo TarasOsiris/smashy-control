@@ -144,7 +144,7 @@ class AlertsTest {
             assertTrue(digest.size >= 2, "a digest over the limit is split"); assertTrue(digest.all { it.length <= Alerts.MAX_MESSAGE })
             assertTrue(digest.all { it.startsWith("Captions Bro") }, "apps with nothing to report send nothing")
             val text = digest.joinToString("\n")
-            for (part in listOf("Captions Bro · week of 9–15 Nov (the week before in brackets)", "Revenue \$73.50 (\$56.00), up 31%", "New paid subscriptions 14 (7) · trials 35 (28) · refunds 1 (0)",
+            for (part in listOf("Captions Bro · week of 9–15 Nov (the week before in brackets)", "Revenue \$73.50 (\$56.00)\nNew paid", "New paid subscriptions 14 (7) · trials 35 (28) · refunds 1 (0)",
                 "Changes 5 (1): Fix 3 · Feature 2", "Store releases 1 · TestFlight builds 1:", "• iOS 1.12 on the App Store, Tue 10 Nov", "New crashes and errors 12 (0):", "• and 2 more",
                 "https://admin.test/#apps?app=captions-bro", "Captions Bro digest, continued")) assertContains(text, part)
             assertFalse("1.11" in text, "baseline releases are history")
@@ -152,7 +152,7 @@ class AlertsTest {
             assertEquals(digest.size, f.bot.sent.size)
             f.now = monday(2026, 11, 23, 8); f.run()
             assertTrue(f.bot.sent.size > digest.size); assertTrue(f.bot.sent[digest.size].startsWith("Captions Bro · week of 16–22 Nov"))
-            assertContains(f.bot.sent[digest.size], "Revenue \$0.00 (\$73.50), down 100%")
+            assertContains(f.bot.sent[digest.size], "Revenue \$0.00 (\$73.50)\n")
             assertEquals(listOf("Weekly digest · 6–12 Jan: no revenue, changes, releases or crashes in any app.\nhttps://admin.test/#apps"), f.alerts.weekly(LocalDate.of(2020, 1, 13)))
         }
     }

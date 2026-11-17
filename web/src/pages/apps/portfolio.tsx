@@ -2,9 +2,8 @@ import { useState } from "react"
 import { Bug, CircleCheck, CircleDollarSign, ExternalLink, MessageSquareWarning, Rocket, ShieldAlert, TriangleAlert, type LucideIcon } from "lucide-react"
 import { PLATFORMS, liveVersion, type App, type AppsData } from "@/lib/applog"
 import { money, number } from "@/lib/format"
-import type { Analytics } from "@/lib/health"
-import type { ReviewsData } from "@/lib/insights"
-import { appSummaries, attention, totals, type Attention, type CustomerSummary } from "@/lib/portfolio"
+import { percentFine } from "@/lib/health"
+import { totals, type AppSummary, type Attention } from "@/lib/portfolio"
 import { href } from "@/lib/router"
 import { cn } from "@/lib/utils"
 import type { Kpi } from "@/lib/versions"
@@ -13,16 +12,17 @@ import { AppIcon } from "@/components/app-icon"
 import { TrendLine } from "@/components/trend-line"
 import { ChangeTag, TONE_TEXT } from "./versions"
 
-function percent(k: Kpi) { return `${(k.value! * 100).toFixed(k.value! >= 0.9995 ? 0 : 1)}%` }
+const CELL = "px-3 py-2 text-right tabular-nums"
+const Dash = () => <span className="text-muted-foreground">—</span>
 
-/** A figure cell: the value, how it moved and its trend, or a dash when the app has no such figure. */
-function Figure({ k, money: isMoney, trend, className }: { k?: Kpi; money?: boolean; trend?: boolean; className?: string }) {
-  if (!k || k.value === null) return <td className={cn("px-3 py-2 text-right text-muted-foreground", className)}>—</td>
+/** A money cell: the value, how it moved and its trend, or a dash when the app has no such figure. */
+function Figure({ k }: { k?: Kpi }) {
+  if (!k || k.value === null) return <td className={CELL}><Dash /></td>
   return (
-    <td className={cn("px-3 py-2 text-right tabular-nums", className)}>
+    <td className={CELL}>
       <div className="flex items-center justify-end gap-2">
-        {trend && k.spark && <TrendLine values={k.spark} className="hidden md:block" />}
-        <span className="font-medium">{isMoney ? money(k.value, "USD") : number(k.value)}</span>
+        {k.spark && <TrendLine values={k.spark} className="hidden md:block" />}
+        <span className="font-medium">{money(k.value, "USD")}</span>
       </div>
       {(k.change != null || k.delta != null) && <div className="text-xs"><ChangeTag change={k.change} delta={k.delta} format={k.format} /></div>}
     </td>
@@ -30,8 +30,8 @@ function Figure({ k, money: isMoney, trend, className }: { k?: Kpi; money?: bool
 }
 
 /** One row per app with the figures its page leads with, and the studio's totals underneath. */
-export function Portfolio({ data, apps, analytics, reviews, risk }: { data: AppsData; apps: App[]; analytics?: Analytics; reviews?: ReviewsData; risk?: CustomerSummary[] }) {
-  const rows = appSummaries(data, apps, analytics, reviews, risk), all = totals(rows), showRisk = !!risk
+export function Portfolio({ data, rows, showRisk }: { data: AppsData; rows: AppSummary[]; showRisk: boolean }) {
+  const all = totals(rows)
   if (!rows.length) return null
   const head = "px-3 py-2 text-right font-medium whitespace-nowrap"
   return (
@@ -68,22 +68,22 @@ export function Portfolio({ data, apps, analytics, reviews, risk }: { data: Apps
                     </span>
                   </a>
                 </th>
-                <Figure k={kpis.mrr} money trend />
-                <Figure k={kpis.revenue} money trend />
-                <td className="px-3 py-2 text-right tabular-nums">{kpis.actives?.value != null ? <span className="font-medium">{number(kpis.actives.value)}</span> : <span className="text-muted-foreground">—</span>}</td>
-                <td className="px-3 py-2 text-right tabular-nums">{kpis.users ? <span className="font-medium" title={kpis.users.note}>{number(kpis.users.value)}</span> : <span className="text-muted-foreground">—</span>}</td>
-                <td className="px-3 py-2 text-right tabular-nums">{rating?.value != null ? <span className="whitespace-nowrap" title={`${rating.label}: ${rating.note}`}><span className="font-medium">{rating.value.toFixed(1)}</span> <span className="text-amber-500">★</span></span> : <span className="text-muted-foreground">—</span>}</td>
-                <td className="px-3 py-2 text-right tabular-nums">
-                  {crash ? <a href={crash.href} target="_blank" rel="noopener noreferrer" title={crash.label} className={cn("font-medium hover:underline", crash.tone && TONE_TEXT[crash.tone])}>{percent(crash)}</a> : <span className="text-muted-foreground">—</span>}
-                  {crash && <div className="text-xs whitespace-nowrap text-muted-foreground">{crash.label.replace("Crash-free, ", "")}</div>}
+                <Figure k={kpis.mrr} />
+                <Figure k={kpis.revenue} />
+                <td className={CELL}>{kpis.actives?.value != null ? <span className="font-medium">{number(kpis.actives.value)}</span> : <Dash />}</td>
+                <td className={CELL}>{kpis.users ? <span className="font-medium" title={kpis.users.note}>{number(kpis.users.value)}</span> : <Dash />}</td>
+                <td className={CELL}>{rating?.value != null ? <span className="whitespace-nowrap" title={`${rating.label}: ${rating.note}`}><span className="font-medium">{rating.value.toFixed(1)}</span> <span className="text-amber-500">★</span></span> : <Dash />}</td>
+                <td className={CELL}>
+                  {crash ? <a href={crash.href} target="_blank" rel="noopener noreferrer" title={crash.label} className={cn("font-medium hover:underline", crash.tone && TONE_TEXT[crash.tone])}>{percentFine(crash.value!)}</a> : <Dash />}
+                  {crash && <div className="text-xs whitespace-nowrap text-muted-foreground">{crash.where}</div>}
                 </td>
-                <td className="px-3 py-2 text-right tabular-nums">
-                  {kpis.issues ? <a href={kpis.issues.href} target="_blank" rel="noopener noreferrer" className={cn("font-medium hover:underline", kpis.issues.tone && kpis.issues.tone !== "good" && TONE_TEXT[kpis.issues.tone])}>{number(kpis.issues.value)}</a> : <span className="text-muted-foreground">—</span>}
+                <td className={CELL}>
+                  {kpis.issues ? <a href={kpis.issues.href} target="_blank" rel="noopener noreferrer" className={cn("font-medium hover:underline", kpis.issues.tone && kpis.issues.tone !== "good" && TONE_TEXT[kpis.issues.tone])}>{number(kpis.issues.value)}</a> : <Dash />}
                 </td>
-                <td className="px-3 py-2 text-right tabular-nums"><a href={href("apps", { app: app.slug, tab: "testing" })} className={cn("font-medium hover:underline", !toTest && "text-muted-foreground")}>{number(toTest)}</a></td>
+                <td className={CELL}><a href={href("apps", { app: app.slug, tab: "testing" })} className={cn("font-medium hover:underline", !toTest && "text-muted-foreground")}>{number(toTest)}</a></td>
                 {showRisk && (
-                  <td className="px-3 py-2 text-right tabular-nums">
-                    {own ? <a href={href("apps", { app: app.slug, tab: "customers", show: "risk" })} className={cn("font-medium hover:underline", own.atRisk ? TONE_TEXT.warn : "text-muted-foreground")}>{number(own.atRisk)}</a> : <span className="text-muted-foreground">—</span>}
+                  <td className={CELL}>
+                    {own ? <a href={href("apps", { app: app.slug, tab: "customers", show: "risk" })} className={cn("font-medium hover:underline", own.atRisk ? TONE_TEXT.warn : "text-muted-foreground")}>{number(own.atRisk)}</a> : <Dash />}
                     {!!own?.atRisk && <div className="text-xs text-muted-foreground">{money(own.atRiskMonthly, "USD")}/mo</div>}
                   </td>
                 )}
@@ -95,14 +95,14 @@ export function Portfolio({ data, apps, analytics, reviews, risk }: { data: Apps
           <tfoot className="portfolio-totals border-t bg-muted/30 font-medium">
             <tr>
               <th scope="row" className="sticky left-0 z-10 bg-muted px-3 py-2 text-left">All apps</th>
-              <td className="px-3 py-2 text-right tabular-nums">{money(all.mrr, "USD")}<div className="text-xs font-normal"><ChangeTag change={all.mrrChange} delta={all.mrrDelta} format="money" /></div></td>
-              <td className="px-3 py-2 text-right tabular-nums">{money(all.revenue, "USD")}<div className="text-xs font-normal"><ChangeTag change={all.revenueChange} delta={all.revenueDelta} format="money" /></div></td>
-              <td className="px-3 py-2 text-right tabular-nums">{number(all.actives)}</td>
-              <td className="px-3 py-2 text-right tabular-nums">{number(all.users)}</td>
+              <td className={CELL}>{money(all.mrr, "USD")}<div className="text-xs font-normal"><ChangeTag change={all.mrrChange} delta={all.mrrDelta} format="money" /></div></td>
+              <td className={CELL}>{money(all.revenue, "USD")}<div className="text-xs font-normal"><ChangeTag change={all.revenueChange} delta={all.revenueDelta} format="money" /></div></td>
+              <td className={CELL}>{number(all.actives)}</td>
+              <td className={CELL}>{number(all.users)}</td>
               <td />
               <td />
-              <td className="px-3 py-2 text-right tabular-nums">{number(all.issues)}</td>
-              <td className="px-3 py-2 text-right tabular-nums">{number(all.toTest)}</td>
+              <td className={CELL}>{number(all.issues)}</td>
+              <td className={CELL}>{number(all.toTest)}</td>
               {showRisk && <td className="px-3 py-2 text-right tabular-nums">{number(all.atRisk)}<div className="text-xs font-normal text-muted-foreground">{money(all.atRiskMonthly, "USD")}/mo</div></td>}
             </tr>
           </tfoot>
@@ -117,9 +117,8 @@ const KIND_ICON: Record<Attention["kind"], LucideIcon> = { issue: Bug, crash: Sh
 const FIRST = 6
 
 /** What needs the owner now across the apps, worst first. */
-export function NeedsAttention({ data, apps, analytics, reviews, risk }: { data: AppsData; apps: App[]; analytics?: Analytics; reviews?: ReviewsData; risk?: CustomerSummary[] }) {
+export function NeedsAttention({ items, apps }: { items: Attention[]; apps: App[] }) {
   const [all, setAll] = useState(false)
-  const items = attention(data, apps, analytics, reviews?.reviews, risk)
   const byId = new Map(apps.map((a) => [a.id, a]))
   if (!items.length) return (
     <p className="needs-attention mb-6 flex items-center gap-2 rounded-lg border bg-card px-4 py-3 text-sm text-muted-foreground"><CircleCheck className="size-4 text-emerald-600 dark:text-emerald-400" />Nothing needs you right now: no new crashes, stuck releases, lapsing customers or unanswered unhappy reviews.</p>
