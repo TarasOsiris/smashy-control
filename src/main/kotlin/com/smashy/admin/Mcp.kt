@@ -511,9 +511,11 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         val mine = releases.filter { it.str("platform") == platform }
         val live = liveRelease(releases, platform) ?: return null
         val version = Health.plainVersion(live.str("version")); val same = mine.filter { Health.plainVersion(it.str("version")) == version }
-        // Google Play lists a release's version codes ("28,29"): each shipped code was built when it first appeared on any track.
-        val plays = same.filter { it.str("store") == "play" }
-        val at = if (live.str("store") == "play") codes(live).mapNotNull { code -> plays.filter { code in codes(it) }.minOfOrNull { it.long("created") } }.maxOrNull() ?: plays.minOfOrNull { it.long("created") }
+        // Google Play lists a release's version codes ("28,29"), unique across the app: each shipped code was built when it first
+        // appeared on any track, under any version name (an older code kept in the release dates from its own version).
+        val plays = mine.filter { it.str("store") == "play" }
+        val at = if (live.str("store") == "play") codes(live).mapNotNull { code -> plays.filter { code in codes(it) }.minOfOrNull { it.long("created") } }.maxOrNull()
+                ?: same.filter { it.str("store") == "play" }.minOfOrNull { it.long("created") }
             else same.filter { it.str("store") in setOf("testflight", "direct") }.maxOfOrNull { it.long("created") }
         return live to (at ?: live.long("created"))
     }

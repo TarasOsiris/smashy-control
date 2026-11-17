@@ -342,6 +342,12 @@ describe("production cut", () => {
     const live = release(2, { platform: "android", store: "play", track: "production", version: "0.1.20", build: "29", status: "completed", created: now - D })
     expect(productionCut(data({ releases: [internal, live] }), app, "android")?.at).toBe(now - 5 * D)
   })
+
+  it("takes the newest first sighting of the codes production lists, an older code dating from its own version", () => {
+    const play = (id: number, track: string, version: string, build: string, ago: number) => release(id, { platform: "android", store: "play", track, version, build, status: "completed", created: now - ago * D })
+    const releases = [play(1, "internal", "0.1.19", "28", 20), play(2, "internal", "0.1.20", "29", 3), play(3, "production", "0.1.20", "28,29", 1)]
+    expect(productionCut(data({ releases }), app, "android")?.at).toBe(now - 3 * D)
+  })
 })
 
 describe("testing risk ranking", () => {

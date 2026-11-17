@@ -93,26 +93,27 @@ export function buildLabel(r: Release) {
   return `${where} ${plainVersion(r.version) || r.version}${r.build ? ` (${r.build})` : ""}`
 }
 
+/** A release's build codes: Google Play lists several ("28,29"), the other stores one. */
+const buildCodes = (r: Release) => r.build.split(",").map((c) => c.trim()).filter(Boolean)
 /**
  * Where a platform's production stands: the release live in its store and when the build that shipped was made. Changes
  * made after that are not in production yet, so they are what testers check. The shipped build is the newest TestFlight
- * (or direct-download) build of the live version, or for Google Play the first sighting of the production build number;
+ * (or direct-download) build of the live version, or for Google Play the newest of the production codes' first sightings;
  * without one, when the store entry appeared.
  */
-/** A release's build codes: Google Play lists several ("28,29"), the other stores one. */
-const buildCodes = (r: Release) => r.build.split(",").map((c) => c.trim()).filter(Boolean)
 export type ProductionCut = { platform: string; release: Release; version: string; at: number }
 export function productionCut(data: AppsData, app: App, platform: string): ProductionCut | null {
   const live = liveVersion(data, app, platform)
   if (!live) return null
   const version = plainVersion(live.version)
-  const same = data.releases.filter((r) => r.appId === app.id && r.platform === platform && plainVersion(r.version) === version)
+  const mine = data.releases.filter((r) => r.appId === app.id && r.platform === platform), same = mine.filter((r) => plainVersion(r.version) === version)
   let at = live.created
-  // Google Play lists a release's version codes ("28,29"): each shipped code was built when it first appeared on any track.
+  // Google Play lists a release's version codes ("28,29"), unique across the app: each shipped code was built when it first
+  // appeared on any track, under any version name (an older code kept in the release dates from its own version).
   if (live.store === "play") {
-    const plays = same.filter((r) => r.store === "play")
+    const plays = mine.filter((r) => r.store === "play")
     const firsts = buildCodes(live).map((code) => Math.min(...plays.filter((r) => buildCodes(r).includes(code)).map((r) => r.created))).filter(Number.isFinite)
-    const t = firsts.length ? Math.max(...firsts) : Math.min(...plays.map((r) => r.created))
+    const t = firsts.length ? Math.max(...firsts) : Math.min(...same.filter((r) => r.store === "play").map((r) => r.created))
     if (Number.isFinite(t)) at = t
   }
   else { const builds = same.filter((r) => r.store === "testflight" || r.store === "direct"); if (builds.length) at = Math.max(...builds.map((r) => r.created)) }
