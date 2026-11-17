@@ -85,8 +85,12 @@ class Analyses(private val db: Store, private val apps: () -> List<JsonObject>, 
     /** When the host runner last asked for work; the page says when it seems to be gone. */
     @Volatile private var polled = 0L
 
-    /** What a kind of job asks Codex (from the subject's data), the answer's shape, and why an answer can't be kept (null when it can). */
-    private class Kind(val noun: String, val schema: JsonObject, val prompt: (app: JsonObject, subject: String, data: JsonObject) -> String, val reject: (subject: String, result: JsonObject) -> String?)
+    /**
+     * What a kind of job asks Codex (from the subject's data), the answer's shape, what the job remembers of what it sent
+     * (`sent`), and why an answer can't be kept (null when it can).
+     */
+    private class Kind(val noun: String, val schema: JsonObject, val prompt: (app: JsonObject, subject: String, data: JsonObject) -> String,
+                       val sent: (data: JsonObject) -> String = { "" }, val reject: (subject: String, result: JsonObject, sent: String) -> String?)
     private val shapeError = "Codex answered in an unexpected shape. Try again."
     private fun string(result: JsonObject, key: String) = (result[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
     /** Why a text the store takes can't be kept: missing, or longer than the store's limit (stores count characters, not UTF-16 units: an emoji is one). */
@@ -96,19 +100,31 @@ class Analyses(private val db: Store, private val apps: () -> List<JsonObject>, 
         return if (length > limit) "Codex wrote $length characters; the store takes $limit. Try again." else null
     }
     private val kinds: Map<String, Kind> = mapOf(
-        "customer" to Kind("customer", schema, ::prompt) { _, r -> if (listOf("headline", "summary").all { string(r, it) != null } && r["sections"] is JsonArray && r["outlook"] is JsonObject) null else shapeError },
-        "review" to Kind("review", replySchema, ::replyPrompt) { key, r -> storeText(r, "reply", replyLimit(key)) },
-        "notes" to Kind("version", notesSchema, ::notesPrompt) { subject, r -> storeText(r, "notes", notesLimit(subject)) },
-        "triage" to Kind("testing queue", triageSchema, ::triagePrompt) { _, r ->
-            val list = r["changes"] as? JsonArray
-            if (list != null && list.all { c -> (c as? JsonObject)?.let { (it["id"] as? JsonPrimitive)?.longOrNull != null && string(it, "risk") in risks } == true }) null else shapeError },
+        "customer" to Kind("customer", schema, ::prompt) { _, r, _ -> if (listOf("headline", "summary").all { string(r, it) != null } && r["sections"] is JsonArray && r["outlook"] is JsonObject) null else shapeError },
+        "review" to Kind("review", replySchema, ::replyPrompt) { key, r, _ -> storeText(r, "reply", replyLimit(key)) },
+        "notes" to Kind("version", notesSchema, ::notesPrompt) { subject, r, _ -> storeText(r, "notes", notesLimit(subject)) },
+        // Every change sent, ranked exactly once: one left out would sort below the ranked ones whatever its risk.
+        "triage" to Kind("testing queue", triageSchema, ::triagePrompt, sent = { d -> JsonArray(d["changes"]!!.jsonArray.map { it.jsonObject["id"]!! }).toString() }) { _, r, sent ->
+            val ids = (r["changes"] as? JsonArray)?.map { c -> (c as? JsonObject)?.takeIf { string(it, "risk") in risks }?.let { (it["id"] as? JsonPrimitive)?.longOrNull } }
+            // A job claimed before jobs remembered what they sent can only be checked for its shape.
+            val expected = sent.takeIf { it.isNotEmpty() }?.let { Json.parseToJsonElement(it).jsonArray.map { id -> id.jsonPrimitive.long }.toSet() }
+            when {
+                ids == null || null in ids -> shapeError
+                expected == null -> if (ids.isEmpty()) shapeError else null
+                ids.size != ids.toSet().size || !expected.containsAll(ids.filterNotNull()) -> "Codex ranked changes twice or ones it wasn't given. Try again."
+                ids.size != expected.size -> "Codex ranked ${ids.size} of the ${expected.size} changes. Try again."
+                else -> null
+            } },
     )
 
     init {
+        require(kinds.keys.containsAll(contexts.keys)) { "Unknown kinds: ${contexts.keys - kinds.keys}" }
         db.execute("CREATE TABLE IF NOT EXISTS customer_analyses(id INTEGER PRIMARY KEY AUTOINCREMENT, app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, customer TEXT NOT NULL, " +
             "status TEXT NOT NULL, result TEXT, error TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', requested INTEGER NOT NULL, started INTEGER NOT NULL DEFAULT 0, finished INTEGER NOT NULL DEFAULT 0)")
         db.execute("CREATE INDEX IF NOT EXISTS customer_analyses_customer ON customer_analyses(app_id, customer, id)")
-        if ("kind" !in db.rows("PRAGMA table_info(customer_analyses)").map { it.str("name") }) db.execute("ALTER TABLE customer_analyses ADD COLUMN kind TEXT NOT NULL DEFAULT 'customer'")
+        val columns = db.rows("PRAGMA table_info(customer_analyses)").map { it.str("name") }
+        if ("kind" !in columns) db.execute("ALTER TABLE customer_analyses ADD COLUMN kind TEXT NOT NULL DEFAULT 'customer'")
+        if ("sent" !in columns) db.execute("ALTER TABLE customer_analyses ADD COLUMN sent TEXT NOT NULL DEFAULT ''")
         // The host proves itself with this token as well as by calling from inside the container.
         if (db.setting("host_token") == null) db.setting("host_token", randomToken())
     }
@@ -134,7 +150,7 @@ class Analyses(private val db: Store, private val apps: () -> List<JsonObject>, 
 
     /** Queue a job, or return the one already waiting or running for this customer (or review). */
     fun request(app: Long, customer: String, kind: String = "customer"): JsonObject = db.atomic {
-        require(kind in kinds && kind in contexts) { "Unknown kind." }
+        require(kind in contexts) { "Unknown kind." }
         expire()
         db.rows("SELECT id FROM customer_analyses WHERE app_id=? AND customer=? AND kind=? AND status IN ('queued','running')", app, customer, kind).firstOrNull()?.let { return@atomic latest(app, customer, kind) }
         require(db.rows("SELECT COUNT(*) n FROM customer_analyses WHERE status IN ('queued','running')").single().long("n") < QUEUE_LIMIT) { "Codex already has $QUEUE_LIMIT jobs to write. Try again in a few minutes." }
@@ -157,7 +173,8 @@ class Analyses(private val db: Store, private val apps: () -> List<JsonObject>, 
                 val kind = kinds.getValue(job.str("kind")); val subject = job.str("customer")
                 val prompt = runCatching {
                     val a = apps().firstOrNull { it.long("id") == job.long("app_id") } ?: throw NoSuchElementException("App not found.")
-                    kind.prompt(a, subject, contexts.getValue(job.str("kind"))(a, subject))
+                    val data = contexts.getValue(job.str("kind"))(a, subject)
+                    kind.prompt(a, subject, data).also { db.execute("UPDATE customer_analyses SET sent=? WHERE id=?", kind.sent(data), job.long("id")) }
                 }.getOrElse { e ->
                     finish(job.long("id"), obj("error" to "The ${kind.noun} could not be read (${e.message ?: e.javaClass.simpleName})."))
                     null
@@ -238,9 +255,9 @@ class Analyses(private val db: Store, private val apps: () -> List<JsonObject>, 
      * notice since the platform's production release (up to the version's newest build) and earlier notes for their tone.
      */
     private fun notesPrompt(a: JsonObject, subject: String, data: JsonObject): String {
-        val limit = notesLimit(subject); val play = subject.startsWith("android:")
+        val limit = notesLimit(subject); val play = subject.startsWith("android:"); val store = data.str("store")
         return """
-            |You write the release notes ("What's New") of ${a.str("name")} ${data.str("version")}, an indie app, for ${if (play) "Google Play" else "the App Store"}. People read them on the store page and in their updates list.
+            |You write the release notes ("What's New") of ${a.str("name")} ${data.str("version")}, an indie app, for ${if (store == "direct download") "its direct download's update window" else "the $store"}. People read them ${if (store == "direct download") "when the app offers the update" else "on the store page and in their updates list"}.
             |
             |Write the notes:
             |- in English, for the people who use the app, not developers: say what they can now do or what works better, never how it was built;
@@ -267,7 +284,7 @@ class Analyses(private val db: Store, private val apps: () -> List<JsonObject>, 
         val changes = data["changes"] as? JsonArray
         require(!changes.isNullOrEmpty()) { "nothing is waiting to be tested" }
         return """
-            |You help the owner of ${a.str("name")}, an indie app, decide what to test before the next release. Below are the ${changes.size} changes made since each platform's production release that nobody has checked yet. There is time to test only some of them.
+            |You help the owner of ${a.str("name")}, an indie app, decide what to test before the next release. Below are ${if (data.long("open") > changes.size) "the newest ${changes.size} of the ${data.long("open")}" else "the ${changes.size}"} changes made since each platform's production release that nobody has checked yet. There is time to test only some of them.
             |
             |Rank every change by the harm it could do if it shipped broken:
             |- high: it touches what people pay for or rely on: purchases, subscriptions and the paywall, saving or losing their data, exporting or sharing, sign-in, the first run, or it fixes a crash in a common path; or it changes code many features share;
@@ -289,9 +306,9 @@ class Analyses(private val db: Store, private val apps: () -> List<JsonObject>, 
     fun finish(id: Long, body: JsonObject) {
         val now = System.currentTimeMillis()
         val result = body["result"] as? JsonObject
-        val row = db.rows("SELECT app_id, customer, kind FROM customer_analyses WHERE id=? AND status='running'", id).firstOrNull() ?: throw NoSuchElementException("No running analysis $id.")
-        val error = body.str("error").take(500).ifEmpty { if (result == null) shapeError else kinds.getValue(row.str("kind")).reject(row.str("customer"), result).orEmpty() }
-        val valid = result != null && error.isEmpty()
+        val row = db.rows("SELECT app_id, customer, kind, sent FROM customer_analyses WHERE id=? AND status='running'", id).firstOrNull() ?: throw NoSuchElementException("No running analysis $id.")
+        val error = body.str("error").take(500).ifEmpty { if (result == null) shapeError else kinds.getValue(row.str("kind")).reject(row.str("customer"), result, row.str("sent")).orEmpty() }
+        val valid = error.isEmpty()
         db.atomic {
             db.execute("UPDATE customer_analyses SET status=?, result=?, error=?, model=?, finished=? WHERE id=?",
                 if (valid) "done" else "failed", if (valid) result.toString().take(100_000) else null, error, body.str("model").take(80), now, id)
@@ -358,13 +375,15 @@ fun Route.analysisRoutes(analyses: Analyses, log: AppLog, db: Store, insights: I
     }
     // Release notes for a version on its way (`platform` and `version`) and the risk ranking of the testing queue.
     fun ApplicationCall.version(): String {
-        val app = app(); val platform = request.queryParameters["platform"].orEmpty(); val version = request.queryParameters["version"].orEmpty()
-        require(platform in AppLog.platformKeys && Regex("[0-9A-Za-z.+_-]{1,40}").matches(version)) { "Choose a version." }
-        return "$platform:$version".also { if (log.releases(app).none { r -> r.str("platform") == platform && Health.plainVersion(r.str("version")) == version }) throw NoSuchElementException("Version not found.") }
+        val platform = request.queryParameters["platform"].orEmpty(); val version = request.queryParameters["version"].orEmpty()
+        require(platform in AppLog.platformKeys && version.isNotBlank() && version.length <= 100 && version.none { it.isISOControl() }) { "Choose a version." }
+        return "$platform:$version"
     }
+    // The page polls while Codex writes; only asking checks that the version exists (an unknown one simply has no notes).
     get("/api/release/notes") { call.json(analyses.latest(call.app(), call.version(), "notes")) }
     post("/api/release/notes") {
-        val app = call.app(); val version = call.version()
+        val app = call.app(); val version = call.version(); val (platform, plain) = version.split(":", limit = 2)
+        if (log.releases(app).none { it.str("platform") == platform && Health.plainVersion(it.str("version")) == plain }) throw NoSuchElementException("Version not found.")
         val job = analyses.request(app, version, "notes")
         db.audit(call.actor(db), "version:$app:$version", "ai-notes", "requested")
         call.json(job)

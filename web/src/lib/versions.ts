@@ -3,7 +3,7 @@ import { compareVersions, ISSUE_MIN_PEOPLE, percentFine, plainVersion, releaseHe
 import { money, number, plural } from "./format"
 import type { Review } from "./insights"
 import { href } from "./router"
-import { SENTRY_ORG, utcDay, type TriageResult } from "./customers"
+import { RISKS, SENTRY_ORG, utcDay, type Risk, type TriageResult } from "./customers"
 
 const DAY = 86400000
 /** A change touches a platform when it is tagged with it, or tagged with nothing (shared code). */
@@ -151,15 +151,14 @@ export function byBuild(items: TestItem[]) {
 }
 
 /** Codex's word on one change waiting to be tested: how risky, why, and its place in the ranking (0 is riskiest). */
-export type ChangeRisk = { risk: "high" | "medium" | "low"; reason: string; rank: number }
-const RISK_ORDER = { high: 0, medium: 1, low: 2 }
+export type ChangeRisk = { risk: Risk; reason: string; rank: number }
 /** Codex's ranking by change id. */
 export function riskMap(result?: TriageResult | null) {
   return new Map<number, ChangeRisk>((result?.changes ?? []).map((c, rank) => [c.id, { risk: c.risk, reason: c.reason, rank }]))
 }
 /** The changes riskiest first: high, medium, low in Codex's order, then the changes it hasn't ranked (made since), newest first. */
 export function byRisk(items: TestItem[], risks: Map<number, ChangeRisk>) {
-  const key = (i: TestItem) => { const r = risks.get(i.change.id); return r ? [RISK_ORDER[r.risk], r.rank] : [3, -i.change.at] }
+  const key = (i: TestItem) => { const r = risks.get(i.change.id); return r ? [RISKS.indexOf(r.risk), r.rank] : [RISKS.length, -i.change.at] }
   return [...items].sort((x, y) => { const a = key(x), b = key(y); return a[0] - b[0] || a[1] - b[1] })
 }
 
@@ -281,11 +280,15 @@ export function appKpis(data: AppsData, app: App, analytics?: Analytics, ratings
 }
 
 /** One step on a version's way to the store: done, still open (with how it reads) or not known. */
-export type CheckStep = { key: "build" | "tested" | "notes" | "store"; label: string; done: boolean; detail: string; tone?: KpiTone }
+export type CheckStep = {
+  key: "build" | "tested" | "notes" | "store"; label: string; done: boolean; detail: string; tone?: KpiTone
+  /** The store step's status and when it began, which `detail` reads as "Preparing for submission for 4 days". */
+  state?: string; since?: number
+}
 /** How long a version may sit in "preparing for submission" with a test build ready before it reads as stuck. */
 export const STUCK_DAYS = 3
 const days = (ms: number) => Math.max(0, Math.floor(ms / DAY))
-const forDays = (ms: number) => { const d = days(ms); return d < 1 ? "since today" : d === 1 ? "for 1 day" : `for ${d} days` }
+export const forDays = (ms: number) => { const d = days(ms); return d < 1 ? "since today" : d === 1 ? "for 1 day" : `for ${d} days` }
 
 /**
  * What a version still needs before it reaches people: a build testers can install, its changes checked, release notes
@@ -305,17 +308,18 @@ export function releaseChecklist(data: AppsData, app: App, v: VersionInfo, now =
   if (v.platform === "android") {
     const production = v.releases.find((r) => r.store === "play" && r.track === "production")
     const halted = statusTone(production?.status ?? "", production) === "bad"
-    steps.push(production ? { key: "store", label: "Google Play", done: !halted, detail: `${statusLabel(production.status)} ${forDays(now - statusSince(data, production))}`, tone: halted ? "bad" : undefined }
+    const state = production && statusLabel(production.status), since = production && statusSince(data, production)
+    steps.push(production ? { key: "store", label: "Google Play", done: !halted, detail: `${state} ${forDays(now - since!)}`, state, since, tone: halted ? "bad" : undefined }
       : { key: "store", label: "Google Play", done: false, detail: build ? `On ${TRACKS[build.track] ?? build.track}, not promoted to production` : "Not uploaded" })
   } else {
     const entry = v.releases.find((r) => r.store === "app_store"), direct = v.releases.find((r) => r.store === "direct")
     if (entry) {
-      const word = entry.status.split(" ")[0], since = now - statusSince(data, entry)
+      const word = entry.status.split(" ")[0], start = statusSince(data, entry), since = now - start, state = statusLabel(entry.status)
       // Turned down reads bad; approved and waiting for you, or prepared too long with a build ready, reads as stuck.
       let tone: KpiTone | undefined
       if (statusTone(entry.status, entry) === "bad" || word === "DEVELOPER_REJECTED") tone = "bad"
       else if (word === "PENDING_DEVELOPER_RELEASE" || (NEEDS_OWNER.has(word) && build && days(since) >= STUCK_DAYS)) tone = "warn"
-      steps.push({ key: "store", label: "App Store", done: SUBMITTED.has(word), detail: `${statusLabel(entry.status)} ${forDays(since)}`, tone })
+      steps.push({ key: "store", label: "App Store", done: SUBMITTED.has(word), detail: `${state} ${forDays(since)}`, state, since: start, tone })
     } else if (!direct) steps.push({ key: "store", label: "App Store", done: false, detail: "No App Store version created yet" })
   }
   return steps

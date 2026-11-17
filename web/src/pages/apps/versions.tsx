@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useMemo, useState } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { api } from "@/lib/api"
 import { useToast } from "@/components/toaster"
@@ -19,7 +19,8 @@ import { PlatformIcon, StoreIcon } from "@/components/platform-icon"
 import { TrendLine } from "@/components/trend-line"
 import { GuideCard, HealthDetails, Screens, TypeBadge, useMark } from "./log"
 import { NotesDraft } from "./drafts"
-import type { AiJob, TriageResult } from "@/lib/customers"
+import { RISKS } from "@/lib/customers"
+import { isWorking, useAskCodex, waitingText } from "./ai-draft"
 import { triagePath, useTriage } from "@/lib/queries"
 import { useSession } from "@/lib/session"
 
@@ -210,7 +211,7 @@ export function VersionsTab({ app, data, analytics }: { app: App; data: AppsData
           {platforms.map((p) => <ToggleGroupItem key={p} value={p}><PlatformIcon platform={p} />{PLATFORMS[p] ?? p}</ToggleGroupItem>)}
         </ToggleGroup>
       )}
-      {versions.length ? <ul className="grid gap-3">{versions.map((v, i) => <VersionCard key={v.version} v={v} app={app} open={i === 0 || v.stage === "live"} checklist={v === upcoming ? releaseChecklist(data, app, v) : undefined} />)}</ul> : (
+      {versions.length ? <ul className="grid gap-3">{versions.map((v, i) => <VersionCard key={`${v.platform}-${v.version}`} v={v} app={app} open={i === 0 || v.stage === "live"} checklist={v === upcoming ? releaseChecklist(data, app, v) : undefined} />)}</ul> : (
         <Empty className="border"><EmptyHeader><EmptyTitle>No versions yet</EmptyTitle>
           <EmptyDescription>Versions appear once the store import finds builds: add the App Store ID, Google Play package or appcast in the app’s settings.</EmptyDescription></EmptyHeader></Empty>
       )}
@@ -307,28 +308,22 @@ function TestGroup({ build, items, all, risks }: { build: Release | null; items:
  * and how many changes came since, and rank again.
  */
 function Triage({ app, open, risks, query }: { app: App; open: TestItem[]; risks: Map<number, ChangeRisk>; query: ReturnType<typeof useTriage> }) {
-  const client = useQueryClient(), toast = useToast(), [asking, setAsking] = useState(false)
-  const rank = async () => {
-    setAsking(true)
-    try { client.setQueryData(["triage", app.id], await api<AiJob<TriageResult>>(triagePath(app.id), { method: "POST" })) }
-    catch (e) { toast(e instanceof Error ? e.message : "Couldn’t ask Codex.", true) }
-    finally { setAsking(false) }
-  }
-  const a = query.data, working = a?.status === "queued" || a?.status === "running", written = a?.analysis?.result
+  const { ask: rank, asking } = useAskCodex(["triage", app.id], triagePath(app.id))
+  const a = query.data, working = isWorking(a), written = a?.analysis?.result
   if (!a || (!open.length && !written)) return null
   const unranked = open.filter((i) => !risks.has(i.change.id)).length
-  const counts = (["high", "medium", "low"] as const).map((r) => [r, open.filter((i) => risks.get(i.change.id)?.risk === r).length] as const).filter(([, n]) => n)
+  const counts = RISKS.map((r) => [r, open.filter((i) => risks.get(i.change.id)?.risk === r).length] as const).filter(([, n]) => n)
   const button = <Button size="sm" variant={written ? "outline" : "default"} onClick={rank} disabled={asking || working || !open.length}>{working ? <LoaderCircle className="animate-spin" /> : <Sparkles />}{written ? "Rank again" : "Rank by risk"}</Button>
   return (
     <div className="testing-triage rounded-lg border bg-muted/30 px-3 py-2.5 text-sm">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <Sparkles className="size-4 shrink-0 text-muted-foreground" aria-hidden />
         <span className="min-w-0 flex-1">
-          {working ? <span role="status">{a.status === "running" ? "Codex is ranking the changes. This takes a minute or two." : a.runnerOnline ? "Waiting for Codex…" : "Waiting for the host’s AI runner, which hasn’t checked in lately."}</span>
+          {working ? <span role="status">{waitingText(a, "ranking the changes")}</span>
             : written ? <>{written.summary}</>
             : <>Codex can rank the {plural(open.length, "unchecked change")} by what could break, so you test the riskiest first.</>}
           {written && a.analysis && <span className="block text-xs text-muted-foreground">
-            {counts.map(([r, n]) => `${n} ${r}`).join(" · ")}{counts.length ? " · " : ""}ranked {relative(a.analysis.generated)}{unranked ? ` · ${plural(unranked, "change")} since aren’t ranked` : ""}</span>}
+            {counts.map(([r, n]) => `${n} ${r}`).join(" · ")}{counts.length ? " · " : ""}ranked {relative(a.analysis.generated)}{unranked ? ` · ${plural(unranked, "change")} not ranked` : ""}</span>}
         </span>
         {button}
       </div>
@@ -344,10 +339,10 @@ function Triage({ app, open, risks, query }: { app: App; open: TestItem[]; risks
  */
 export function TestingTab({ app, data }: { app: App; data: AppsData }) {
   const { fullAccess } = useSession(), triage = useTriage(app.id, fullAccess)
-  const risks = riskMap(triage.data?.analysis?.result)
+  const result = triage.data?.analysis?.result, risks = useMemo(() => riskMap(result), [result])
   const [order, setOrder] = useParam<"risk" | "">("order", "", ["risk", ""])
   const [platform, setPlatform] = useParam<string>("platform", "all", ["all", ...app.platformKeys])
-  const all = testingQueue(data, app, platform), groups = byBuild(all)
+  const all = useMemo(() => testingQueue(data, app, platform), [data, app, platform]), groups = byBuild(all)
   const groupKey = (g: { build: Release | null }) => (g.build ? String(g.build.id) : "none")
   const buildKeys = groups.map(groupKey)
   const [build, setBuild] = useParam<string>("build", "all", ["all", ...buildKeys])
@@ -358,7 +353,8 @@ export function TestingTab({ app, data }: { app: App; data: AppsData }) {
   const items = chosen.flatMap((g) => g.items), checked = items.filter((i) => i.change.marked).length
   const shown = chosen.map((g) => ({ ...g, all: g.items, items: hide ? g.items.filter((i) => !i.change.marked) : g.items })).filter((g) => g.items.length)
   const riskiest = order === "risk" && risks.size > 0
-  const open = all.filter((i) => !i.change.marked)
+  // Codex ranks every platform's queue, whatever platform the tab shows; only the owner and admins see the ranking.
+  const open = useMemo(() => (fullAccess ? (platform === "all" ? all : testingQueue(data, app, "all")).filter((i) => !i.change.marked) : []), [fullAccess, platform, all, data, app])
   return (
     <div className="testing-tab grid gap-4">
       <div className="flex flex-wrap items-center gap-2">

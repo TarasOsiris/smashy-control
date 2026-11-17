@@ -310,7 +310,9 @@ export function CustomersTab({ app }: { app: App }) {
   // At-risk customers read soonest-ending first, whatever the sort says.
   const soonest = (a: Customer, b: Customer) => (atRisk(a)?.ends || Infinity) - (atRisk(b)?.ends || Infinity)
   const found = (c: Customer) => [c.id, customerName(c.id), contact(c).name, contact(c).email].some((x) => x.toLowerCase().includes(needle))
-  const byReason = (c: Customer) => filter !== "risk" || !reason || atRisk(c)?.reason === reason
+  // A reason no one in this selection has (after a platform switch) filters nothing, so the list never empties without a card to undo it.
+  const active = filter === "risk" && scoped.some((c) => atRisk(c)?.reason === reason) ? reason : ""
+  const byReason = (c: Customer) => !active || atRisk(c)?.reason === active
   const shown = scoped.filter((c) => matches(c, filter) && byReason(c) && (!needle || found(c))).sort(filter === "risk" ? soonest : SORTS[sort][1])
   const count = (f: Filter) => scoped.filter((c) => matches(c, f)).length
   return (
@@ -347,7 +349,7 @@ export function CustomersTab({ app }: { app: App }) {
           <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Find a name, email or ID" aria-label="Find a customer by name, email or ID" className="h-8 pl-8" />
         </div>
       </div>
-      {filter === "risk" && <RiskReasons list={scoped} reason={reason} onReason={setReason} />}
+      {filter === "risk" && <RiskReasons list={scoped} reason={active} onReason={setReason} />}
       {shown.length ? (
         <ul className="customer-list divide-y rounded-lg border bg-card">{shown.map((c) => <CustomerRow key={c.id} app={app} c={c} />)}</ul>
       ) : <p className="rounded-lg border px-4 py-6 text-center text-sm text-muted-foreground">No customers match.</p>}

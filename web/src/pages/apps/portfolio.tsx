@@ -5,6 +5,7 @@ import { PLATFORMS, liveVersion, type App, type AppsData } from "@/lib/applog"
 import { money, number } from "@/lib/format"
 import { percentFine } from "@/lib/health"
 import { api } from "@/lib/api"
+import { shortDate as until } from "@/lib/customers"
 import { applySnoozes, totals, type AppSummary, type Attention, type Snooze } from "@/lib/portfolio"
 import { useSnoozes } from "@/lib/queries"
 import { href } from "@/lib/router"
@@ -124,7 +125,6 @@ const FIRST = 6
 
 /** What needs the owner now across the apps, worst first. */
 const SNOOZE_FOR = [[1, "For a day"], [7, "For a week"], [30, "For a month"]] as const
-const until = (ms: number) => new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" })
 
 /** One item: what, how bad, where to act, and (for the owner and admins) a menu to snooze it. */
 function AttentionItem({ item, app, onSnooze }: { item: Attention; app?: App; onSnooze?: (days: number) => void }) {

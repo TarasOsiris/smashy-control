@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react"
-import { useQueryClient, type UseQueryResult } from "@tanstack/react-query"
+import { useQueryClient } from "@tanstack/react-query"
 import { Copy, ExternalLink, LoaderCircle, OctagonAlert, RefreshCw, Sparkles, TriangleAlert, X } from "lucide-react"
 import { api } from "@/lib/api"
 import type { AiJob } from "@/lib/customers"
+import { useAiJob } from "@/lib/queries"
 import { relative } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -10,12 +11,32 @@ import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
 import { useToast } from "@/components/toaster"
 
+/**
+ * Asks Codex for a new job at `path` (a POST) and puts the answer in the job's query; a failure becomes a toast.
+ * `ask` resolves to whether the request went through.
+ */
+export function useAskCodex(queryKey: unknown[], path: string) {
+  const client = useQueryClient(), toast = useToast(), [asking, setAsking] = useState(false)
+  const ask = async () => {
+    setAsking(true)
+    try { client.setQueryData(queryKey, await api<AiJob<unknown>>(path, { method: "POST" })); return true }
+    catch (e) { toast(e instanceof Error ? e.message : "Couldn’t ask Codex.", true); return false }
+    finally { setAsking(false) }
+  }
+  return { ask, asking }
+}
+/** Whether Codex has the job queued or is writing it. */
+export const isWorking = (a?: AiJob<unknown>) => a?.status === "queued" || a?.status === "running"
+/** What a waiting job is doing: Codex writing it ("writing", "ranking the changes"), waiting for Codex, or for a runner that seems gone. */
+export const waitingText = (a: AiJob<unknown>, doing: string) =>
+  a.status === "running" ? `Codex is ${doing}. This takes a minute or two.` : a.runnerOnline ? "Waiting for Codex…" : "Waiting for the host’s AI runner, which hasn’t checked in lately."
+
 /** Text Codex drafts for the owner to paste into a store's console, with what to check first. */
-export type DraftResult = { check: string[] }
+type DraftResult = { check: string[] }
 type Props<R extends DraftResult> = {
   title: string; label: string
-  /** The job's query, and the key and path it loads from (a POST to the path asks for a new draft). */
-  query: UseQueryResult<AiJob<R>>; queryKey: unknown[]; path: string
+  /** The job's query key and path: a GET loads the newest draft, a POST asks for a new one. */
+  queryKey: unknown[]; path: string
   /** The draft's text, and a short fact shown with who wrote it (its language). */
   text: (r: R) => string; meta?: (r: R) => string | undefined
   /** The store's limit in characters, and what to say past it. */
@@ -28,17 +49,12 @@ type Props<R extends DraftResult> = {
  * A draft Codex writes on the host: opening it asks for one unless one was written (or is being written) before. The
  * owner edits it, copies it and posts it in the store's console; the panel holds no store credentials, so it never posts.
  */
-export function AiDraft<R extends DraftResult>({ title, label, query, queryKey, path, text: textOf, meta, limit, overNote, copied, link, onClose }: Props<R>) {
-  const client = useQueryClient(), toast = useToast()
-  const [asking, setAsking] = useState(false), [text, setText] = useState<string | null>(null), asked = useRef(false)
-  const draft = async () => {
-    setAsking(true)
-    try { client.setQueryData(queryKey, await api<AiJob<R>>(path, { method: "POST" })); setText(null) }
-    catch (e) { toast(e instanceof Error ? e.message : "Couldn’t ask for a draft.", true) }
-    finally { setAsking(false) }
-  }
+export function AiDraft<R extends DraftResult>({ title, label, queryKey, path, text: textOf, meta, limit, overNote, copied, link, onClose }: Props<R>) {
+  const toast = useToast(), query = useAiJob<R>(queryKey, path), { ask, asking } = useAskCodex(queryKey, path)
+  const [text, setText] = useState<string | null>(null), asked = useRef(false)
+  const draft = async () => { if (await ask()) setText(null) }
   useEffect(() => { if (query.data?.status === "none" && !asked.current) { asked.current = true; void draft() } })
-  const a = query.data, working = a?.status === "queued" || a?.status === "running", written = a?.analysis?.result ?? null
+  const a = query.data, working = isWorking(a), written = a?.analysis?.result ?? null
   const value = text ?? (written ? textOf(written) : ""), length = [...value].length, over = length > limit, fact = written && meta?.(written)
   const copy = async () => { try { await navigator.clipboard.writeText(value); toast(copied) } catch { toast("Couldn’t copy it.", true) } }
   return (
@@ -52,9 +68,10 @@ export function AiDraft<R extends DraftResult>({ title, label, query, queryKey, 
       {query.error && <p role="alert" className="text-sm text-destructive">{query.error.message}</p>}
       {working && (
         <p role="status" className="mb-2 flex items-center gap-2 text-sm text-muted-foreground"><LoaderCircle className="size-4 shrink-0 animate-spin" />
-          {a?.status === "running" ? "Codex is writing. This takes a minute or two." : a?.runnerOnline ? "Waiting for Codex…" : "Waiting for the host’s AI runner, which hasn’t checked in lately."}
+          {waitingText(a!, "writing")}
         </p>
       )}
+      {a?.status === "none" && asked.current && !asking && <Button variant="outline" size="sm" onClick={draft}><RefreshCw />Ask Codex again</Button>}
       {a?.status === "failed" && (
         <Alert variant="destructive" className="mb-2"><OctagonAlert /><AlertDescription className="flex flex-wrap items-center gap-2">{a.job?.error || "The draft failed."}<Button variant="outline" size="sm" onClick={draft} disabled={asking}>Try again</Button></AlertDescription></Alert>
       )}

@@ -66,8 +66,11 @@ export type CustomerAnalysis = AiJob<AnalysisResult>
 export type ReplyResult = { reply: string; language: string; check: string[] }
 /** Release notes Codex drafted for a version. */
 export type NotesResult = { notes: string; check: string[] }
+/** How risky Codex judges a change waiting to be tested, riskiest first. */
+export const RISKS = ["high", "medium", "low"] as const
+export type Risk = (typeof RISKS)[number]
 /** Codex's ranking of the changes waiting to be tested, riskiest first. */
-export type TriageResult = { summary: string; changes: { id: number; risk: "high" | "medium" | "low"; reason: string }[] }
+export type TriageResult = { summary: string; changes: { id: number; risk: Risk; reason: string }[] }
 export type CustomersData = { customers: Customer[]; links: CustomerLinks }
 export type CustomerData = { customer: Customer; events: CustomerEvent[]; links: CustomerLinks }
 
@@ -180,9 +183,11 @@ export const RISK_REASONS: Record<string, string> = {
   "Payment failing": "The store keeps retrying the payment for weeks, and many recover without you.",
   "Cancelled the trial": "The trial ends without a first payment.",
 }
+/** At-risk customers grouped by why (the server's brief uses its own lowercase wording), with what they pay a month. */
+export type RiskReason = { reason: string; customers: number; monthly: number }
 /** At-risk customers by reason, biggest first, with what they pay a month. */
-export function riskReasons(list: Customer[]) {
-  const map = new Map<string, { reason: string; customers: number; monthly: number }>()
+export function riskReasons(list: Customer[]): RiskReason[] {
+  const map = new Map<string, RiskReason>()
   for (const c of list) {
     const r = atRisk(c); if (!r) continue
     const b = map.get(r.reason) ?? { reason: r.reason, customers: 0, monthly: 0 }

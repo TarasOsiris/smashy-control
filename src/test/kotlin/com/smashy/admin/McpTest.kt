@@ -399,7 +399,10 @@ class McpTest {
             assertEquals(3.33, overview["customers"]!!.jsonObject["riskReasons"]!!.jsonArray.single().jsonObject["monthlyUsd"]!!.jsonPrimitive.double)
             // What Codex reads for 1.12's release notes and for ranking the testing queue.
             val appJson = log.apps().first { it.long("id") == app }
-            assertEquals(listOf("Fix the iPhone timeline", "Speed up export on iPhone"), mcp.notesContext(appJson, "ios:1.12")["changes"]!!.jsonArray.map { it.jsonObject.str("title") })
+            val notes = mcp.notesContext(appJson, "ios:1.12")
+            assertEquals(listOf("Fix the iPhone timeline", "Speed up export on iPhone"), notes["changes"]!!.jsonArray.map { it.jsonObject.str("title") })
+            // Only on TestFlight so far, it is still on its way to the App Store.
+            assertEquals("App Store", notes.str("store"))
             assertEquals(listOf("Fix the iPhone timeline", "Speed up export on iPhone"), mcp.triageContext(appJson)["changes"]!!.jsonArray.map { it.jsonObject.str("title") })
             // A stray higher version from long before the live one (a build number once used as the version) is older, not next.
             log.importReleases(obj("app" to app, "releases" to listOf(obj("key" to "asc:39", "platform" to "ios", "store" to "app_store", "status" to "READY_FOR_DISTRIBUTION", "version" to "39", "at" to now - 230 * 24 * hour))))

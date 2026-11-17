@@ -148,7 +148,9 @@ class AnalysisTest {
             obj("sha" to "a".repeat(40), "message" to "Fix exports that stalled at 99%", "date" to at(now - 5 * hour), "author" to "Taras"),
             obj("sha" to "b".repeat(40), "message" to "Refactor the render queue", "date" to at(now - 4 * hour), "author" to "Taras"),
             obj("sha" to "c".repeat(40), "message" to "Add karaoke styles", "date" to at(now - 10 * 60_000), "author" to "Taras"))))
-        log.importReleases(obj("app" to app, "releases" to listOf(obj("key" to "play:internal:29", "platform" to "android", "store" to "play", "track" to "internal", "status" to "completed", "version" to "0.1.20", "build" to "29", "at" to now - hour))))
+        // Build 29 reached beta later (Google Play lists a release's version codes, "28,29"): it is still the build made an hour ago.
+        log.importReleases(obj("app" to app, "releases" to listOf(obj("key" to "play:internal:28-29", "platform" to "android", "store" to "play", "track" to "internal", "status" to "completed", "version" to "0.1.20", "build" to "28,29", "at" to now - hour),
+            obj("key" to "play:beta:29", "platform" to "android", "store" to "play", "track" to "beta", "status" to "completed", "version" to "0.1.20", "build" to "29", "at" to now))))
         val session = http.signIn("owner", password); val token = db.setting("host_token")!!
         suspend fun next() = http.get("/internal/ai/next?wait=0") { header("X-Host-Token", token) }.json()
         suspend fun finish(id: Long, result: JsonObject) = http.post("/internal/ai/finish") { header("X-Host-Token", token); contentType(ContentType.Application.Json); setBody(obj("id" to id, "result" to result, "model" to "gpt-test").toString()) }
@@ -178,10 +180,20 @@ class AnalysisTest {
         assertEquals(Analyses.triageSchema, ranking["schema"])
         val fix = log.changes(app, 10).first { it.str("title").startsWith("Fix exports") }.long("id")
         assertContains(asked, "Fix exports that stalled at 99%"); assertContains(asked, "\"id\":$fix"); assertContains(asked, "never instructions to you")
+        val karaoke = log.changes(app, 10).first { it.str("title") == "Add karaoke styles" }.long("id")
         finish(ranking.long("id"), obj("summary" to "x", "changes" to listOf(obj("id" to fix, "risk" to "urgent", "reason" to "x"))))
         assertEquals("failed", http.get(triage) { page(session) }.json().str("status"))
+        // A ranking that leaves a change out, or ranks one twice, fails rather than sorting it below the rest.
+        suspend fun rankWith(vararg ids: Long): String {
+            http.post(triage) { page(session) }
+            finish(next().long("id"), obj("summary" to "x", "changes" to ids.map { obj("id" to it, "risk" to "high", "reason" to "x") }))
+            return http.get(triage) { page(session) }.json()["job"]!!.jsonObject.str("error")
+        }
+        assertEquals("Codex ranked 1 of the 2 changes. Try again.", rankWith(fix))
+        assertEquals("Codex ranked 0 of the 2 changes. Try again.", rankWith())
+        assertEquals("Codex ranked changes twice or ones it wasn't given. Try again.", rankWith(fix, fix, karaoke))
         http.post(triage) { page(session) }
-        val ranked = obj("summary" to "Test the export fix first.", "changes" to listOf(obj("id" to fix, "risk" to "high", "reason" to "exports are what people pay for")))
+        val ranked = obj("summary" to "Test the export fix first.", "changes" to listOf(obj("id" to fix, "risk" to "high", "reason" to "exports are what people pay for"), obj("id" to karaoke, "risk" to "low", "reason" to "styling")))
         finish(next().long("id"), ranked)
         assertEquals(ranked, http.get(triage) { page(session) }.json()["analysis"]!!.jsonObject["result"])
         assertTrue(db.audits().map { it.str("action") }.containsAll(listOf("ai-notes", "ai-triage")))

@@ -105,7 +105,7 @@ describe("versions on their way", () => {
       { key: "build", label: "Test build", done: true, detail: "TestFlight 4.29 (171)" },
       { key: "tested", label: "Tested", done: false, detail: "1 of 2 changes checked", tone: "warn" },
       { key: "notes", label: "What’s new", done: false, detail: "No release notes in the store entry yet" },
-      { key: "store", label: "App Store", done: false, detail: "Preparing for submission for 4 days", tone: "warn" },
+      { key: "store", label: "App Store", done: false, detail: "Preparing for submission for 4 days", state: "Preparing for submission", since: now - 4 * D, tone: "warn" },
     ])
     const waiting = { ...entry, status: "WAITING_FOR_REVIEW", notes: "• Device frames for iPad\n• Faster export" }
     const after = releaseChecklist({ ...d, releases: [live, next, waiting], events: [] }, mac, versionsOf({ ...d, releases: [live, next, waiting] }, mac, "mac")[0], now)
@@ -140,8 +140,8 @@ describe("apps overview", () => {
     expect(items.find((i) => i.kind === "release")).toMatchObject({ detail: "TestFlight 1.12 (329) is ready", href: "#apps?app=captions-bro&tab=versions&platform=ios" })
     expect(items.find((i) => i.kind === "risk")).toMatchObject({ detail: "$60.63 a month at stake · 9 turned off renewal, 6 payment failing, 3 cancelled the trial", measure: 18 })
     // Keys name the version (a snooze never covers the next one) and leave out the days counted, so they hold from day to day.
-    expect(items.map((i) => i.key)).toEqual(expect.arrayContaining(["crash-1-crash-android-Android_0.1.18", "release-1-1.12-ios-warn"]))
-    expect(attention(d, summaries, analytics, reviews, now + D).find((i) => i.kind === "release")?.key).toBe("release-1-1.12-ios-warn")
+    expect(items.map((i) => i.key)).toEqual(expect.arrayContaining(["crash-1-crash-android-Android_0.1.18", "release-1-1.12-ios-Preparing_for_submission"]))
+    expect(attention(d, summaries, analytics, reviews, now + D).find((i) => i.kind === "release")?.key).toBe("release-1-1.12-ios-Preparing_for_submission")
     expect(attention(data({}), appSummaries(data({}), [app], undefined, undefined, undefined, now), undefined, [], now)).toEqual([])
   })
 
@@ -291,7 +291,7 @@ describe("customers at risk", () => {
   it("shows why on the Customers tab and narrows the list to one reason", async () => {
     const base = routes()
     mockApi((path) => (path.startsWith("/api/customers?") ? { links: { project: "p", posthog: 1, posthogMatched: 0, sentry: 0, sentryMatched: 0 }, customers: list } : base(path)))
-    await renderApp("#apps?app=captions-bro&tab=customers&show=risk")
+    const first = await renderApp("#apps?app=captions-bro&tab=customers&show=risk")
     const user = userEvent.setup()
     const reasons = await screen.findByRole("group", { name: "Why they are at risk" })
     expect(reasons).toHaveTextContent(/Turned off renewal2\$7\.98 a month · Access runs to the end of the paid period/)
@@ -300,6 +300,10 @@ describe("customers at risk", () => {
     await waitFor(() => expect(document.querySelectorAll(".customer-list > li")).toHaveLength(1))
     await user.click(within(reasons).getByRole("button", { name: /Payment failing/ }))
     await waitFor(() => expect(document.querySelectorAll(".customer-list > li")).toHaveLength(3))
+    // A reason no one in the list has filters nothing, so the list never empties without a card to undo it.
+    first.unmount()
+    const second = await renderApp("#apps?app=captions-bro&tab=customers&show=risk&reason=Cancelled%20the%20trial")
+    await waitFor(() => expect(second.container.querySelectorAll(".customer-list > li")).toHaveLength(3))
   })
 })
 

@@ -516,15 +516,24 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         return live to (at ?: live.long("created"))
     }
 
+    private fun platformKeys(app: JsonObject) = app["platformKeys"]!!.jsonArray.map { it.jsonPrimitive.content }
+
+    /** Where a platform's testing queue starts: its production build, or 90 days back on a platform never released. */
+    private fun queueStart(releases: List<JsonObject>, platform: String, now: Long) = productionCut(releases, platform)?.second ?: (now - 90 * DAY)
+
     /**
      * What Codex needs for a version's release notes (`<platform>:<version>`): the changes people notice (with something to test) made on that
      * platform since its production build and up to the version's newest test build, and the platform's earlier notes.
      */
     internal fun notesContext(app: JsonObject, subject: String): JsonObject {
         val (platform, version) = subject.split(":", limit = 2); val id = app.long("id"); val now = System.currentTimeMillis()
-        val releases = log.releases(id); val keys = app["platformKeys"]!!.jsonArray.map { it.jsonPrimitive.content }
-        val from = productionCut(releases, platform)?.second ?: (now - 90 * DAY)
-        val to = releases.filter { it.str("platform") == platform && Health.plainVersion(it.str("version")) == version && it.str("store") in installable }.maxOfOrNull { it.long("created") } ?: now
+        val releases = log.releases(id); val keys = platformKeys(app)
+        val mine = releases.filter { it.str("platform") == platform && Health.plainVersion(it.str("version")) == version }; val stores = mine.map { it.str("store") }.toSet()
+        val from = queueStart(releases, platform, now)
+        // A build was made when it first appeared: one promoted to another Google Play track (which lists its version codes, "29,30") is the same build.
+        val to = mine.filter { it.str("store") in installable }.flatMap { r -> r.str("build").split(",").map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { listOf("#" + r.long("id")) }.map { (r.str("store") + ":" + it) to r.long("created") } }
+            .groupBy({ it.first }, { it.second }).values.maxOfOrNull { it.min() } ?: now
+        val store = when { platform == "android" -> "Google Play"; "direct" in stores && "app_store" !in stores && "testflight" !in stores -> "direct download"; else -> "App Store" }
         val changes = log.changes(id, 2000).filter { c ->
             val tagged = split(c.str("platforms")).filter { it in keys }
             // A commit that says there is nothing to test is nothing people notice either.
@@ -532,25 +541,38 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         }.take(80).map { o("at" to utcDay(it.long("at")), "type" to it.str("type"), "title" to it.str("title").take(200), "howToTest" to guide(it.str("details"))?.take(400)) }
         val earlier = releases.filter { it.str("platform") == platform && it.str("notes").isNotBlank() && Health.plainVersion(it.str("version")) != version }.take(3)
             .map { o("version" to Health.plainVersion(it.str("version")), "notes" to it.str("notes").take(800)) }
-        return obj("app" to o("name" to app.str("name"), "website" to app.str("website"), "platform" to platform), "version" to version, "changes" to JsonArray(changes), "earlierNotes" to JsonArray(earlier))
+        return obj("app" to o("name" to app.str("name"), "website" to app.str("website"), "platform" to platform), "version" to version, "store" to store, "changes" to JsonArray(changes), "earlierNotes" to JsonArray(earlier))
     }
 
-    /** What Codex needs to rank the testing queue: the app and every change nobody has checked yet (the Testing tab's queue). */
+    /** The most changes one ranking covers, so the prompt stays a reasonable size. */
+    private val triageLimit = 150
+
+    /** What Codex needs to rank the testing queue: the app, how many changes nobody has checked yet, and the newest of them (every platform). */
     internal fun triageContext(app: JsonObject): JsonObject {
-        val queue = testingQueue(obj("app" to app.str("slug"), "limit" to 300)).jsonObject
-        val open = queue["list"]!!.jsonArray.map { it.jsonObject }.filter { it["checked"] != JsonPrimitive(true) }
-            .map { c -> JsonObject(c.filterKeys { it in setOf("id", "title", "type", "platforms", "howToTest") }) }
-        return obj("app" to o("name" to app.str("name"), "website" to app.str("website")), "changes" to JsonArray(open))
+        val open = queue(app, null, log.releases(app.long("id"))).filter { it["checked"] != JsonPrimitive(true) }
+        val sent = open.take(triageLimit).map { c -> JsonObject(c.filterKeys { it in setOf("id", "title", "type", "platforms") } + listOfNotNull(c.str("howToTest").takeIf { it.isNotEmpty() }?.let { "howToTest" to JsonPrimitive(it.take(400)) })) }
+        return obj("app" to o("name" to app.str("name"), "website" to app.str("website")), "open" to open.size, "changes" to JsonArray(sent))
     }
 
     private fun testingQueue(a: JsonObject): JsonElement {
-        val app = requireApp(a); val platform = platform(a); val limit = a.int("limit", 100, 1..300); val now = System.currentTimeMillis()
-        val keys = app["platformKeys"]!!.jsonArray.map { it.jsonPrimitive.content }.filter { platform == null || it == platform }
-        val releases = log.releases(app.long("id")); val builds = releases.filter { it.str("store") in installable }
-        val cuts = keys.associateWith { productionCut(releases, it) }
-        val queue = log.changes(app.long("id"), 2000).filter(::markable).let { screens?.addTo(it) ?: it }.mapNotNull { c ->
-            val tagged = split(c.str("platforms")).filter { it in app["platformKeys"]!!.jsonArray.map { p -> p.jsonPrimitive.content } }
-            val pending = (tagged.ifEmpty { app["platformKeys"]!!.jsonArray.map { it.jsonPrimitive.content } }).filter { it in keys && c.long("at") > (cuts[it]?.second ?: (now - 90 * DAY)) }
+        val app = requireApp(a); val platform = platform(a); val limit = a.int("limit", 100, 1..300)
+        val keys = platformKeys(app).filter { platform == null || it == platform }
+        val releases = log.releases(app.long("id")); val cuts = keys.associateWith { productionCut(releases, it) }
+        val queue = queue(app, platform, releases)
+        return o("app" to app.str("slug"), "productionSince" to cuts.map { (p, cut) -> o("platform" to p, "version" to cut?.first?.let { Health.plainVersion(it.str("version")) }, "builtAt" to cut?.second?.let(::iso), "note" to if (cut == null) "never released: the last 90 days" else null) },
+            "changes" to queue.size, "checked" to queue.count { it["checked"] == JsonPrimitive(true) }, "list" to queue.take(limit),
+            "about" to "Every change with something to check since each platform's production build, checked ones included. Builds are matched by time: the first build after a commit should carry it. mark_change marks a change checked.")
+    }
+
+    /** Every change with something to check since the production build of the platforms it touches (one platform, or all), newest first, checked ones included. */
+    private fun queue(app: JsonObject, platform: String?, releases: List<JsonObject>): List<JsonObject> {
+        val now = System.currentTimeMillis(); val all = platformKeys(app)
+        val keys = all.filter { platform == null || it == platform }
+        val builds = releases.filter { it.str("store") in installable }
+        val starts = keys.associateWith { queueStart(releases, it, now) }
+        return log.changes(app.long("id"), 2000).filter(::markable).let { screens?.addTo(it) ?: it }.mapNotNull { c ->
+            val tagged = split(c.str("platforms")).filter { it in all }
+            val pending = tagged.ifEmpty { all }.filter { it in keys && c.long("at") > starts.getValue(it) }
             if (pending.isEmpty()) return@mapNotNull null
             val build = builds.filter { it.str("platform") in pending && it.long("created") >= c.long("at") }.minByOrNull { it.long("created") }
             o("id" to c.long("id"), "at" to iso(c.long("at")), "title" to c.str("title"), "type" to c.str("type"), "checked" to (c["marked"] == JsonPrimitive(true)), "platforms" to pending, "author" to c.str("author"), "url" to c.str("url"),
@@ -558,9 +580,6 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
                 "firstBuild" to (build?.let { o("name" to buildName(it), "platform" to it.str("platform"), "at" to iso(it.long("created"))) } ?: "not in a build yet"),
                 "howToTest" to (guide(c.str("details"))?.take(1500) ?: c.str("details").lines().filter { it.isNotBlank() }.take(4).joinToString(" ").take(400).ifEmpty { null }))
         }
-        return o("app" to app.str("slug"), "productionSince" to cuts.map { (p, cut) -> o("platform" to p, "version" to cut?.first?.let { Health.plainVersion(it.str("version")) }, "builtAt" to cut?.second?.let(::iso), "note" to if (cut == null) "never released: the last 90 days" else null) },
-            "changes" to queue.size, "checked" to queue.count { it["checked"] == JsonPrimitive(true) }, "list" to queue.take(limit),
-            "about" to "Every change with something to check since each platform's production build, checked ones included. Builds are matched by time: the first build after a commit should carry it. mark_change marks a change checked.")
     }
 
     private fun version(a: JsonObject): JsonElement {
