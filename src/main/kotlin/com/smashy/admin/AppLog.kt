@@ -18,6 +18,8 @@ import kotlinx.serialization.json.*
  */
 class AppLog(private val db: Store) {
     companion object {
+        /** The customers an app's lists read: biggest spenders first, at most 5,000 (the Customers tab and the overview count the same ones). */
+        private const val CUSTOMER_ORDER = "ORDER BY spent DESC, customer LIMIT 5000"
         /** Customers in brief: paying, renewing, in a trial, and at risk with the monthly revenue at stake (USD, cents). */
         fun customerBrief(all: List<JsonObject>) = obj("customers" to all.size, "paying" to all.count(Portrait::paying), "subscribedNow" to all.count(Portrait::renewing),
             "inTrial" to all.count { it.str("status") == "trialing" }, "atRisk" to all.count { Portrait.risk(it) != null },
@@ -643,14 +645,14 @@ class AppLog(private val db: Store) {
 
     /** An app's customers, biggest spenders first, with how PostHog and Sentry link to them. */
     fun customers(app: Long): JsonObject {
-        val rows = db.rows("SELECT customer, status, spent, revenuecat, posthog, sentry, updated, posthog_checked posthogChecked FROM app_customers WHERE app_id=? ORDER BY spent DESC, customer LIMIT 5000", app)
+        val rows = db.rows("SELECT customer, status, spent, revenuecat, posthog, sentry, updated, posthog_checked posthogChecked FROM app_customers WHERE app_id=? $CUSTOMER_ORDER", app)
         return obj("customers" to rows.map { portrait(it, false) }, "links" to links(app))
     }
 
     /** Every app's customers in brief, for the apps overview (the browser gets the counts, not every portrait). */
     fun customerSummary(): List<JsonObject> = db.rows("SELECT id FROM apps ORDER BY id").map { a ->
         // Only what the counts read: status, spend and the RevenueCat plans, without PostHog and Sentry.
-        val rows = db.rows("SELECT status, spent, revenuecat FROM app_customers WHERE app_id=? ORDER BY spent DESC, customer LIMIT 5000", a.long("id"))
+        val rows = db.rows("SELECT status, spent, revenuecat FROM app_customers WHERE app_id=? $CUSTOMER_ORDER", a.long("id"))
             .map { obj("status" to it.str("status"), "spent" to it.num("spent"), "revenuecat" to parsed(it, "revenuecat")) }
         JsonObject(obj("appId" to a.long("id")) + customerBrief(rows))
     }

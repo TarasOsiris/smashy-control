@@ -402,9 +402,12 @@ class McpTest {
             fun next(vararg extra: Pair<String, Any?>) = log.importReleases(obj("app" to app, "releases" to listOf(obj("key" to "asc:1.12", "platform" to "ios", "store" to "app_store", "status" to "PREPARE_FOR_SUBMISSION", "version" to "1.12", "at" to now - hour, *extra))))
             next("notes" to "Faster export"); next(); assertEquals("Faster export", notes())
             next("notes" to ""); assertEquals("", notes())
+            // A dropped TestFlight build expiring long after isn't activity: it stays left behind.
+            fun dropped(status: String) = log.importReleases(obj("app" to app, "releases" to listOf(obj("key" to "tf:50", "platform" to "ios", "store" to "testflight", "status" to status, "version" to "50", "build" to "1", "at" to now - 200 * 24 * hour))))
+            dropped("VALID"); dropped("EXPIRED")
             val newest = call("get_version", obj("app" to "captions-bro", "platform" to "ios"))
             assertEquals("1.12", newest.str("version"))
-            assertEquals(listOf("1.12" to "next", "1.11" to "live", "39" to "older"), newest["versions"]!!.jsonArray.map { it.jsonObject.str("version") to it.jsonObject.str("stage") })
+            assertEquals(listOf("1.12" to "next", "1.11" to "live", "50" to "older", "39" to "older"), newest["versions"]!!.jsonArray.map { it.jsonObject.str("version") to it.jsonObject.str("stage") })
             assertEquals("1.12", call("get_app_overview", obj("app" to "captions-bro"))["platforms"]!!.jsonArray.map { it.jsonObject }.first { it.str("platform") == "ios" }["next"]!!.jsonObject.str("version"))
             log.importPortraits(obj("app" to app, "project" to "proj1234567", "customers" to listOf(
                 obj("id" to "android", "status" to "free", "spent" to 0, "revenuecat" to obj("platform" to "iOS", "lastSeen" to now - hour, "appVersion" to "1.0"),

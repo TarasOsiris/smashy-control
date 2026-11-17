@@ -427,6 +427,13 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         return (entries.map { it.long("created") } + moves).max() < live.long("created") - 30 * DAY
     }
 
+    /** Versions (releases grouped by plain version) numbered above the live one that were abandoned (the app log's rule), so they are neither next nor anyone's previous. */
+    private fun leftBehind(byVersion: Map<String, List<JsonObject>>, events: List<JsonObject>, live: JsonObject?): Set<String> {
+        if (live == null) return emptySet()
+        val liveVersion = Health.plainVersion(live.str("version"))
+        return byVersion.filter { (x, rs) -> x.isNotEmpty() && Health.older(liveVersion, x) && abandoned(rs, events, live) }.keys
+    }
+
     /** The release live in its store (the panel's liveVersion): Google Play production, else the App Store version ready for sale, else the published direct download. */
     private fun liveRelease(releases: List<JsonObject>, platform: String): JsonObject? {
         val mine = releases.filter { it.str("platform") == platform }.sortedByDescending { it.long("created") }
@@ -480,8 +487,8 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
             "platforms" to platforms.map { p ->
                 val live = liveRelease(releases, p); val v = live?.let { Health.plainVersion(it.str("version")) }
                 val health = v?.let { Health.release(versions, crash, issues, p, it) }
-                val newer = releases.filter { it.str("platform") == p && Health.plainVersion(it.str("version")).isNotEmpty() && (v == null || Health.older(v, Health.plainVersion(it.str("version")))) }
-                    .let { list -> list.filterNot { r -> live != null && abandoned(list.filter { Health.plainVersion(it.str("version")) == Health.plainVersion(r.str("version")) }, events, live) } }
+                val byVersion = releases.filter { it.str("platform") == p }.groupBy { Health.plainVersion(it.str("version")) }; val behind = leftBehind(byVersion, events, live)
+                val newer = byVersion.filter { (x, _) -> x.isNotEmpty() && (v == null || Health.older(v, x)) && x !in behind }.values.flatten()
                 val next = newer.map { Health.plainVersion(it.str("version")) }.distinct().sortedWith(Health.newestFirst).firstOrNull()
                 o("platform" to p,
                     "live" to live?.let { r -> val went = liveSince(r, id); o("version" to v, "store" to r.str("store"), "build" to shippedBuild(r, releases), "since" to iso(went.first), "sinceApproximate" to went.second.takeIf { it }) },
@@ -537,20 +544,18 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         val live = liveRelease(releases, platform); val liveVersion = live?.let { Health.plainVersion(it.str("version")) }
         val events = log.releaseEvents(id, 2000)
         // A version left behind (a stray higher number from long ago) sorts last, so the newest real version leads.
-        val byVersion = mine.groupBy { Health.plainVersion(it.str("version")) }
-        val leftBehind = if (live == null) emptySet() else byVersion.filter { (x, rs) -> Health.older(liveVersion!!, x) && abandoned(rs, events, live) }.keys
-        fun left(x: String) = x in leftBehind
-        val (real, behind) = byVersion.keys.sortedWith(Health.newestFirst).partition { !left(it) }
-        val order = real + behind
+        val byVersion = mine.groupBy { Health.plainVersion(it.str("version")) }; val behind = leftBehind(byVersion, events, live)
+        val (real, stray) = byVersion.keys.sortedWith(Health.newestFirst).partition { it !in behind }
+        val order = real + stray
         val v = a.text("version")?.let { Health.plainVersion(it) } ?: order.firstOrNull() ?: throw NoSuchElementException("No $platform versions yet.")
         if (v !in order) throw NoSuchElementException("No version $v on $platform. Versions: ${order.take(10).joinToString()}.")
-        fun first(version: String) = mine.filter { Health.plainVersion(it.str("version")) == version }.minOf { it.long("created") }
+        fun first(version: String) = byVersion.getValue(version).minOf { it.long("created") }
         // The version before is the next lower real one, so a left-behind version never shapes another's commit window (and gets none itself).
-        val previous = if (left(v)) null else real.firstOrNull { Health.older(it, v) }; val start = first(v); val from = if (left(v)) start else previous?.let(::first) ?: (start - 60 * DAY)
+        val previous = if (v in behind) null else real.firstOrNull { Health.older(it, v) }; val start = first(v); val from = if (v in behind) start else previous?.let(::first) ?: (start - 60 * DAY)
         val names = events.filter { it.str("platform") == platform && Health.plainVersion(it.str("version")) == v && it.long("baseline") == 0L }
         val changes = log.changes(id, 2000).filter { c -> c.long("at") in (from + 1)..start && split(c.str("platforms")).let { it.isEmpty() || platform in it } }
         val health = Health.release(log.versionStats(id), log.crashFree(id), log.issues(id, System.currentTimeMillis() - 120 * DAY), platform, v)
-        fun stage(x: String) = when { liveVersion == null -> "unreleased"; x == liveVersion -> "live"; Health.older(liveVersion, x) && !left(x) -> "next"; else -> "older" }
+        fun stage(x: String) = when { liveVersion == null -> "unreleased"; x == liveVersion -> "live"; Health.older(liveVersion, x) && x !in behind -> "next"; else -> "older" }
         val went = if (stage(v) == "live") liveSince(live!!, id) else null
         return o("app" to app.str("slug"), "platform" to platform, "version" to v, "stage" to stage(v),
             "live" to if (stage(v) == "live") o("store" to live!!.str("store"), "track" to live.str("track"), "since" to iso(went!!.first), "sinceApproximate" to went.second.takeIf { it },

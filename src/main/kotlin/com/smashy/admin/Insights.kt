@@ -112,7 +112,7 @@ class Insights(private val db: Store) {
         val reviews = query("SELECT app_id appId, store, review_id id, at, rating, title, body, territory, language, version, responded FROM app_reviews WHERE at>=? $filter ORDER BY at DESC LIMIT 2000", System.currentTimeMillis() - REVIEW_DAYS * DAY)
             .map { JsonObject(it + ("responded" to JsonPrimitive(it.long("responded") == 1L))) }
         val ratings = query("SELECT app_id appId, platform, country, day, rating, count, version, version_rating versionRating, version_count versionCount FROM app_ratings WHERE day>=? $filter ORDER BY app_id, platform, day, country LIMIT 20000",
-            java.time.LocalDate.now(java.time.ZoneOffset.UTC).minusDays(180).toString())
+            java.time.LocalDate.now(java.time.ZoneOffset.UTC).minusDays(REVIEW_DAYS).toString())
         val summary = ratings.groupBy { it.long("appId") to it.str("platform") }.map { (key, rows) ->
             val latest = rows.maxOf { it.str("day") }; val today = rows.filter { it.str("day") == latest }
             fun weighted(rating: String, count: String): Double? {

@@ -37,5 +37,8 @@ export function funnel(data: AppsData, app: App, analytics?: Analytics, ads?: Ad
   }
 }
 
+/** "37%", "3.6%", "150%": one decimal under 10% so small conversions stay readable; shares can pass 100% (trials from older users). */
+export const sharePercent = (r: number) => (r > 0 && r < 0.1 ? `${(r * 100).toFixed(1)}%` : `${Math.round(r * 100)}%`)
+
 /** "37%" of a whole, or null when there is nothing to divide by. */
 export const shareOf = (part: number, whole: number | null) => (whole ? part / whole : null)
