@@ -71,6 +71,10 @@ describe("versions on their way", () => {
     // ...unless it moved lately, and a version still in preparation is next however old its entry is.
     expect(versionsOf(data({ releases: [live, rejected], events: [event(1, rejected, now - D)] }), mac, "mac")[0]).toMatchObject({ version: "39", stage: "next" })
     expect(versionsOf(data({ releases: [live, { ...stray, status: "PREPARE_FOR_SUBMISSION" }] }), mac, "mac")[0]).toMatchObject({ version: "39", stage: "next" })
+    // A dropped test build expiring long after isn't anyone working on it.
+    const dropped = release(7, { platform: "mac", version: "5.0", build: "1", status: "EXPIRED", created: now - 90 * D })
+    const expiry = { ...event(9, dropped, now - D), status: "EXPIRED" }
+    expect(versionsOf(data({ releases: [live, dropped], events: [expiry], changes: [change(1, 95 * D, { platforms: "mac" })] }), mac, "mac").find((v) => v.version === "5.0")).toMatchObject({ stage: "older", changes: [] })
   })
 
   it("dates a store state from when the entry last entered it", () => {

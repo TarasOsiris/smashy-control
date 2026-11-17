@@ -2,7 +2,7 @@ import { ChevronRight, Filter, Megaphone, Smartphone, Wallet } from "lucide-reac
 import type { App } from "@/lib/applog"
 import { money, number } from "@/lib/format"
 import { funnel, FUNNEL_DAYS, shareOf } from "@/lib/funnel"
-import { percent } from "@/lib/health"
+import { percentFine } from "@/lib/health"
 import { useAds, useAnalytics, useAppsData } from "@/lib/queries"
 
 type Step = { label: string; value: number | null; share?: number | null; of?: string; display?: string }
@@ -21,7 +21,7 @@ function Steps({ title, icon: Icon, steps, note }: { title: string; icon: typeof
             <div className="min-w-0 flex-1 rounded-md border bg-background px-2.5 py-2">
               <div className="truncate text-xs text-muted-foreground" title={s.label}>{s.label}</div>
               <div className="text-lg font-semibold tabular-nums">{s.display ?? (s.value === null ? "—" : number(s.value))}</div>
-              <div className="truncate text-xs text-muted-foreground">{s.share != null ? <><b className="font-medium text-foreground">{percent(s.share)}</b> {s.of}</> : s.of ?? " "}</div>
+              <div className="truncate text-xs text-muted-foreground">{s.share != null ? <><b className="font-medium text-foreground">{percentFine(s.share)}</b> {s.of}</> : s.of ?? " "}</div>
               <div aria-hidden className="mt-1.5 h-1 overflow-hidden rounded-full bg-muted"><div className="h-full rounded-full bg-sky-600 dark:bg-sky-400" style={{ width: `${Math.round(((s.value ?? 0) / top) * 100)}%` }} /></div>
             </div>
           </li>

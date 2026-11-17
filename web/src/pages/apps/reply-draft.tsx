@@ -38,7 +38,7 @@ export function ReplyDraft({ app, review, onClose }: { app: App; review: Review;
   // Opening the panel asks for a draft unless one was written (or is being written) before.
   useEffect(() => { if (query.data?.status === "none" && !asked.current) { asked.current = true; void draft() } })
   const a = query.data, working = a?.status === "queued" || a?.status === "running", written = a?.analysis?.result ?? null
-  const reply = text ?? written?.reply ?? "", limit = REPLY_LIMIT[review.store], over = reply.length > limit
+  const reply = text ?? written?.reply ?? "", limit = REPLY_LIMIT[review.store], length = [...reply].length, over = length > limit
   const copy = async () => { try { await navigator.clipboard.writeText(reply); toast("Reply copied. Paste it in the store’s console.") } catch { toast("Couldn’t copy the reply.", true) } }
   return (
     <div className="reply-draft mt-3 rounded-md border bg-muted/30 p-3">
@@ -59,9 +59,9 @@ export function ReplyDraft({ app, review, onClose }: { app: App; review: Review;
       )}
       {written && (
         <>
-          <Textarea value={reply} onChange={(e) => setText(e.target.value)} aria-label="Reply" rows={Math.min(8, Math.max(3, Math.ceil(reply.length / 90)))} className="bg-background" />
+          <Textarea value={reply} onChange={(e) => setText(e.target.value)} aria-label="Reply" rows={Math.min(8, Math.max(3, Math.ceil(length / 90)))} className="bg-background" />
           <div className="mt-1 flex flex-wrap items-center gap-2">
-            <span className={cn("text-xs tabular-nums", over ? "font-medium text-destructive" : "text-muted-foreground")}>{reply.length} / {limit}{over && review.store === "play" ? " — Google Play refuses longer replies" : ""}</span>
+            <span className={cn("text-xs tabular-nums", over ? "font-medium text-destructive" : "text-muted-foreground")}>{length} / {limit}{over && review.store === "play" ? " — Google Play refuses longer replies" : ""}</span>
             <div className="ml-auto flex flex-wrap gap-2">
               <Button variant="outline" size="sm" onClick={draft} disabled={asking || working}>{working ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}Redraft</Button>
               <Button variant="outline" size="sm" onClick={copy} disabled={!reply}><Copy />Copy</Button>

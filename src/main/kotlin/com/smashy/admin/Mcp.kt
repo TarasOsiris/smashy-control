@@ -57,6 +57,8 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         /** Store states of a version still on its way (the app log's IN_PROGRESS). */
         private val inProgress = setOf("WAITING_FOR_REVIEW", "IN_REVIEW", "PENDING_APPLE_RELEASE", "ACCEPTED", "PROCESSING_FOR_DISTRIBUTION", "PREPARE_FOR_SUBMISSION", "READY_FOR_REVIEW",
             "WAITING_FOR_EXPORT_COMPLIANCE", "PENDING_DEVELOPER_RELEASE", "inProgress", "draft", "halted")
+        /** Status changes that happen to a version without anyone working on it. */
+        private val passive = setOf("EXPIRED", "REPLACED_WITH_NEW_VERSION", "REMOVED_FROM_SALE", "DEVELOPER_REMOVED_FROM_SALE")
         private val customerFilters = listOf("all", "paying", "non_paying", "at_risk", "subscribers", "trials", "lapsed", "trial_ended", "billing_issues", "one_time", "free_access", "from_ads", "with_errors")
         private val customerKinds = "trial (trial started), new (new paid subscription), conversion (trial converted to paid), renewal, purchase (one-time purchase), " +
             "cancel (auto-renew turned off), resume (auto-renew turned back on), billing (billing problem), expire (subscription ended), trial_end (trial ended unpaid), refund"
@@ -419,8 +421,10 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
      */
     private fun abandoned(entries: List<JsonObject>, events: List<JsonObject>, live: JsonObject): Boolean {
         if (entries.any { it.str("status").substringBefore(' ') in inProgress }) return false
+        // A build expiring or a version being replaced happens to an abandoned version too: it isn't activity.
         val ids = entries.map { it.long("id") }.toSet()
-        return (entries.map { it.long("created") } + events.filter { it.long("releaseId") in ids }.map { it.long("at") }).max() < live.long("created") - 30 * DAY
+        val moves = events.filter { it.long("releaseId") in ids && it.str("status").substringBefore(' ') !in passive }.map { it.long("at") }
+        return (entries.map { it.long("created") } + moves).max() < live.long("created") - 30 * DAY
     }
 
     /** The release live in its store (the panel's liveVersion): Google Play production, else the App Store version ready for sale, else the published direct download. */
@@ -533,14 +537,16 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         val live = liveRelease(releases, platform); val liveVersion = live?.let { Health.plainVersion(it.str("version")) }
         val events = log.releaseEvents(id, 2000)
         // A version left behind (a stray higher number from long ago) sorts last, so the newest real version leads.
-        fun left(x: String) = live != null && Health.older(liveVersion!!, x) && abandoned(mine.filter { Health.plainVersion(it.str("version")) == x }, events, live)
-        val numeric = mine.map { Health.plainVersion(it.str("version")) }.distinct().sortedWith(Health.newestFirst); val real = numeric.filterNot(::left)
-        val order = real + numeric.filter(::left)
+        val byVersion = mine.groupBy { Health.plainVersion(it.str("version")) }
+        val leftBehind = if (live == null) emptySet() else byVersion.filter { (x, rs) -> Health.older(liveVersion!!, x) && abandoned(rs, events, live) }.keys
+        fun left(x: String) = x in leftBehind
+        val (real, behind) = byVersion.keys.sortedWith(Health.newestFirst).partition { !left(it) }
+        val order = real + behind
         val v = a.text("version")?.let { Health.plainVersion(it) } ?: order.firstOrNull() ?: throw NoSuchElementException("No $platform versions yet.")
         if (v !in order) throw NoSuchElementException("No version $v on $platform. Versions: ${order.take(10).joinToString()}.")
         fun first(version: String) = mine.filter { Health.plainVersion(it.str("version")) == version }.minOf { it.long("created") }
         // The version before is the next lower real one, so a left-behind version never shapes another's commit window (and gets none itself).
-        val previous = if (left(v)) null else real.firstOrNull { Health.older(it, v) }; val start = first(v); val from = previous?.let(::first) ?: (start - 60 * DAY)
+        val previous = if (left(v)) null else real.firstOrNull { Health.older(it, v) }; val start = first(v); val from = if (left(v)) start else previous?.let(::first) ?: (start - 60 * DAY)
         val names = events.filter { it.str("platform") == platform && Health.plainVersion(it.str("version")) == v && it.long("baseline") == 0L }
         val changes = log.changes(id, 2000).filter { c -> c.long("at") in (from + 1)..start && split(c.str("platforms")).let { it.isEmpty() || platform in it } }
         val health = Health.release(log.versionStats(id), log.crashFree(id), log.issues(id, System.currentTimeMillis() - 120 * DAY), platform, v)

@@ -1,4 +1,4 @@
-import { IN_PROGRESS, isProduction, liveVersion, markable, NEEDS_OWNER, platformsOf, PLATFORMS, splitGuide, statusLabel, statusSince, statusTone, STORES, SUBMITTED, TRACKS, type App, type AppsData, type Change, type Purchase, type Release, type ReleaseEvent, type TestGuide } from "./applog"
+import { IN_PROGRESS, isProduction, liveVersion, markable, NEEDS_OWNER, PASSIVE, platformsOf, PLATFORMS, splitGuide, statusLabel, statusSince, statusTone, STORES, SUBMITTED, TRACKS, type App, type AppsData, type Change, type Purchase, type Release, type ReleaseEvent, type TestGuide } from "./applog"
 import { compareVersions, ISSUE_MIN_PEOPLE, percentFine, plainVersion, releaseHealth, type Analytics, type Issue, type ReleaseHealth } from "./health"
 import { money, number, plural } from "./format"
 import type { Review } from "./insights"
@@ -39,10 +39,10 @@ export type VersionInfo = {
  * still being prepared, reviewed or rolled out never is, however long it has waited.
  */
 export const ABANDONED_DAYS = 30
-export function abandoned(entries: Release[], events: Pick<ReleaseEvent, "releaseId" | "at">[], live: Pick<Release, "created">) {
+export function abandoned(entries: Release[], events: Pick<ReleaseEvent, "releaseId" | "at" | "status">[], live: Pick<Release, "created">) {
   if (entries.some((r) => IN_PROGRESS.has(r.status.split(" ")[0]))) return false
   const ids = new Set(entries.map((r) => r.id))
-  const last = Math.max(...entries.map((r) => r.created), ...events.filter((e) => ids.has(e.releaseId)).map((e) => e.at))
+  const last = Math.max(...entries.map((r) => r.created), ...events.filter((e) => ids.has(e.releaseId) && !PASSIVE.has(e.status.split(" ")[0])).map((e) => e.at))
   return last < live.created - ABANDONED_DAYS * DAY
 }
 
@@ -56,8 +56,9 @@ export function versionsOf(data: AppsData, app: App, platform: string, analytics
   }
   const live = liveVersion(data, app, platform)
   // Versions left behind (a stray higher number from long ago) go to the end, so the newest real version leads.
-  const left = (v: string) => !!live && compareVersions(v, plainVersion(live.version)) > 0 && abandoned(groups.get(v)!, data.events, live)
-  const numeric = [...groups.keys()].sort((a, b) => compareVersions(b, a)), real = numeric.filter((v) => !left(v))
+  const numeric = [...groups.keys()].sort((a, b) => compareVersions(b, a))
+  const leftBehind = new Set(live ? numeric.filter((v) => compareVersions(v, plainVersion(live.version)) > 0 && abandoned(groups.get(v)!, data.events, live)) : [])
+  const left = (v: string) => leftBehind.has(v), real = numeric.filter((v) => !left(v))
   const order = [...real, ...numeric.filter(left)]
   const first = (v: string) => Math.min(...groups.get(v)!.map((r) => r.created))
   const changes = data.changes.filter((c) => c.appId === app.id && touches(c, platform))
@@ -65,8 +66,8 @@ export function versionsOf(data: AppsData, app: App, platform: string, analytics
     // The version before is the next lower real one, so a left-behind version never shapes another's commit window
     // (and gets none itself: its neighbours by number came long after it).
     const previous = left(v) ? null : real.find((x) => compareVersions(x, v) < 0) ?? null, start = first(v)
-    // The oldest known version gets the two months before it, not the whole history.
-    const from = previous ? first(previous) : start - 60 * DAY
+    // The oldest known version gets the two months before it, not the whole history; a left-behind one gets none.
+    const from = left(v) ? start : previous ? first(previous) : start - 60 * DAY
     const isLive = !!live && plainVersion(live.version) === v
     const stage: VersionInfo["stage"] = !live ? "unreleased" : isLive ? "live" : compareVersions(v, plainVersion(live.version)) > 0 && !left(v) ? "next" : "older"
     // When the live entry reached its live status (its first such event), and which build shipped: Play names it, elsewhere the newest build of the version.

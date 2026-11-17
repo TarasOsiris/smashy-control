@@ -396,7 +396,6 @@ class AppLog(private val db: Store) {
         }
     }
 
-    /** Recent customer events, newest first. */
     /** Renewals per app over the last `days` days, counted in full (the event feed above stops at 4,000 events). */
     fun renewals(app: Long?, days: Long = 90): List<JsonObject> {
         val sql = "SELECT app_id appId, COUNT(*) count FROM app_customer_events WHERE kind='renewal' AND at>=? ${if (app == null) "" else "AND app_id=?"} GROUP BY app_id"
@@ -404,6 +403,7 @@ class AppLog(private val db: Store) {
         return if (app == null) db.rows(sql, since) else db.rows(sql, since, app)
     }
 
+    /** Recent customer events, newest first. */
     fun customerEvents(app: Long?): List<JsonObject> {
         val since = System.currentTimeMillis() - 180L * 86_400_000
         val sql = "SELECT id, app_id appId, at, kind, project, customer, product, period, store, country, usd, amount, currency FROM app_customer_events WHERE at>=? ${if (app == null) "" else "AND app_id=?"} ORDER BY at DESC LIMIT 4000"
@@ -650,7 +650,7 @@ class AppLog(private val db: Store) {
     /** Every app's customers in brief, for the apps overview (the browser gets the counts, not every portrait). */
     fun customerSummary(): List<JsonObject> = db.rows("SELECT id FROM apps ORDER BY id").map { a ->
         // Only what the counts read: status, spend and the RevenueCat plans, without PostHog and Sentry.
-        val rows = db.rows("SELECT status, spent, revenuecat FROM app_customers WHERE app_id=? LIMIT 5000", a.long("id"))
+        val rows = db.rows("SELECT status, spent, revenuecat FROM app_customers WHERE app_id=? ORDER BY spent DESC, customer LIMIT 5000", a.long("id"))
             .map { obj("status" to it.str("status"), "spent" to it.num("spent"), "revenuecat" to parsed(it, "revenuecat")) }
         JsonObject(obj("appId" to a.long("id")) + customerBrief(rows))
     }

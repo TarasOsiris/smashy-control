@@ -77,6 +77,8 @@ export function statusSince(data: Pick<AppsData, "events">, r: Release) {
 export const SUBMITTED = new Set(["WAITING_FOR_REVIEW", "IN_REVIEW", "PENDING_APPLE_RELEASE", "ACCEPTED", "PROCESSING_FOR_DISTRIBUTION"])
 /** App Store states the owner has to act on: still being prepared, turned down, or approved and waiting to be released. */
 export const NEEDS_OWNER = new Set(["PREPARE_FOR_SUBMISSION", "READY_FOR_REVIEW", "WAITING_FOR_EXPORT_COMPLIANCE", "DEVELOPER_REJECTED", "REJECTED", "METADATA_REJECTED", "INVALID_BINARY", "PENDING_DEVELOPER_RELEASE"])
+/** Status changes that happen to a version without anyone working on it (a build expiring, a version being replaced). */
+export const PASSIVE = new Set(["EXPIRED", "REPLACED_WITH_NEW_VERSION", "REMOVED_FROM_SALE", "DEVELOPER_REMOVED_FROM_SALE"])
 /** Store states of a version still on its way: being prepared, reviewed, released or rolled out. */
 export const IN_PROGRESS = new Set([...SUBMITTED, "PREPARE_FOR_SUBMISSION", "READY_FOR_REVIEW", "WAITING_FOR_EXPORT_COMPLIANCE", "PENDING_DEVELOPER_RELEASE", "inProgress", "draft", "halted"])
 
@@ -257,7 +259,7 @@ export function platformFacts(data: AppsData, app: App, platform: string): Relea
     return facts
   }
   const versions = rel.filter((r) => r.store === "app_store"), live = versions.find((r) => LIVE.has(r.status))
-  const next = versions.find((r) => !LIVE.has(r.status) && !["REPLACED_WITH_NEW_VERSION", "REMOVED_FROM_SALE", "DEVELOPER_REMOVED_FROM_SALE"].includes(r.status) && (!live || r.created > live.created))
+  const next = versions.find((r) => !LIVE.has(r.status) && !PASSIVE.has(r.status) && (!live || r.created > live.created))
   const build = rel.find((r) => r.store === "testflight" && r.status !== "EXPIRED"), direct = rel.find((r) => r.store === "direct" && r.status === "published")
   if (live) facts.push(fact("Live", live, false))
   if (next) facts.push({ ...fact("Next", next), build: build && build.version === next.version ? build.build : "" })

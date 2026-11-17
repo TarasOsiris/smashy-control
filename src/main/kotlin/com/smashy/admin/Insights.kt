@@ -24,6 +24,8 @@ class Insights(private val db: Store) {
         private val language = Regex("[A-Za-z]{2,3}([_-][A-Za-z0-9]{2,8}){0,2}")
         private val versionName = Regex("[A-Za-z0-9._()+ -]{0,60}")
         private const val DAY = 86_400_000L
+        /** How far back reviews are listed, and answered. */
+        private const val REVIEW_DAYS = 180L
         private val resourceId = Regex("[a-zA-Z0-9]{1,64}")
         /** Failed checks in a row that open a URL incident, and certificate days left that open a certificate incident. */
         const val DOWN_AFTER = 3
@@ -93,21 +95,21 @@ class Insights(private val db: Store) {
         }
     }
 
+    /** One review by `<store>:<review id>`, as `reviews` lists it (the last 180 days), or null. */
+    fun review(app: Long, key: String): JsonObject? {
+        val store = key.substringBefore(':'); val id = key.substringAfter(':', "")
+        return db.rows("SELECT app_id appId, store, review_id id, at, rating, title, body, territory, language, version, responded FROM app_reviews WHERE app_id=? AND store=? AND review_id=? AND at>=?", app, store, id, System.currentTimeMillis() - REVIEW_DAYS * DAY)
+            .firstOrNull()?.let { JsonObject(it + ("responded" to JsonPrimitive(it.long("responded") == 1L))) }
+    }
+
     /**
      * Reviews of the last 180 days, newest first, and App Store rating snapshots of those days per platform and storefront.
      * `summary` combines each app's storefronts on the latest day per platform: counts add up and averages are weighted by them.
      */
-    /** One review by `<store>:<review id>`, as `reviews` lists it, or null. */
-    fun review(app: Long, key: String): JsonObject? {
-        val store = key.substringBefore(':'); val id = key.substringAfter(':', "")
-        return db.rows("SELECT app_id appId, store, review_id id, at, rating, title, body, territory, language, version, responded FROM app_reviews WHERE app_id=? AND store=? AND review_id=?", app, store, id)
-            .firstOrNull()?.let { JsonObject(it + ("responded" to JsonPrimitive(it.long("responded") == 1L))) }
-    }
-
     fun reviews(app: Long?): JsonObject {
         val filter = if (app == null) "" else "AND app_id=?"
         fun query(sql: String, since: Any) = if (app == null) db.rows(sql, since) else db.rows(sql, since, app)
-        val reviews = query("SELECT app_id appId, store, review_id id, at, rating, title, body, territory, language, version, responded FROM app_reviews WHERE at>=? $filter ORDER BY at DESC LIMIT 2000", System.currentTimeMillis() - 180 * DAY)
+        val reviews = query("SELECT app_id appId, store, review_id id, at, rating, title, body, territory, language, version, responded FROM app_reviews WHERE at>=? $filter ORDER BY at DESC LIMIT 2000", System.currentTimeMillis() - REVIEW_DAYS * DAY)
             .map { JsonObject(it + ("responded" to JsonPrimitive(it.long("responded") == 1L))) }
         val ratings = query("SELECT app_id appId, platform, country, day, rating, count, version, version_rating versionRating, version_count versionCount FROM app_ratings WHERE day>=? $filter ORDER BY app_id, platform, day, country LIMIT 20000",
             java.time.LocalDate.now(java.time.ZoneOffset.UTC).minusDays(180).toString())
