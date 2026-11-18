@@ -1,27 +1,27 @@
 import { useState, type ReactNode } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import {
-  Activity, ArrowDownWideNarrow, ArrowLeft, Bug, CalendarClock, CalendarDays, CalendarPlus, ChevronDown, CircleCheck, CircleDollarSign, CircleHelp, CircleSlash, Clock, Copy, Cpu, CreditCard, Dot, Download, Flag, Gift, Globe, Hash, History,
+  Activity, ArrowDown, ArrowDownWideNarrow, ArrowLeft, ArrowUp, ArrowUpDown, ArrowUpNarrowWide, Bug, CalendarClock, CalendarDays, CalendarPlus, ChevronDown, CircleCheck, CircleDollarSign, CircleHelp, CircleSlash, Clock, Copy, Cpu, CreditCard, Dot, Download, Flag, Gift, Globe, Hash, History,
   Hourglass, Image, Info, ExternalLink, Fingerprint, FlaskConical, KeyRound, Layers, LayoutTemplate, Leaf, Lightbulb, ListChecks, LoaderCircle, Mail, MapPin, Megaphone, MonitorSmartphone, MousePointer2, MousePointerClick, OctagonAlert, Package,
-  Phone, RefreshCw, Repeat, Route, Search, ShieldCheck, ShoppingBag, SlidersHorizontal, Smartphone, Sparkles, Tag, TrendingUp, TriangleAlert, User, UserMinus, Users, UserX, type LucideIcon,
+  Phone, RefreshCw, Repeat, Route, Search, ShieldCheck, ShoppingBag, SlidersHorizontal, Smartphone, Sparkles, Tag, TrendingUp, TriangleAlert, User, UserMinus, Users, UserX, X, type LucideIcon,
 } from "lucide-react"
 import { api, ApiError } from "@/lib/api"
 import { customerName, customerUrl, productName, type App, type CustomerEvent } from "@/lib/applog"
 import {
   acquisition, activitySeries, breakdown, currentPlan, customerState, deviceName, eventLabel, firstSeen, isPaying, journey, lastActive, overview, CUSTOMER_PLATFORMS, customerPlatform, normalizePlatform, type CustomerPlatform, posthogCustomerLink, sentryCustomerLink, sentryIssueLink, shortDate, utcDay,
-  type Customer, type CustomerIssue, riskReasons, RISK_REASONS, type CustomerLinks, type JourneyItem, type Session, atRisk, contact, grantEnds, isGrant, place, readAnalysis, usesNow, type AnalysisAction, type AnalysisSection, type CustomerAnalysis, type Finding, type FindingTone } from "@/lib/customers"
+  type Customer, type CustomerIssue, CUSTOMER_SORTS, type CustomerSort, matchesSearch, sortCustomers, sortName, sortsUp, riskReasons, RISK_REASONS, type CustomerLinks, type JourneyItem, type Session, atRisk, contact, grantEnds, isGrant, place, readAnalysis, usesNow, type AnalysisAction, type AnalysisSection, type CustomerAnalysis, type Finding, type FindingTone } from "@/lib/customers"
 import { clock, dateTime, dayLabel, money, number, plural, relative, time } from "@/lib/format"
 import { AdsSection } from "./reviews"
 import { FunnelSection } from "./funnel"
 import { isFailure } from "@/lib/health"
 import { useCustomer, useCustomerAnalysis, useCustomers } from "@/lib/queries"
-import { hrefWith, useParam, useRoute } from "@/lib/router"
+import { hrefWith, setParams, useParam, useRoute } from "@/lib/router"
 import { cn } from "@/lib/utils"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
-import { Input } from "@/components/ui/input"
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
@@ -161,14 +161,19 @@ function RankedBars({ rows }: { rows: { key: string; label: ReactNode; value: nu
 
 const FILTERS = ["paying", "non_paying", "risk", "trials", "lapsed", "all"] as const
 type Filter = (typeof FILTERS)[number]
-type Sort = "spent" | "active" | "newest" | "errors"
-const SORTS: Record<Sort, [string, (a: Customer, b: Customer) => number, LucideIcon]> = {
-  spent: ["Most spent", (a, b) => b.spent - a.spent || lastActive(b) - lastActive(a), CircleDollarSign],
-  active: ["Recently active", (a, b) => lastActive(b) - lastActive(a), Activity],
-  newest: ["Newest", (a, b) => firstSeen(b) - firstSeen(a), CalendarPlus],
-  errors: ["Most errors", (a, b) => errorCount(b) - errorCount(a) || b.spent - a.spent, Bug],
+/** Each group's button label and icon, and what its people are called in a sentence. */
+const GROUPS: Record<Filter, [string, LucideIcon, string]> = {
+  paying: ["Paying", CircleDollarSign, "paying customers"],
+  non_paying: ["Non-paying", User, "non-paying customers"],
+  risk: ["At risk", TriangleAlert, "customers at risk"],
+  trials: ["Trials", Hourglass, "customers in a trial"],
+  lapsed: ["Lapsed", UserMinus, "lapsed customers"],
+  all: ["All", Users, "customers"],
 }
-const errorCount = (c: Customer) => (c.sentry?.issues ?? []).reduce((n, i) => n + (Number(i.events) || 0), 0)
+const SORT_KEYS = Object.keys(CUSTOMER_SORTS) as CustomerSort[]
+/** The sort in the address: its name, with a leading "-" when turned the other way round. */
+const SORT_VALUES = SORT_KEYS.flatMap((k) => [k, `-${k}`])
+const SORT_ICONS: Record<CustomerSort, LucideIcon> = { spent: CircleDollarSign, active: Activity, usage: TrendingUp, newest: CalendarPlus, errors: Bug, ends: CalendarClock }
 function matches(c: Customer, filter: Filter) {
   if (filter === "paying") return isPaying(c)
   if (filter === "non_paying") return !isPaying(c)
@@ -289,12 +294,81 @@ function RiskReasons({ list, reason, onReason }: { list: Customer[]; reason: str
   )
 }
 
+/** A column heading that sorts the list by its figure; pressing it again turns the order round. */
+function SortHeader({ value, sort, reversed, onSort, className, children }: { value: CustomerSort; sort: CustomerSort; reversed: boolean; onSort: (s: CustomerSort, reversed: boolean) => void; className?: string; children: ReactNode }) {
+  const on = value === sort, Arrow = !on ? ArrowUpDown : sortsUp(value, reversed) ? ArrowUp : ArrowDown, next = sortName(value, on && !reversed)
+  return (
+    <button type="button" onClick={() => onSort(value, on ? !reversed : false)} aria-label={`Sort: ${next}`} title={`Sort: ${next}`}
+      className={cn("group inline-flex items-center gap-1 rounded-sm transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none", on && "text-foreground", className)}>
+      {children}<Arrow className={cn("size-3 shrink-0", !on && "opacity-0 group-hover:opacity-60 group-focus-visible:opacity-60")} aria-hidden />
+    </button>
+  )
+}
+
+const PAGE = 50
+/** How far each list view (its address without the open customer) was expanded, so the way back from a portrait keeps the customer in reach. */
+const expanded = new Map<string, number>()
+
+/** The customers of the current view under headings that sort them; the headings stay put (and keep focus) as the order changes. */
+function CustomerList({ app, list, sort, reversed, onSort }: { app: App; list: Customer[]; sort: CustomerSort; reversed: boolean; onSort: (s: CustomerSort, reversed: boolean) => void }) {
+  const header = { sort, reversed, onSort }
+  return (
+    <div className="overflow-hidden rounded-lg border bg-card">
+      <div className="customer-columns hidden grid-cols-[minmax(0,1fr)_6rem_6rem_5.5rem] items-center gap-x-4 border-b bg-muted/30 px-4 py-2 text-xs font-medium text-muted-foreground md:grid">
+        <span>Customer</span>
+        <SortHeader value="spent" {...header} className="justify-self-end">Spent</SortHeader>
+        <SortHeader value="usage" {...header}>Last 30 days</SortHeader>
+        <SortHeader value="active" {...header} className="justify-self-end">Last active</SortHeader>
+      </div>
+      <CustomerRows app={app} list={list} />
+    </div>
+  )
+}
+
+/** The rows, 50 at a time; a new view starts again at 50 (rows still in it stay mounted), and "Show all" stays all as the list grows. */
+function CustomerRows({ app, list }: { app: App; list: Customer[] }) {
+  const view = hrefWith({ customer: null, range: null }, useRoute())
+  const [paged, setPaged] = useState(() => ({ view, limit: expanded.get(view) ?? PAGE }))
+  if (paged.view !== view) setPaged({ view, limit: expanded.get(view) ?? PAGE })
+  const { limit } = paged
+  const show = (n: number) => { expanded.set(view, n); setPaged({ view, limit: n }) }
+  return (
+    <>
+      <ul className="customer-list divide-y">{list.slice(0, limit).map((c) => <CustomerRow key={c.id} app={app} c={c} />)}</ul>
+      {list.length > limit && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-2 text-sm text-muted-foreground">
+          <span className="tabular-nums">Showing {number(limit)} of {number(list.length)}</span>
+          <span className="flex gap-1">
+            <Button variant="ghost" size="sm" onClick={() => show(limit + PAGE)}>Show {number(Math.min(PAGE, list.length - limit))} more</Button>
+            <Button variant="ghost" size="sm" onClick={() => show(Infinity)}>Show all</Button>
+          </span>
+        </div>
+      )}
+    </>
+  )
+}
+
+/** The search field: Escape or the cross clears it. */
+function CustomerSearch({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  return (
+    <InputGroup className="h-7 w-full sm:w-72">
+      <InputGroupAddon><Search /></InputGroupAddon>
+      <InputGroupInput value={value} onChange={(e) => onChange(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape" && value) { e.preventDefault(); e.stopPropagation(); onChange("") } }}
+        placeholder="Name, email, ID, country or plan" aria-label="Find a customer by name, email, ID, country, plan or version" />
+      {value && <InputGroupAddon align="inline-end"><InputGroupButton size="icon-xs" aria-label="Clear search" onClick={() => onChange("")}><X /></InputGroupButton></InputGroupAddon>}
+    </InputGroup>
+  )
+}
+
 export function CustomersTab({ app }: { app: App }) {
   const { params } = useRoute(), selected = params.get("customer")
   const query = useCustomers(app.id)
   // The list's filter, sort and search live in the address, so a link (and the way back from a portrait) keeps them.
   const [platform, setPlatform] = useParam("platform", "all", ["all", ...Object.keys(CUSTOMER_PLATFORMS)])
-  const [filter, setFilter] = useParam<Filter>("show", "paying", FILTERS), [reason, setReason] = useParam<string>("reason", ""), [sort, setSort] = useParam<Sort>("sort", "spent", Object.keys(SORTS) as Sort[]), [search, setSearch] = useParam<string>("q", "")
+  const [filter] = useParam<Filter>("show", "paying", FILTERS), [reason, setReason] = useParam<string>("reason", ""), [search, setSearch] = useParam<string>("q", "")
+  // At-risk customers read soonest-ending first unless another order is picked.
+  const defaultSort: CustomerSort = filter === "risk" ? "ends" : "spent"
+  const [sortValue, setSort] = useParam<string>("sort", defaultSort, SORT_VALUES), reversed = sortValue.startsWith("-"), sort = sortValue.replace(/^-/, "") as CustomerSort
   if (selected) return <CustomerPortrait app={app} id={selected} />
   if (!query.data) {
     if (query.error) return <Alert variant="destructive"><OctagonAlert /><AlertDescription>{query.error.message}</AlertDescription></Alert>
@@ -306,15 +380,21 @@ export function CustomersTab({ app }: { app: App }) {
       <EmptyDescription>The host collects all RevenueCat customers hourly, including free users, with their activity from PostHog and errors from Sentry.</EmptyDescription></EmptyHeader></Empty>
   )
   const scoped = customers.filter((c) => platform === "all" || customerPlatform(c) === platform)
-  const needle = search.trim().toLowerCase()
-  // At-risk customers read soonest-ending first, whatever the sort says.
-  const soonest = (a: Customer, b: Customer) => (atRisk(a)?.ends || Infinity) - (atRisk(b)?.ends || Infinity)
-  const found = (c: Customer) => [c.id, customerName(c.id), contact(c).name, contact(c).email].some((x) => x.toLowerCase().includes(needle))
-  // A reason no one in this selection has (after a platform switch) filters nothing, so the list never empties without a card to undo it.
+  const needle = search.trim()
+  // A search narrows every group, so each button counts the matches it holds.
+  const matched = needle ? scoped.filter((c) => matchesSearch(c, needle)) : scoped
+  // A reason no one on this platform has filters nothing, so the list never empties without a card to undo it.
   const active = filter === "risk" && scoped.some((c) => atRisk(c)?.reason === reason) ? reason : ""
-  const byReason = (c: Customer) => !active || atRisk(c)?.reason === active
-  const shown = scoped.filter((c) => matches(c, filter) && byReason(c) && (!needle || found(c))).sort(filter === "risk" ? soonest : SORTS[sort][1])
-  const count = (f: Filter) => scoped.filter((c) => matches(c, f)).length
+  const inFilter = matched.filter((c) => matches(c, filter))
+  const shown = sortCustomers(active ? inFilter.filter((c) => atRisk(c)?.reason === active) : inFilter, sort, reversed)
+  const elsewhere = matched.length - inFilter.length
+  const count = (f: Filter) => (f === filter ? inFilter : matched.filter((c) => matches(c, f))).length
+  const showGroup = (f: Filter) => setParams({ show: f === "paying" ? null : f, reason: null })
+  const sortBy = (s: CustomerSort, back: boolean) => setSort(back ? `-${s}` : s)
+  const narrowed = filter !== "paying" || !!needle || !!active || sortValue !== defaultSort
+  const clear = () => setParams({ show: null, reason: null, q: null, sort: null })
+  const where = platform === "all" ? "" : ` on ${CUSTOMER_PLATFORMS[platform as CustomerPlatform]}`
+  const [, , noun] = GROUPS[filter], SortIcon = SORT_ICONS[sort], flip = `Reverse order: ${sortName(sort, !reversed)}`
   return (
     <div className="customers-tab">
       <LinkNote links={links} app={app} />
@@ -331,28 +411,48 @@ export function CustomersTab({ app }: { app: App }) {
       <Overview list={scoped} />
       {platform === "all" && <FunnelSection app={app} />}
       {platform === "all" && <AdsSection app={app} />}
-      <div className="mb-3 flex flex-wrap items-center gap-2">
-        <ToggleGroup type="single" variant="outline" size="sm" value={filter} onValueChange={(v) => v && setFilter(v as Filter)} aria-label="Show">
-          <ToggleGroupItem value="paying"><CircleDollarSign />Paying {count("paying")}</ToggleGroupItem>
-          <ToggleGroupItem value="non_paying"><User />Non-paying {count("non_paying")}</ToggleGroupItem>
-          <ToggleGroupItem value="risk"><TriangleAlert />At risk {count("risk")}</ToggleGroupItem>
-          <ToggleGroupItem value="trials"><Hourglass />Trials {count("trials")}</ToggleGroupItem>
-          <ToggleGroupItem value="lapsed"><UserMinus />Lapsed {count("lapsed")}</ToggleGroupItem>
-          <ToggleGroupItem value="all"><Users />All {scoped.length}</ToggleGroupItem>
+      <div className="customer-toolbar mb-3 space-y-2">
+        <ToggleGroup type="single" variant="outline" size="sm" value={filter} onValueChange={(v) => v && showGroup(v as Filter)} aria-label="Show" className="flex flex-wrap justify-start">
+          {FILTERS.map((f) => {
+            const [label, Icon] = GROUPS[f], n = count(f)
+            return <ToggleGroupItem key={f} value={f} className={cn(!n && f !== filter && "text-muted-foreground")}><Icon />{label} <span className="tabular-nums opacity-70">{number(n)}</span></ToggleGroupItem>
+          })}
         </ToggleGroup>
-        <Select value={sort} onValueChange={(v) => setSort(v as Sort)} disabled={filter === "risk"}>
-          <SelectTrigger size="sm" aria-label="Sort"><ArrowDownWideNarrow className="text-muted-foreground" /><SelectValue /></SelectTrigger>
-          <SelectContent>{(Object.keys(SORTS) as Sort[]).map((s) => { const Icon = SORTS[s][2]; return <SelectItem key={s} value={s}><Icon />{SORTS[s][0]}</SelectItem> })}</SelectContent>
-        </Select>
-        <div className="relative ml-auto w-full sm:w-56">
-          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Find a name, email or ID" aria-label="Find a customer by name, email or ID" className="h-8 pl-8" />
+        <div className="flex flex-wrap items-center gap-2">
+          <CustomerSearch value={search} onChange={setSearch} />
+          <div className="flex items-center gap-1">
+            <Select value={sort} onValueChange={(v) => sortBy(v as CustomerSort, false)}>
+              <SelectTrigger size="sm" aria-label="Sort"><SelectValue><SortIcon />{sortName(sort, reversed)}</SelectValue></SelectTrigger>
+              <SelectContent>{SORT_KEYS.map((k) => { const Icon = SORT_ICONS[k]; return <SelectItem key={k} value={k}><Icon />{CUSTOMER_SORTS[k].label}</SelectItem> })}</SelectContent>
+            </Select>
+            <Button variant="outline" size="icon-sm" aria-pressed={reversed} aria-label={flip} title={flip} onClick={() => sortBy(sort, !reversed)}>
+              {sortsUp(sort, reversed) ? <ArrowUpNarrowWide /> : <ArrowDownWideNarrow />}
+            </Button>
+          </div>
+          <p role="status" className="customer-count flex flex-wrap items-center gap-x-3 text-sm text-muted-foreground sm:ml-auto">
+            <span className="tabular-nums">{number(shown.length)} of {plural(scoped.length, "customer")}{where}{shown.some((c) => c.spent) && ` · ${money(shown.reduce((n, c) => n + c.spent, 0), "USD")} spent`}</span>
+            {narrowed && <Button variant="link" size="sm" className="h-auto p-0" onClick={clear}>Clear filters</Button>}
+          </p>
         </div>
+        {elsewhere > 0 && shown.length > 0 && (
+          <p className="search-elsewhere text-xs text-muted-foreground">
+            {elsewhere === 1 ? "1 more match is" : `${number(elsewhere)} more matches are`} outside {GROUPS[filter][0]}. <Button variant="link" size="sm" className="h-auto p-0 text-xs" onClick={() => showGroup("all")}>Show all matches</Button>
+          </p>
+        )}
       </div>
       {filter === "risk" && <RiskReasons list={scoped} reason={active} onReason={setReason} />}
       {shown.length ? (
-        <ul className="customer-list divide-y rounded-lg border bg-card">{shown.map((c) => <CustomerRow key={c.id} app={app} c={c} />)}</ul>
-      ) : <p className="rounded-lg border px-4 py-6 text-center text-sm text-muted-foreground">No customers match.</p>}
+        <CustomerList app={app} list={shown} sort={sort} reversed={reversed} onSort={sortBy} />
+      ) : (
+        <Empty className="customers-empty border border-solid">
+          <EmptyHeader><EmptyDescription>{needle ? <>No {noun}{where} match “{needle}”.</> : <>No {noun}{where} right now.</>}</EmptyDescription></EmptyHeader>
+          <EmptyContent>
+            {elsewhere > 0 ? <Button variant="outline" size="sm" onClick={() => showGroup("all")}>Show {elsewhere === 1 ? "the match" : `${number(elsewhere)} matches`} in All</Button>
+              : needle ? <Button variant="outline" size="sm" onClick={() => setSearch("")}>Clear search</Button>
+                : filter !== "all" && <Button variant="outline" size="sm" onClick={() => showGroup("all")}>Show all customers</Button>}
+          </EmptyContent>
+        </Empty>
+      )}
       <p className="mt-3 flex items-center gap-1.5 text-xs text-muted-foreground"><RefreshCw className="size-3 shrink-0" />Updated {relative(Math.max(...customers.map((c) => c.updated)))}. App activity covers 180 days and errors 90. Revenue is what the stores charged, before fees.</p>
     </div>
   )

@@ -22,8 +22,9 @@ export function flag(code: string | null | undefined) {
 export function countryName(code: string | null | undefined) {
   const c = countryCode(code)
   if (!c) return String(code ?? "")
-  try { return new Intl.DisplayNames(["en"], { type: "region" }).of(c) ?? c } catch { return c }
+  try { return (regions ??= new Intl.DisplayNames(["en"], { type: "region" })).of(c) ?? c } catch { return c }
 }
+let regions: Intl.DisplayNames | undefined
 
 /** "Ukrainian" for uk, "German" for de_DE: Google Play reviews carry the reviewer's language, not a country. */
 export function languageName(code: string | null | undefined) {

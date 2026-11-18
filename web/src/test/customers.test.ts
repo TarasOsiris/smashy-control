@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { acquisition, activitySeries, atRisk, breakdown, contact, customerPlatform, normalizePlatform, customerState, readAnalysis, eventLabel, firstSeen, journey, overview, place, usesNow, sentryCustomerLink, sentryIssueLink, sessionsOf, type Customer, type RecentEvent } from "@/lib/customers"
+import { accessEnds, acquisition, utcDay, activitySeries, atRisk, matchesSearch, sortCustomers, breakdown, contact, customerPlatform, normalizePlatform, customerState, readAnalysis, eventLabel, firstSeen, journey, overview, place, usesNow, sentryCustomerLink, sentryIssueLink, sessionsOf, type Customer, type RecentEvent } from "@/lib/customers"
 import type { CustomerEvent } from "@/lib/applog"
 
 const D = 86400000, NOW = Date.UTC(2026, 10, 14, 15)
@@ -172,5 +172,44 @@ describe("charts and overview", () => {
     expect(new URL(sentryCustomerLink("$RCAnonymousID:abc")).searchParams.get("query")).toBe('user.id:"$RCAnonymousID:abc" OR rc_user_id:"$RCAnonymousID:abc"')
     expect(sentryIssueLink("123", "x")).toMatch(/^https:\/\/nineva-studios\.sentry\.io\/issues\/123\/\?query=/)
     expect(sentryIssueLink("../x", "x")).toBeNull()
+  })
+})
+
+describe("sorting and finding customers", () => {
+  const ids = (list: Customer[]) => list.map((c) => c.id)
+  it("orders by a figure either way, keeps customers without it last and breaks ties by spend", () => {
+    const a = customer({ id: "a", spent: 50 }, { lastSeen: NOW - 3 * D }), b = customer({ id: "b", spent: 10 }, { lastSeen: NOW - D })
+    const never = customer({ id: "never", spent: 0 }, { lastSeen: 0 }), tie = customer({ id: "tie", spent: 60 }, { lastSeen: NOW - D })
+    expect(ids(sortCustomers([b, never, a], "spent"))).toEqual(["a", "b", "never"])
+    // Spending nothing is a figure, so it leads "Least spent"; never being seen is not, so it trails "Longest inactive".
+    expect(ids(sortCustomers([b, never, a], "spent", true))).toEqual(["never", "b", "a"])
+    expect(ids(sortCustomers([never, a, b, tie], "active", false, NOW))).toEqual(["tie", "b", "a", "never"])
+    expect(ids(sortCustomers([never, a, b, tie], "active", true, NOW))).toEqual(["a", "tie", "b", "never"])
+  })
+
+  it("reads ending soonest first, with nothing running last", () => {
+    const soon = customer({ id: "soon" }, { subscriptions: [sub({ autoRenew: "will_not_renew", periodEndsAt: NOW + D })] })
+    const later = customer({ id: "later" }, { subscriptions: [sub({ periodEndsAt: NOW + 9 * D })] })
+    const free = customer({ id: "free", status: "free", spent: 0 }, { subscriptions: [] })
+    expect(accessEnds(free)).toBe(0)
+    expect(ids(sortCustomers([free, later, soon], "ends"))).toEqual(["soon", "later", "free"])
+    expect(ids(sortCustomers([free, later, soon], "ends", true))).toEqual(["later", "soon", "free"])
+    const grant = (ends: number) => sub({ product: "", period: "", store: "promotional", autoRenew: "will_not_renew", usd: 0, periodEndsAt: ends })
+    expect(accessEnds(customer({ spent: 0 }, { subscriptions: [grant(NOW + 2 * D)] }))).toBe(NOW + 2 * D)
+    expect(accessEnds(customer({ spent: 0 }, { subscriptions: [grant(Date.now() + 200 * 365 * D)] }))).toBe(0)
+  })
+
+  it("counts no events in 30 days as least used, ahead of customers whose activity isn't imported", () => {
+    const idle = customer({ id: "idle", posthog: { daily: [[utcDay(NOW - 40 * D), 9, 1]] } as unknown as Customer["posthog"] })
+    const busy = customer({ id: "busy", posthog: { daily: [[utcDay(NOW), 5, 1], [utcDay(NOW - 29 * D), 2, 1]] } as unknown as Customer["posthog"] })
+    const unknown = customer({ id: "unknown", posthog: null })
+    expect(ids(sortCustomers([unknown, idle, busy], "usage", false, NOW))).toEqual(["busy", "idle", "unknown"])
+    expect(ids(sortCustomers([unknown, busy, idle], "usage", true, NOW))).toEqual(["idle", "busy", "unknown"])
+  })
+
+  it("finds customers by any of the words in their ID, name, email, country or plan", () => {
+    const c = customer({ id: "$RCAnonymousID:00000000000000000000000000e2348a" }, { country: "DE", attributes: { $displayName: "Olena K", $email: "olena@example.com" } })
+    for (const q of ["e2348a", "#e2348a", "olena", "EXAMPLE.com", "germany", "de yearly", "  "]) expect(matchesSearch(c, q)).toBe(true)
+    for (const q of ["france", "olena monthly"]) expect(matchesSearch(c, q)).toBe(false)
   })
 })

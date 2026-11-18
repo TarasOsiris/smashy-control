@@ -1,4 +1,5 @@
-import type { CustomerEvent, Tone } from "./applog"
+import { customerName, type CustomerEvent, type Tone } from "./applog"
+import { countryName } from "./countries"
 import { localDay } from "./format"
 import { href } from "./router"
 import { isFailure, sqlLink } from "./health"
@@ -95,9 +96,12 @@ export function currentPlan(c: Customer): RcSubscription | null {
   return subs.find((s) => s.access && !isGrant(s)) ?? subs.find((s) => s.access) ?? subs[0] ?? null
 }
 
+/** When a plan's current period (or the plan) ends; 0 when unknown. */
+export const planEnds = (plan: RcSubscription | null | undefined) => Number(plan?.periodEndsAt || plan?.endsAt) || 0
+
 /** What the customer is now, in a word, with the date that matters next. */
 export function customerState(c: Customer): { label: string; tone: Tone; note: string } {
-  const plan = currentPlan(c), ends = plan?.periodEndsAt || plan?.endsAt || 0, cancelled = plan?.autoRenew === "will_not_renew"
+  const plan = currentPlan(c), ends = planEnds(plan), cancelled = plan?.autoRenew === "will_not_renew"
   if (isGrant(plan) && plan!.access) return { label: "Free access", tone: "ready", note: grantEnds(ends) }
   switch (c.status) {
     case "free": return { label: "Free user", tone: "neutral", note: "no trial or purchase" }
@@ -169,7 +173,7 @@ export function deviceName(device: string | undefined, os: string | undefined) {
  * it converts. `ends` is when access ends (0 when RevenueCat gives no date); `monthly` is what the plan is worth a month.
  */
 export function atRisk(c: Customer): { reason: string; ends: number; monthly: number } | null {
-  const plan = currentPlan(c), ends = Number(plan?.periodEndsAt || plan?.endsAt) || 0
+  const plan = currentPlan(c), ends = planEnds(plan)
   if (isGrant(plan)) return null
   const monthly = plan ? monthlyValue(plan) : 0
   if (c.status === "in_grace_period" || c.status === "in_billing_retry") return { reason: "Payment failing", ends, monthly }
@@ -364,4 +368,71 @@ export function posthogCustomerLink(project: number | undefined, persons: string
     "ORDER BY timestamp DESC",
     "LIMIT 1000",
   ].join("\n"))
+}
+
+/* ---------- Sorting and finding customers ---------- */
+
+/** Events in the app over the last `days` days: what the list's activity line draws. */
+export const recentEvents = (c: Customer, days = 30, now = Date.now()) => activitySeries(c.posthog?.daily, days, now).reduce((n, d) => n + d.events, 0)
+/** Error events matched to the customer in Sentry. */
+export const errorCount = (c: Customer) => (c.sentry?.issues ?? []).reduce((n, i) => n + (Number(i.events) || 0), 0)
+/** When paid access, a trial or a dated grant ends or renews next; 0 when nothing is running or a grant is for life. */
+export function accessEnds(c: Customer) {
+  const risk = atRisk(c)
+  if (risk?.ends) return risk.ends
+  const plan = currentPlan(c), ends = plan?.access ? planEnds(plan) : 0
+  return isGrant(plan) && forLife(ends) ? 0 : ends
+}
+
+export type CustomerSort = "spent" | "active" | "usage" | "newest" | "errors" | "ends"
+/**
+ * Each sort's name both ways, the figure it orders by (null when the customer has none: never seen, activity not imported,
+ * nothing running), and whether it naturally reads smallest first.
+ */
+export const CUSTOMER_SORTS: Record<CustomerSort, { label: string; reversed: string; key: (c: Customer, now: number) => number | null; ascending?: boolean }> = {
+  spent: { label: "Most spent", reversed: "Least spent", key: (c) => c.spent },
+  active: { label: "Recently active", reversed: "Longest inactive", key: (c) => lastActive(c) || null },
+  usage: { label: "Most used, 30 days", reversed: "Least used, 30 days", key: (c, now) => (c.posthog ? recentEvents(c, 30, now) : null) },
+  newest: { label: "Newest", reversed: "Oldest", key: (c) => firstSeen(c) || null },
+  errors: { label: "Most errors", reversed: "Fewest errors", key: errorCount },
+  ends: { label: "Renews or ends soonest", reversed: "Renews or ends latest", key: (c) => accessEnds(c) || null, ascending: true },
+}
+/** Whether a sort, as picked, reads smallest first. */
+export const sortsUp = (sort: CustomerSort, reversed: boolean) => !!CUSTOMER_SORTS[sort].ascending !== reversed
+/** A sort's name the way round it is picked: "Most spent", or reversed "Least spent". */
+export const sortName = (sort: CustomerSort, reversed: boolean) => (reversed ? CUSTOMER_SORTS[sort].reversed : CUSTOMER_SORTS[sort].label)
+
+/**
+ * The customers in a sort's order, or the other way round. Customers without the figure come last either way, so
+ * "Longest inactive" starts with real people rather than ones never seen. Ties go to who spent more, then who was active more recently.
+ */
+export function sortCustomers(list: Customer[], sort: CustomerSort, reversed = false, now = Date.now()) {
+  const key = CUSTOMER_SORTS[sort].key, sign = sortsUp(sort, reversed) ? 1 : -1
+  return list.map((c) => ({ c, k: key(c, now) })).sort((a, b) =>
+    (a.k === null ? 1 : 0) - (b.k === null ? 1 : 0)
+    || sign * ((a.k ?? 0) - (b.k ?? 0))
+    || b.c.spent - a.c.spent
+    || lastActive(b.c) - lastActive(a.c)
+    || a.c.id.localeCompare(b.c.id),
+  ).map((x) => x.c)
+}
+
+/** Each customer's searchable text, built once per customer object (the list keeps its objects until the next fetch). */
+const searchText = new WeakMap<Customer, string>()
+function textOf(c: Customer) {
+  let text = searchText.get(c)
+  if (text === undefined) {
+    const who = contact(c), rc = c.revenuecat, country = rc?.country || "", version = usesNow(c).version
+    text = [c.id, customerName(c.id), who.name, who.email, country, country && countryName(country),
+      ...(rc?.subscriptions ?? []).map((s) => s.product), ...(rc?.purchases ?? []).map((p) => p.product), version && `version ${version}`].join("\n").toLowerCase()
+    searchText.set(c, text)
+  }
+  return text
+}
+/** Whether a customer answers a search: every word is in their ID (full or short), name, email, country (code or name), plan or app version. */
+export function matchesSearch(c: Customer, query: string) {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  if (!words.length) return true
+  const text = textOf(c)
+  return words.every((w) => text.includes(w))
 }
