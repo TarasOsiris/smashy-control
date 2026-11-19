@@ -243,8 +243,8 @@ describe("apps", () => {
     expect(document.querySelector(".timeline [data-customer-event]")).toBeNull()
     const refund = within(panel).getByText("Refunded").closest("article")!
     expect(refund.querySelector(".purchase-amount")).toHaveTextContent("−€20.00EUR · ≈ −$22.50 USD")
-    expect(panel.querySelector('[data-event-kind="renewal"] .purchase-amount')).toHaveTextContent("$19.99USD")
-    expect(document.querySelector('[data-event-kind="trial"] .purchase-amount')).toHaveTextContent(/Free.*trial started/)
+    expect(panel.querySelector('[data-event-kind="renewal"] .purchase-amount')).toHaveTextContent("$19.99")
+    expect(document.querySelector('[data-event-kind="trial"] .purchase-amount')).toHaveTextContent("Free")
     const user = userEvent.setup()
     await user.click(within(screen.getByLabelText("Show")).getByRole("radio", { name: "Purchases" }))
     expect(screen.queryByText("Only daily totals were recorded.")).toBeNull()

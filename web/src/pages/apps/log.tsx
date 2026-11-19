@@ -1,8 +1,8 @@
-import { createContext, useContext, useState, type ReactNode } from "react"
+import { createContext, useContext, useId, useState, type ReactNode } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import {
   Apple, ArrowDown, ArrowRight, ArrowUp, BadgeCheck, BadgeDollarSign, BookOpen, Bot, Bug, CheckCheck, CircleDollarSign, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleAlert, CircleCheck, ClipboardList, Code, CreditCard, Download, ExternalLink, FlaskConical, Gauge, GitCommitHorizontal, MapPin,
-  History, Hourglass, Languages, Layers, Megaphone, OctagonAlert, Palette, Plane, Play, Repeat, RotateCcw, Rocket, Search, ShoppingBag, Sparkles, Tag, TestTubeDiagonal, TimerOff, TriangleAlert, Undo2, User, UserMinus, UserPlus, Users, UserX, Wrench,
+  Hourglass, Languages, Layers, Megaphone, OctagonAlert, Palette, Plane, Play, Repeat, RotateCcw, Rocket, Search, ShoppingBag, Sparkles, Tag, TestTubeDiagonal, TimerOff, TriangleAlert, Undo2, User, UserMinus, UserPlus, Users, UserX, Wrench,
   type LucideIcon,
 } from "lucide-react"
 import { api } from "@/lib/api"
@@ -468,6 +468,7 @@ const PAYMENT_KINDS = new Set(["new", "conversion", "renewal", "purchase"])
 
 function CustomerRow({ c, data, app, perApp }: { c: CustomerEvent; data: AppsData; app?: App; perApp: boolean }) {
   const [open, setOpen] = useState(false), { fullAccess } = useSession()
+  const historyId = useId()
   // The owner and admins open the customer's portrait in the app's Customers tab; app-log members, who can't see portraits, go to RevenueCat.
   const portrait = fullAccess && app ? customerHref(app.slug, c.customer) : null
   const [label, Icon, tint, dated] = CUSTOMER[c.kind] ?? CUSTOMER.purchase
@@ -477,37 +478,35 @@ function CustomerRow({ c, data, app, perApp }: { c: CustomerEvent; data: AppsDat
   const hasAmount = !!(c.usd || c.amount), local = !!(c.currency && c.currency !== "USD" && c.amount)
   const eventTime = dated ? clock(c.at) : <Hint tip="RevenueCat doesn’t record when this happened; the time is when the import noticed it (checked every 30 minutes).">≈ {clock(c.at)}</Hint>
   return (
-    <li className={cn("purchase-entry border-l-[3px] px-3 py-3 sm:px-4", problem ? "border-l-destructive bg-destructive/[0.035]" : paid ? "border-l-emerald-500 bg-emerald-500/[0.025]" : c.kind === "trial" ? "border-l-sky-500" : "border-l-transparent")}>
-      <article data-customer-event={c.id} data-event-kind={c.kind} className="customer-row min-w-0">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
-              <span className={cn("inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-semibold ring-1 ring-inset", tint)}><Icon className="size-3.5 shrink-0" />{c.kind === "purchase" ? "One-time purchase" : label}</span>
-              {perApp && <AppTag app={app} />}
-              {product && <strong className="break-words text-sm font-medium">{product}{period && <span className="font-normal text-muted-foreground"> · per {period}</span>}</strong>}
-            </div>
+    <li className={cn("purchase-entry border-l-2 px-3 py-2 sm:px-4", problem ? "border-l-destructive bg-destructive/[0.035]" : paid ? "border-l-emerald-500 bg-emerald-500/[0.025]" : c.kind === "trial" ? "border-l-sky-500" : "border-l-transparent")}>
+      <article data-customer-event={c.id} data-event-kind={c.kind} className="customer-row grid min-w-0 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2 sm:gap-x-4">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className={cn("inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium ring-1 ring-inset", tint)}><Icon className="size-3 shrink-0" />{c.kind === "purchase" ? "One-time purchase" : label}</span>
+            {perApp && <AppTag app={app} />}
+            {product && <strong className="min-w-0 break-words text-sm font-medium">{product}{period && <span className="font-normal text-muted-foreground"> · per {period}</span>}</strong>}
           </div>
-          <div className={cn("purchase-amount shrink-0 text-right", problem ? "text-destructive" : paid && hasAmount ? "text-emerald-700 dark:text-emerald-300" : c.kind === "trial" ? "text-sky-700 dark:text-sky-300" : "text-muted-foreground")}>
-            <div className="text-lg leading-tight font-semibold tabular-nums">{hasAmount ? <>{refund && "−"}<Price c={c} /></> : c.kind === "trial" ? "Free" : "—"}</div>
-            {hasAmount ? <div className="mt-0.5 text-[11px] tabular-nums text-muted-foreground">{local ? c.currency : "USD"}{local && !!c.usd && <> · ≈ {refund && "−"}{money(c.usd, "USD")} USD</>}</div> : <div className="mt-0.5 text-[11px] text-muted-foreground">{c.kind === "trial" ? "trial started" : "status update"}</div>}
+          <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
+            <span className="shrink-0 tabular-nums">{eventTime}</span>
+            {portrait ? (
+              <a href={portrait} className="customer-link inline-flex min-w-0 items-center gap-1 font-mono hover:text-foreground hover:underline" title="See everything about this customer"><User className="size-3 shrink-0" /><span className="truncate">{customerName(c.customer)}</span></a>
+            ) : (
+              <a href={customerUrl(c)} target="_blank" rel="noopener noreferrer" className="customer-link inline-flex min-w-0 items-center gap-1 font-mono hover:text-foreground hover:underline" title="Open this customer in RevenueCat">
+                <User className="size-3 shrink-0" /><span className="truncate">{customerName(c.customer)}</span><ExternalLink className="size-3 shrink-0" />
+              </a>
+            )}
+            {c.country && <span title={countryName(c.country)}>{flag(c.country)} <span className="hidden sm:inline">{countryName(c.country)}</span><span className="sm:hidden">{c.country}</span></span>}
+            {c.store && <span className="inline-flex items-center gap-1" title={RC_STORES[c.store] ?? c.store}><StoreIcon store={c.store} /><span className="hidden sm:inline">{RC_STORES[c.store] ?? c.store}</span></span>}
           </div>
         </div>
-        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-          <span className="shrink-0 tabular-nums">{eventTime}</span>
-          {portrait ? (
-            <a href={portrait} className="customer-link inline-flex items-center gap-1 font-mono hover:text-foreground" title="See everything about this customer"><User className="size-3.5" />{customerName(c.customer)}</a>
-          ) : (
-            <a href={customerUrl(c)} target="_blank" rel="noopener noreferrer" className="customer-link inline-flex items-center gap-1 font-mono hover:text-foreground" title="Open this customer in RevenueCat">
-              <User className="size-3.5" />{customerName(c.customer)}<ExternalLink className="size-3" />
-            </a>
-          )}
-          {c.country && <span title={countryName(c.country)}>{flag(c.country)} {countryName(c.country)}</span>}
-          {c.store && <span className="inline-flex items-center gap-1"><StoreIcon store={c.store} />{RC_STORES[c.store] ?? c.store}</span>}
-          <button type="button" aria-expanded={open} aria-label={`${open ? "Hide" : "Show"} customer history`} onClick={() => setOpen(!open)} className="ml-auto inline-flex min-h-6 items-center gap-1 rounded px-1 font-medium hover:bg-muted hover:text-foreground">
-            <History className="size-3.5" />History<ChevronDown className={cn("size-3.5 transition-transform", open && "rotate-180")} />
-          </button>
+        <div className={cn("purchase-amount max-w-32 text-right sm:max-w-44", problem ? "text-destructive" : paid && hasAmount ? "text-emerald-700 dark:text-emerald-300" : c.kind === "trial" ? "text-sky-700 dark:text-sky-300" : "text-muted-foreground")}>
+          <div className="text-sm font-semibold tabular-nums sm:text-base">{hasAmount ? <>{refund && "−"}<Price c={c} /></> : c.kind === "trial" ? "Free" : <span aria-label="No payment">—</span>}</div>
+          {local && <div className="text-[11px] tabular-nums text-muted-foreground">{c.currency}{!!c.usd && <> · ≈ {refund && "−"}{money(c.usd, "USD")} USD</>}</div>}
         </div>
-        {open && <CustomerHistory c={c} data={data} app={app} />}
+        <button type="button" aria-expanded={open} aria-controls={open ? historyId : undefined} aria-label={`${open ? "Hide" : "Show"} customer history`} title={`${open ? "Hide" : "Show"} customer history`} onClick={() => setOpen(!open)} className={cn("inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", open && "bg-muted text-foreground")}>
+          <ChevronDown className={cn("size-4 transition-transform", open && "rotate-180")} />
+        </button>
+        {open && <div id={historyId} className="col-span-full min-w-0"><CustomerHistory c={c} data={data} app={app} /></div>}
       </article>
     </li>
   )
@@ -517,8 +516,8 @@ function CustomerRow({ c, data, app, perApp }: { c: CustomerEvent; data: AppsDat
 function PurchasePanel({ events, data, perApp, day }: { events: CustomerEvent[]; data: AppsData; perApp: boolean; day: string }) {
   const payments = events.filter((c) => PAYMENT_KINDS.has(c.kind)).length, trials = events.filter((c) => c.kind === "trial").length, refunds = events.filter((c) => c.kind === "refund").length
   return (
-    <section className="purchase-panel mb-5 overflow-hidden rounded-xl border border-emerald-500/25 bg-card shadow-sm" aria-labelledby={`purchases-${day}`}>
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-500/15 bg-emerald-500/5 px-3 py-2.5 sm:px-4">
+    <section className="purchase-panel mb-5 overflow-hidden rounded-lg border border-emerald-500/25 bg-card" aria-labelledby={`purchases-${day}`}>
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-500/15 bg-emerald-500/5 px-3 py-2 sm:px-4">
         <h4 id={`purchases-${day}`} className="flex items-center gap-2 text-sm font-semibold"><CircleDollarSign className="size-4 text-emerald-600 dark:text-emerald-400" />Purchases &amp; subscriptions</h4>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
           {payments > 0 && <span className="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-300"><ShoppingBag className="size-3.5" />{plural(payments, "payment")}</span>}
