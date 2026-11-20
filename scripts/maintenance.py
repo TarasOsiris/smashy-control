@@ -375,7 +375,7 @@ REVIEWS_EVERY=6*3600
 RATING_STOREFRONTS=('us','ua','gb','de')
 REVIEW_PAGES=5
 def asc_reviews(config,asc):
- """An App Store app's customer reviews, newest first (up to 1000): stars, title, text, territory and whether a developer response exists. The reviewer's nickname stays out; App Store reviews carry no app version."""
+ """An App Store app's customer reviews, newest first (up to 1000): stars, title, text, territory and whether a developer response exists. The reviewer's nickname stays out; version-specific review lists supply platform and version."""
  token=asc_token(config);url='https://api.appstoreconnect.apple.com/v1/apps/'+asc+'/customerReviews?sort=-createdDate&limit=200&include=response';items=[]
  for _ in range(REVIEW_PAGES):
   data=http_json(url,{'Authorization':'Bearer '+token})
@@ -385,7 +385,34 @@ def asc_reviews(config,asc):
                  'territory':(a.get('territory') or '')[:3],'language':'','version':'','responded':bool(answer)})
   url=(data.get('links') or {}).get('next') or ''
   if not url.startswith('https://api.appstoreconnect.apple.com/'):break
+ if items:
+  try:asc_review_details(token,asc,items)
+  except (urllib.error.URLError,ValueError,KeyError,TypeError,OSError) as error:
+   print('App Store review details unavailable for '+asc+': '+str(error),file=sys.stderr)
  return items
+def asc_review_details(token,asc,items):
+ """Enrich recent reviews without losing the base import when version lookup fails."""
+ # Match review IDs against Apple's version-specific lists; never infer platform from the review text.
+ pending={r['id']:r for r in items}
+ headers={'Authorization':'Bearer '+token}
+ versions_url='https://api.appstoreconnect.apple.com/v1/apps/'+asc+'/appStoreVersions?limit=200&fields[appStoreVersions]=platform,versionString'
+ for _ in range(REVIEW_PAGES):
+  if not pending:break
+  versions=http_json(versions_url,headers)
+  for v in versions.get('data',[]):
+   a=v.get('attributes') or {};platform={'IOS':'ios','MAC_OS':'mac','TV_OS':'tvos','VISION_OS':'visionos'}.get(a.get('platform'))
+   if not platform or not v.get('id'):continue
+   url='https://api.appstoreconnect.apple.com/v1/appStoreVersions/'+urllib.parse.quote(str(v['id']),safe='')+'/customerReviews?limit=200&sort=-createdDate'
+   for _ in range(REVIEW_PAGES):
+    if not pending:break
+    data=http_json(url,headers)
+    for r in data.get('data',[]):
+     match=pending.pop(str(r.get('id') or ''),None)
+     if match is not None:match.update(platform=platform,version=(a.get('versionString') or '')[:60])
+    url=(data.get('links') or {}).get('next') or ''
+    if not url.startswith('https://api.appstoreconnect.apple.com/'):break
+  versions_url=(versions.get('links') or {}).get('next') or ''
+  if not versions_url.startswith('https://api.appstoreconnect.apple.com/'):break
 def play_reviews(token,package):
  """Google Play reviews with text from the last week, which is all the API lists: stars, text, app version, language and whether a developer reply exists. The author's name stays out."""
  base='https://androidpublisher.googleapis.com/androidpublisher/v3/applications/'+package+'/reviews?maxResults=100';items=[];page=''
@@ -395,7 +422,7 @@ def play_reviews(token,package):
    comments=r.get('comments') or [];user=next((c['userComment'] for c in comments if c.get('userComment')),None)
    if not user or not r.get('reviewId'):continue
    items.append({'store':'play','id':str(r['reviewId']),'at':int((user.get('lastModified') or {}).get('seconds') or 0)*1000,'rating':int(user.get('starRating') or 0),'title':'','body':(user.get('text') or '').strip()[:6000],
-                 'territory':'','language':(user.get('reviewerLanguage') or '')[:20],'version':(user.get('appVersionName') or '')[:60],'responded':any(c.get('developerComment') for c in comments)})
+                 'platform':'android','territory':'','language':(user.get('reviewerLanguage') or '')[:20],'version':(user.get('appVersionName') or '')[:60],'responded':any(c.get('developerComment') for c in comments)})
   page=(data.get('tokenPagination') or {}).get('nextPageToken') or ''
   if not page:break
  return items
@@ -589,24 +616,27 @@ def subscription_events(key,project,customer,sub,products,previous,now,known):
  transactions, plus cancellations, resumptions and billing problems noticed between imports. Returns events and the
  state signature to remember."""
  sid=sub['id'];product=products.get(sub.get('product_id'),{})
- base={'customer':customer,'product':product.get('name',''),'period':product.get('period',''),'store':(sub.get('store') or '')[:40],'country':(sub.get('country') or '')[:2]}
+ base={'customer':customer,'product':product.get('name',''),'period':product.get('period',''),'store':(sub.get('store') or '')[:40],'country':(sub.get('country') or '')[:2],'ownership':(sub.get('ownership') or '')[:30]}
  status=sub.get('status');renew=sub.get('auto_renewal_status')
- signature=[status,renew,sub.get('current_period_starts_at'),sub.get('ends_at')]
+ signature=[status,renew,sub.get('current_period_starts_at'),sub.get('ends_at'),sub.get('ownership')]
+ shared=sub.get('ownership')=='family_shared'
  events=[];paid=bool(float((sub.get('total_revenue_in_usd') or {}).get('gross') or 0))
  if previous is None or previous!=signature:
   # RevenueCat lists transactions only for App Store and Play subscriptions; others count as one payment from their start.
   if sub.get('store') in ('app_store','mac_app_store','play_store'):transactions=sorted(rc_list(key,'/projects/'+project+'/subscriptions/'+urllib.parse.quote(sid,safe='')+'/transactions'),key=lambda t:t.get('purchased_at') or 0)
   else:transactions=[{'id':'start','purchased_at':sub.get('starts_at'),'revenue_in_usd':sub.get('total_revenue_in_usd'),'revenue_in_local_currency':sub.get('total_revenue_in_usd')}]
+  if shared and not transactions:transactions=[{'id':'start','purchased_at':sub.get('starts_at') or sub.get('current_period_starts_at')}]
   had_trial=False;paid=False
   for t in transactions:
    usd,_=gross(t.get('revenue_in_usd'));amount,currency=gross(t.get('revenue_in_local_currency'))
-   if not usd and not amount and not paid:kind='trial';had_trial=True
+   if shared:kind='family_share'
+   elif not usd and not amount and not paid:kind='trial';had_trial=True
    elif not paid:kind='conversion' if had_trial else 'new';paid=True
    else:kind='renewal'
    if t.get('purchased_at'):events.append({**base,'key':'txn:'+sid+':'+str(t.get('id'))[:60],'at':int(t['purchased_at']),'kind':kind,'usd':usd,'amount':amount,'currency':currency})
-  if status=='expired' and sub.get('ends_at'):events.append({**base,'key':'end:'+sid+':'+str(sub['ends_at']),'at':int(sub['ends_at']),'kind':'expire' if paid else 'trial_end'})
+  if status=='expired' and sub.get('ends_at'):events.append({**base,'key':'end:'+sid+':'+str(sub['ends_at']),'at':int(sub['ends_at']),'kind':'family_end' if shared else 'expire' if paid else 'trial_end'})
  # Cancelling, resuming and billing trouble carry no date in RevenueCat: they are dated when an import first notices them.
- if known:
+ if known and not shared:
   was=previous or [None,'will_renew',None,None]
   if status in LIVE_SUBSCRIPTION and renew=='will_not_renew' and was[1]!='will_not_renew':events.append({**base,'key':'cancel:'+sid+':'+str(sub.get('current_period_starts_at')),'at':int(now*1000),'kind':'cancel' if status!='trialing' else 'trial_cancel'})
   if previous and status in LIVE_SUBSCRIPTION and renew=='will_renew' and was[1]=='will_not_renew':events.append({**base,'key':'resume:'+sid+':'+str(int(now)),'at':int(now*1000),'kind':'resume'})
@@ -616,11 +646,11 @@ def customer_events(key,project,products,cache,now):
  """New customer events of one RevenueCat project. The cache remembers each subscription's last state, so only changed
  subscriptions are read again; a project's first import records history without guessing when past cancellations happened."""
  known=bool(cache.get('ready'));subs=cache.setdefault('subs',{});spend=cache.setdefault('customers',{})
- events=[];one_time=any(p['one_time'] for p in products.values())
+ events=[];one_time=any(p['one_time'] for p in products.values());refresh_ownership=cache.get('ownershipVersion')!=1
  for customer,(status,total) in rc_customers(key,project).items():
   live=any(v['customer']==customer and v['signature'][0] in LIVE_SUBSCRIPTION for v in subs.values())
   # Lapsed subscribers and one-time buyers whose spend has not changed have nothing new.
-  if status not in LIVE_SUBSCRIPTION and not live and spend.get(customer)==[status,total]:continue
+  if not refresh_ownership and status not in LIVE_SUBSCRIPTION and not live and spend.get(customer)==[status,total]:continue
   q=urllib.parse.quote(customer,safe='')
   for sub in rc_list(key,'/projects/'+project+'/customers/'+q+'/subscriptions'):
    if sub.get('environment')!='production' or not sub.get('id') or sub.get('store')=='promotional':continue
@@ -632,7 +662,7 @@ def customer_events(key,project,products,cache,now):
     product=products.get(p.get('product_id'),{});usd,_=gross(p.get('revenue_in_usd'))
     events.append({'key':'buy:'+str(p.get('id'))[:80],'at':int(p['purchased_at']),'kind':'refund' if p.get('status')=='refunded' else 'purchase','customer':customer,'product':product.get('name',''),'period':product.get('period',''),'store':(p.get('store') or '')[:40],'country':(p.get('country') or '')[:2],'usd':usd,'amount':usd,'currency':'USD'})
   spend[customer]=[status,total]
- cache['ready']=True
+ cache['ready']=True;cache['ownershipVersion']=1
  return events
 def customers(state,now=None):
  """Import what happened to each RevenueCat customer (trials, subscriptions, renewals, cancellations, expiries, one-time purchases)."""
@@ -795,7 +825,7 @@ RC_DISCOVERY_BATCH=40
 PORTRAIT_ACTIVITY_BATCH=100
 PORTRAIT_LIMIT=5000
 # Raised when rc_detail keeps something new, so every cached customer is read again (RC_DETAIL_BATCH at a time).
-RC_DETAIL_VERSION=2
+RC_DETAIL_VERSION=3
 PORTRAITS=STATE/'portraits.json'
 CUSTOMER_ID=re.compile(r'[A-Za-z0-9$:._@+-]{1,200}')
 PERSON_ID=re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
@@ -825,7 +855,7 @@ def rc_detail(key,project,customer,products,entitlements,base_customer=None,full
  for s in listing(base+'/subscriptions?limit=100',100):
   if s.get('environment')!='production':continue
   p=products.get(s.get('product_id'),{})
-  subs.append({'product':p.get('name',''),'period':p.get('period',''),'store':(s.get('store') or '')[:40],'status':(s.get('status') or '')[:30],'autoRenew':(s.get('auto_renewal_status') or '')[:30],
+  subs.append({'product':p.get('name',''),'period':p.get('period',''),'store':(s.get('store') or '')[:40],'status':(s.get('status') or '')[:30],'autoRenew':(s.get('auto_renewal_status') or '')[:30],'ownership':(s.get('ownership') or '')[:30],
                'startsAt':int(s.get('starts_at') or 0),'periodStartsAt':int(s.get('current_period_starts_at') or 0),'periodEndsAt':int(s.get('current_period_ends_at') or 0),'endsAt':int(s.get('ends_at') or 0),
                'access':bool(s.get('gives_access')),'usd':gross(s.get('total_revenue_in_usd'))[0],'country':(s.get('country') or '')[:2],'offering':(s.get('presented_offering_id') or '')[:80]})
  buys=[]

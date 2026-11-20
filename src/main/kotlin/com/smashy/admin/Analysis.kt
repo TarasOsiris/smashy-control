@@ -335,7 +335,7 @@ fun reviewContext(log: AppLog, insights: Insights, app: JsonObject, key: String)
         .map { o("version" to it.str("version"), "platform" to it.str("platform"), "store" to it.str("store"), "status" to it.str("status"), "notes" to it.str("notes").take(800)) }
     return obj("app" to o("name" to app.str("name"), "website" to app.str("website"), "platforms" to app["platformKeys"]),
         "review" to o("store" to review.str("store"), "stars" to review.long("rating"), "title" to review.str("title"), "text" to review.str("body"), "country" to review.str("territory"), "language" to review.str("language"),
-            "version" to review.str("version"), "date" to utcDay(review.long("at"))),
+            "platform" to review.str("platform"), "version" to review.str("version"), "date" to utcDay(review.long("at"))),
         "changes" to JsonArray(changes), "releaseNotes" to JsonArray(notes))
 }
 

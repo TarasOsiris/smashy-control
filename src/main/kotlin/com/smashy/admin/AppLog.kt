@@ -35,7 +35,7 @@ class AppLog(private val db: Store) {
         val platformKeys = listOf("ios", "mac", "android", "windows", "linux", "web")
         val stores = setOf("app_store", "testflight", "play", "direct")
         /** Customer events from RevenueCat: what happened to one subscriber or buyer. */
-        val customerKinds = setOf("trial", "new", "conversion", "renewal", "purchase", "cancel", "resume", "billing", "expire", "trial_end", "refund")
+        val customerKinds = setOf("trial", "new", "conversion", "renewal", "purchase", "cancel", "resume", "billing", "expire", "trial_end", "refund", "family_share", "family_end")
         private val imports = listOf("commits", "releases", "purchases", "analytics", "sentry", "portraits", "reviews", "uptime", "ads")
         /** RevenueCat subscription metrics per day: import field → column and type. */
         private val subscriptionColumns = linkedMapOf("mrr" to ("mrr" to "REAL"), "actives" to ("actives" to "INTEGER"), "activeTrials" to ("active_trials" to "INTEGER"),
@@ -148,6 +148,7 @@ class AppLog(private val db: Store) {
         db.execute("CREATE INDEX IF NOT EXISTS app_release_events_by_time ON app_release_events(at)")
         if ("notes" !in db.rows("PRAGMA table_info(app_releases)").map { it.str("name") }) db.execute("ALTER TABLE app_releases ADD COLUMN notes TEXT NOT NULL DEFAULT ''")
         db.execute("CREATE TABLE IF NOT EXISTS app_customer_events(id INTEGER PRIMARY KEY, app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, key TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, project TEXT NOT NULL, customer TEXT NOT NULL, product TEXT NOT NULL DEFAULT '', period TEXT NOT NULL DEFAULT '', store TEXT NOT NULL DEFAULT '', country TEXT NOT NULL DEFAULT '', usd REAL NOT NULL DEFAULT 0, amount REAL NOT NULL DEFAULT 0, currency TEXT NOT NULL DEFAULT '', updated INTEGER NOT NULL, UNIQUE(app_id, key))")
+        if ("ownership" !in db.rows("PRAGMA table_info(app_customer_events)").map { it.str("name") }) db.execute("ALTER TABLE app_customer_events ADD COLUMN ownership TEXT NOT NULL DEFAULT ''")
         db.execute("CREATE INDEX IF NOT EXISTS app_customer_events_by_time ON app_customer_events(at)")
         db.execute("CREATE TABLE IF NOT EXISTS app_purchases(app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, day TEXT NOT NULL, currency TEXT NOT NULL, revenue REAL NOT NULL, transactions INTEGER NOT NULL, subscriptions INTEGER NOT NULL, trials INTEGER NOT NULL, refunds INTEGER NOT NULL, incomplete INTEGER NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY(app_id, day))")
         val purchaseColumns = db.rows("PRAGMA table_info(app_purchases)").map { it.str("name") }
@@ -396,10 +397,10 @@ class AppLog(private val db: Store) {
                 val key = e.str("key"); val kind = e.str("kind"); val customer = e.str("customer"); val at = e.long("at")
                 if (!releaseKey.matches(key) || kind !in customerKinds || customer.isEmpty() || customer.length > 300 || at !in 1..(now + 86_400_000)) return@sumOf 0
                 val currency = text(e, "currency", 3).uppercase().takeIf { it.matches(Regex("[A-Z]{3}")) }.orEmpty()
-                db.execute("INSERT INTO app_customer_events(app_id,key,at,kind,project,customer,product,period,store,country,usd,amount,currency,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) " +
+                db.execute("INSERT INTO app_customer_events(app_id,key,at,kind,project,customer,product,period,store,country,usd,amount,currency,ownership,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) " +
                     "ON CONFLICT(app_id,key) DO UPDATE SET at=excluded.at, kind=excluded.kind, project=excluded.project, customer=excluded.customer, product=excluded.product, period=excluded.period, store=excluded.store, " +
-                    "country=excluded.country, usd=excluded.usd, amount=excluded.amount, currency=excluded.currency, updated=excluded.updated",
-                    appId, key, at, kind, project.removePrefix("proj"), customer, text(e, "product", 120), text(e, "period", 20), text(e, "store", 40), text(e, "country", 2).uppercase(), amount(e, "usd"), amount(e, "amount"), currency, now)
+                    "country=excluded.country, usd=excluded.usd, amount=excluded.amount, currency=excluded.currency, ownership=CASE WHEN excluded.ownership='' THEN app_customer_events.ownership ELSE excluded.ownership END, updated=excluded.updated",
+                    appId, key, at, kind, project.removePrefix("proj"), customer, text(e, "product", 120), text(e, "period", 20), text(e, "store", 40), text(e, "country", 2).uppercase(), amount(e, "usd"), amount(e, "amount"), currency, e.str("ownership").takeIf { it in setOf("purchased", "family_shared", "assigned") }.orEmpty(), now)
             }
         }
     }
@@ -414,7 +415,7 @@ class AppLog(private val db: Store) {
     /** Recent customer events, newest first. */
     fun customerEvents(app: Long?): List<JsonObject> {
         val since = System.currentTimeMillis() - 180L * 86_400_000
-        val sql = "SELECT id, app_id appId, at, kind, project, customer, product, period, store, country, usd, amount, currency FROM app_customer_events WHERE at>=? ${if (app == null) "" else "AND app_id=?"} ORDER BY at DESC LIMIT 4000"
+        val sql = "SELECT id, app_id appId, at, kind, project, customer, product, period, store, country, usd, amount, currency, ownership FROM app_customer_events WHERE at>=? ${if (app == null) "" else "AND app_id=?"} ORDER BY at DESC LIMIT 4000"
         return if (app == null) db.rows(sql, since) else db.rows(sql, since, app)
     }
 
@@ -666,7 +667,7 @@ class AppLog(private val db: Store) {
     /** One customer's full portrait with their whole RevenueCat history (trials, payments, renewals, cancellations, ...). */
     fun customer(app: Long, id: String): JsonObject {
         val row = db.rows("SELECT customer, status, spent, revenuecat, posthog, sentry, updated, posthog_checked posthogChecked FROM app_customers WHERE app_id=? AND customer=?", app, id).firstOrNull() ?: throw NoSuchElementException("Customer not found.")
-        val events = db.rows("SELECT id, app_id appId, at, kind, project, customer, product, period, store, country, usd, amount, currency FROM app_customer_events WHERE app_id=? AND customer=? ORDER BY at LIMIT 2000", app, id)
+        val events = db.rows("SELECT id, app_id appId, at, kind, project, customer, product, period, store, country, usd, amount, currency, ownership FROM app_customer_events WHERE app_id=? AND customer=? ORDER BY at LIMIT 2000", app, id)
         return obj("customer" to portrait(row, true), "events" to events, "links" to links(app))
     }
 

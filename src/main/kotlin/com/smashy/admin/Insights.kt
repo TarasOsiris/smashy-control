@@ -37,8 +37,9 @@ class Insights(private val db: Store) {
     }
 
     init {
-        // Reviews never carry the reviewer's name. App Store reviews have no app version; Play reviews have no title.
+        // Reviews never carry the reviewer's name. App Store platform/version come from version-specific lists; Play reviews have no title.
         db.execute("CREATE TABLE IF NOT EXISTS app_reviews(app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, store TEXT NOT NULL, review_id TEXT NOT NULL, at INTEGER NOT NULL, rating INTEGER NOT NULL, title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', territory TEXT NOT NULL DEFAULT '', language TEXT NOT NULL DEFAULT '', version TEXT NOT NULL DEFAULT '', responded INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL, PRIMARY KEY(app_id, store, review_id))")
+        if ("platform" !in db.rows("PRAGMA table_info(app_reviews)").map { it.str("name") }) db.execute("ALTER TABLE app_reviews ADD COLUMN platform TEXT NOT NULL DEFAULT ''")
         db.execute("CREATE INDEX IF NOT EXISTS app_reviews_by_time ON app_reviews(at)")
         // Uptime checks of public URLs, kept seven days. Incidents are the monitoring table Features alerts from (same definition).
         db.execute("CREATE TABLE IF NOT EXISTS uptime_checks(uuid TEXT NOT NULL, at INTEGER NOT NULL, url TEXT NOT NULL, ok INTEGER NOT NULL, status INTEGER NOT NULL, ms INTEGER NOT NULL, cert_days INTEGER, error TEXT NOT NULL DEFAULT '', PRIMARY KEY(uuid, at))")
@@ -70,13 +71,15 @@ class Insights(private val db: Store) {
             var rows = 0
             for (r in reviews) {
                 val store = r.str("store"); val id = r.str("id"); val at = r.long("at"); val rating = r.long("rating")
+                val platform = if (store == "play") "android" else r.str("platform")
                 val place = r.str("territory").uppercase(); val lang = r.str("language"); val version = r.str("version").trim()
                 if (store !in reviewStores || !reviewId.matches(id) || at !in 1..now + DAY || rating !in 1..5) continue
+                if (platform !in setOf("", "ios", "mac", "android", "tvos", "visionos") || (store == "app_store" && platform == "android")) continue
                 if ((place.isNotEmpty() && !territory.matches(place)) || (lang.isNotEmpty() && !language.matches(lang)) || !versionName.matches(version)) continue
-                db.execute("INSERT INTO app_reviews(app_id,store,review_id,at,rating,title,body,territory,language,version,responded,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) " +
+                db.execute("INSERT INTO app_reviews(app_id,store,review_id,at,rating,title,body,territory,language,version,platform,responded,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) " +
                     "ON CONFLICT(app_id,store,review_id) DO UPDATE SET at=excluded.at, rating=excluded.rating, title=excluded.title, body=excluded.body, " +
-                    listOf("territory", "language", "version").joinToString("") { "$it=CASE WHEN excluded.$it='' THEN app_reviews.$it ELSE excluded.$it END, " } + "responded=excluded.responded, updated=excluded.updated",
-                    appId, store, id, at, rating, r.str("title").trim().take(300), r.str("body").trim().take(6000), place, lang, version,
+                    listOf("territory", "language", "version", "platform").joinToString("") { "$it=CASE WHEN excluded.$it='' THEN app_reviews.$it ELSE excluded.$it END, " } + "responded=excluded.responded, updated=excluded.updated",
+                    appId, store, id, at, rating, r.str("title").trim().take(300), r.str("body").trim().take(6000), place, lang, version, platform,
                     if ((r["responded"] as? JsonPrimitive)?.booleanOrNull == true) 1 else 0, now)
                 rows++
             }
@@ -98,7 +101,7 @@ class Insights(private val db: Store) {
     /** One review by `<store>:<review id>`, as `reviews` lists it (the last 180 days), or null. */
     fun review(app: Long, key: String): JsonObject? {
         val store = key.substringBefore(':'); val id = key.substringAfter(':', "")
-        return db.rows("SELECT app_id appId, store, review_id id, at, rating, title, body, territory, language, version, responded FROM app_reviews WHERE app_id=? AND store=? AND review_id=? AND at>=?", app, store, id, System.currentTimeMillis() - REVIEW_DAYS * DAY)
+        return db.rows("SELECT app_id appId, store, review_id id, at, rating, title, body, territory, language, version, platform, responded FROM app_reviews WHERE app_id=? AND store=? AND review_id=? AND at>=?", app, store, id, System.currentTimeMillis() - REVIEW_DAYS * DAY)
             .firstOrNull()?.let { JsonObject(it + ("responded" to JsonPrimitive(it.long("responded") == 1L))) }
     }
 
@@ -109,7 +112,7 @@ class Insights(private val db: Store) {
     fun reviews(app: Long?): JsonObject {
         val filter = if (app == null) "" else "AND app_id=?"
         fun query(sql: String, since: Any) = if (app == null) db.rows(sql, since) else db.rows(sql, since, app)
-        val reviews = query("SELECT app_id appId, store, review_id id, at, rating, title, body, territory, language, version, responded FROM app_reviews WHERE at>=? $filter ORDER BY at DESC LIMIT 2000", System.currentTimeMillis() - REVIEW_DAYS * DAY)
+        val reviews = query("SELECT app_id appId, store, review_id id, at, rating, title, body, territory, language, version, platform, responded FROM app_reviews WHERE at>=? $filter ORDER BY at DESC LIMIT 2000", System.currentTimeMillis() - REVIEW_DAYS * DAY)
             .map { JsonObject(it + ("responded" to JsonPrimitive(it.long("responded") == 1L))) }
         val ratings = query("SELECT app_id appId, platform, country, day, rating, count, version, version_rating versionRating, version_count versionCount FROM app_ratings WHERE day>=? $filter ORDER BY app_id, platform, day, country LIMIT 20000",
             java.time.LocalDate.now(java.time.ZoneOffset.UTC).minusDays(REVIEW_DAYS).toString())

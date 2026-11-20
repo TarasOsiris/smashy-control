@@ -229,6 +229,22 @@ class AppLogTest {
         }
     }
 
+    @Test fun `family sharing ownership and corrected event kinds survive reimport`() {
+        Store(":memory:").use { db ->
+            val log = AppLog(db); val app = log.apps().first().long("id"); val now = System.currentTimeMillis()
+            fun entry(kind: String, ownership: String = "") = obj("key" to "txn:shared:t1", "at" to now, "customer" to "family-member", "kind" to kind, "ownership" to ownership)
+            fun load(e: JsonObject) = log.importCustomers(obj("app" to app, "project" to "projf6cc2c24", "events" to listOf(e)))
+            load(entry("trial"))
+            load(entry("family_share", "family_shared"))
+            val event = log.customerEvents(app).single()
+            assertEquals("family_share", event.str("kind"))
+            assertEquals("family_shared", event.str("ownership"))
+            assertEquals(0.0, event["usd"]!!.jsonPrimitive.double)
+            load(entry("family_share"))
+            assertEquals("family_shared", log.customerEvents(app).single().str("ownership"))
+        }
+    }
+
     @Test fun `customer events are keyed, validated and listed newest first`() {
         Store(":memory:").use { db ->
             val log = AppLog(db); val captions = log.apps().first { it.str("name") == "Captions Bro" }.long("id")

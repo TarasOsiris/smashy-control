@@ -55,6 +55,8 @@ const INFO = "bg-sky-500/10 text-sky-700 ring-sky-500/25 dark:text-sky-300"
 const BAD = "bg-destructive/10 text-destructive ring-destructive/25"
 /** Customer event kinds: label, icon, tint, and whether RevenueCat dates it (false: noticed by the import). */
 export const CUSTOMER: Record<string, [string, LucideIcon, string, boolean]> = {
+  family_share: ["Family Sharing", Users, INFO, true],
+  family_end: ["Family Sharing ended", Users, MUTED, true],
   trial: ["Trial started", Hourglass, INFO, true],
   new: ["New subscriber", UserPlus, GOOD, true],
   conversion: ["Trial converted", BadgeCheck, GOOD, true],
@@ -496,11 +498,12 @@ function CustomerRow({ c, data, app, perApp }: { c: CustomerEvent; data: AppsDat
               </a>
             )}
             {c.country && <span title={countryName(c.country)}>{flag(c.country)} <span className="hidden sm:inline">{countryName(c.country)}</span><span className="sm:hidden">{c.country}</span></span>}
+            {c.ownership === "family_shared" && !c.kind.startsWith("family_") && <span className="inline-flex items-center gap-1 font-medium text-sky-700 dark:text-sky-300"><Users className="size-3 shrink-0" />Family Sharing</span>}
             {c.store && <span className="inline-flex items-center gap-1" title={RC_STORES[c.store] ?? c.store}><StoreIcon store={c.store} /><span className="hidden sm:inline">{RC_STORES[c.store] ?? c.store}</span></span>}
           </div>
         </div>
         <div className={cn("purchase-amount max-w-32 text-right sm:max-w-44", problem ? "text-destructive" : paid && hasAmount ? "text-emerald-700 dark:text-emerald-300" : c.kind === "trial" ? "text-sky-700 dark:text-sky-300" : "text-muted-foreground")}>
-          <div className="text-sm font-semibold tabular-nums sm:text-base">{hasAmount ? <>{refund && "−"}<Price c={c} /></> : c.kind === "trial" ? "Free" : <span aria-label="No payment">—</span>}</div>
+          <div className="text-sm font-semibold tabular-nums sm:text-base">{hasAmount ? <>{refund && "−"}<Price c={c} /></> : c.ownership === "family_shared" ? "Shared access" : c.kind === "trial" ? "Free" : <span aria-label="No payment">—</span>}</div>
           {local && <div className="text-[11px] tabular-nums text-muted-foreground">{c.currency}{!!c.usd && <> · ≈ {refund && "−"}{money(c.usd, "USD")} USD</>}</div>}
         </div>
         <button type="button" aria-expanded={open} aria-controls={open ? historyId : undefined} aria-label={`${open ? "Hide" : "Show"} customer history`} title={`${open ? "Hide" : "Show"} customer history`} onClick={() => setOpen(!open)} className={cn("inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", open && "bg-muted text-foreground")}>

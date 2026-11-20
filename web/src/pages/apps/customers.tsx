@@ -220,6 +220,7 @@ function CustomerRow({ app, c }: { app: App; c: Customer }) {
               : <span className="font-mono text-sm font-medium">{customerName(c.id)}</span>}
             <StatusPill tone={state.tone}>{state.label}</StatusPill>
             <CustomerPlatformBadge platform={platform} /><SourceBadge c={c} />
+            {plan?.ownership === "family_shared" && <StatusPill tone="pending">Family Sharing</StatusPill>}
           </span>
           <span className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
             {product && <Meta icon={plan ? Repeat : Package}>{product}</Meta>}
@@ -508,9 +509,10 @@ function Plans({ c, app, events, project }: { c: Customer; app: App; events: Cus
             <div className="flex flex-wrap items-center gap-x-2"><Repeat className={cn("size-4 shrink-0", s.access ? "text-sky-600 dark:text-sky-400" : "text-muted-foreground")} aria-hidden /><b className="font-medium">{productName(s.product, app.name) || "Subscription"}</b>{s.period && <span className="text-muted-foreground">per {s.period}</span>}<span className="ml-auto tabular-nums">{money(s.usd, "USD")}</span></div>
             <div className="mt-0.5 flex flex-wrap gap-x-3 pl-6 text-xs text-muted-foreground">
               <span>{SUB_STATUS[s.status] ?? s.status}{s.access && s.autoRenew === "will_not_renew" ? ", won’t renew" : ""}</span>
+              {s.ownership === "family_shared" && <span className="font-medium text-sky-700 dark:text-sky-300">Family Sharing</span>}
               <span className="inline-flex items-center gap-1"><StoreIcon store={s.store} />{RC_STORES[s.store] ?? s.store}</span>
               {s.startsAt > 0 && <span>since {shortDate(s.startsAt)}</span>}
-              {s.access && s.periodEndsAt > 0 && <span>{s.autoRenew === "will_not_renew" ? "ends" : s.status === "trialing" ? "pays" : "renews"} {shortDate(s.periodEndsAt)}</span>}
+              {s.access && s.periodEndsAt > 0 && <span>{s.ownership === "family_shared" ? "access until" : s.autoRenew === "will_not_renew" ? "ends" : s.status === "trialing" ? "pays" : "renews"} {shortDate(s.periodEndsAt)}</span>}
               {!s.access && s.endsAt > 0 && <span>ended {shortDate(s.endsAt)}</span>}
             </div>
           </li>

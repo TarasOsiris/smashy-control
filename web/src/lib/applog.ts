@@ -23,7 +23,7 @@ export type Release = { id: number; appId: number; platform: string; store: stri
 export type ReleaseEvent = { id: number; releaseId: number; at: number; status: string; first: number; dated: number; baseline: number; appId: number; platform: string; store: string; track: string; version: string; build: string; url: string; notes: string }
 export type Purchase = { appId: number; day: string; currency: string; revenue: number; transactions: number; subscriptions: number; trials: number; refunds: number; expired: number; cancellations: number | null; incomplete: number }
 /** One thing that happened to a RevenueCat customer: a trial, payment, renewal, cancellation, expiry, ... */
-export type CustomerEvent = { id: number; appId: number; at: number; kind: string; project: string; customer: string; product: string; period: string; store: string; country: string; usd: number; amount: number; currency: string }
+export type CustomerEvent = { ownership?: string; id: number; appId: number; at: number; kind: string; project: string; customer: string; product: string; period: string; store: string; country: string; usd: number; amount: number; currency: string }
 export type AppsData = {
   apps: App[]; platforms: string[]; imports: Record<string, number>; changes: Change[]; releases: Release[]; events: ReleaseEvent[]; purchases: Purchase[]; customers: CustomerEvent[]
   /** Renewals per app over the last 90 days, counted on the server (the customer event feed is capped). */

@@ -30,7 +30,7 @@ class InsightsTest {
             val log = AppLog(db); val insights = Insights(db); val app = captions(log); val now = System.currentTimeMillis()
             db.setting("import_reviews_at", "1")
             val first = insights.importReviews(obj("app" to app, "reviews" to listOf(
-                review("app_store", "00000193-9512-c803", now - 86_400_000, 5, "title" to " Great ", "body" to "Love the captions", "territory" to "ukr", "responded" to false),
+                review("app_store", "00000193-9512-c803", now - 86_400_000, 5, "title" to " Great ", "body" to "Love the captions", "territory" to "ukr", "platform" to "mac", "version" to "1.11", "responded" to false),
                 review("play", "gp:AOqpTOE", now - 3_600_000, 2, "body" to "Export crashes", "language" to "uk", "version" to "0.1.18", "responded" to true),
                 // Rejected rows: unknown store, no stars, a date far in the future, an ID with spaces, an old review outside the read window.
                 review("amazon", "x1", now, 5), review("play", "x2", now, 0), review("play", "x3", now + 3 * 86_400_000, 4), review("play", "bad id", now, 4),
@@ -53,6 +53,12 @@ class InsightsTest {
             assertEquals(listOf(3L, "Export works now", "0.1.18", "uk", JsonPrimitive(true)), listOf(play.long("rating"), play.str("body"), play.str("version"), play.str("language"), play["responded"]))
             val apple = reviews.last()
             assertEquals(listOf("Great", "UKR", "app_store", JsonPrimitive(false)), listOf(apple.str("title"), apple.str("territory"), apple.str("store"), apple["responded"]))
+            assertEquals("android", play.str("platform"))
+            assertEquals("mac", apple.str("platform"))
+            assertEquals("1.11", apple.str("version"))
+            // A legacy import without details must not erase the version match.
+            insights.importReviews(obj("app" to app, "reviews" to listOf(review("app_store", apple.str("id"), now, 5))))
+            assertEquals("mac", insights.review(app, "app_store:${apple.str("id")}")!!.str("platform"))
             assertEquals(1, db.rows("SELECT * FROM app_reviews WHERE review_id='old'").size)
             val ratings = data["ratings"]!!.jsonArray.map { it.jsonObject }
             assertEquals(3, ratings.size)

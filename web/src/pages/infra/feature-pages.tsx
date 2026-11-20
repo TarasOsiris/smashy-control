@@ -18,7 +18,6 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { PageHeader } from "@/components/page-header"
 import { useToast } from "@/components/toaster"
 import { OperationsTable } from "./project-sheet"
-import { InfraRefresh } from "./projects"
 
 function useNames() {
   const projects = useProjects()
@@ -33,7 +32,7 @@ export function OperationsPage() {
   const ops = useFeature<{ operations: Operation[] }>("operations", 10000), names = useNames()
   return (
     <>
-      <PageHeader title="Operations" actions={<InfraRefresh />} />
+      <PageHeader title="Operations" />
       {ops.data ? <Card className="py-0"><OperationsTable items={ops.data.operations} names={names} /></Card> : <State error={ops.error} />}
     </>
   )
@@ -57,14 +56,14 @@ function Sparkline({ samples, metric }: { samples: Sample[]; metric: keyof Omit<
 
 export function MonitoringPage() {
   const mon = useFeature<Monitoring>("monitoring", 10000), names = useNames(), toast = useToast(), client = useQueryClient()
-  if (!mon.data) return <><PageHeader title="Monitoring" actions={<InfraRefresh />} /><State error={mon.error} /></>
+  if (!mon.data) return <><PageHeader title="Monitoring" /><State error={mon.error} /></>
   const d = mon.data, last = d.metrics.at(-1), open = d.incidents.filter((i) => !i.resolved).length
   const save = async (key: "alerts" | "appAlerts" | "weeklyDigest", on: boolean) => {
     try { await api("/api/monitoring/settings", { method: "POST", body: { [key]: on ? "on" : "off" } }); void client.invalidateQueries({ queryKey: ["monitoring"] }) } catch (e) { toast((e as Error).message, true) }
   }
   return (
     <>
-      <PageHeader title="Monitoring" actions={<InfraRefresh />} />
+      <PageHeader title="Monitoring" />
       <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
         {(["cpu", "memory", "disk"] as const).map((k) => (
           <Card key={k} className="gap-1 p-4"><span className="flex items-center gap-1.5 text-sm text-muted-foreground">{(() => { const Icon = { cpu: Cpu, memory: MemoryStick, disk: HardDrive }[k]; return <Icon className="size-4 shrink-0" aria-hidden /> })()}{k.toUpperCase()}</span><span className="text-2xl font-semibold tabular-nums">{last ? `${Number(last[k]).toFixed(1)}%` : "—"}</span><span className="text-xs text-muted-foreground">{last ? relative(last.at) : "Waiting for collector"}</span></Card>
@@ -132,11 +131,11 @@ export function BackupsPage() {
     e.preventDefault(); const d = new FormData(e.currentTarget)
     void run("schedule", () => api("/api/backups/settings", { method: "POST", body: { hours: Number(d.get("hours")), keep: Number(d.get("keep")) } }), "Backup schedule saved.")
   }
-  if (!backups.data) return <><PageHeader title="Backups" actions={<InfraRefresh />} /><State error={backups.error} /></>
+  if (!backups.data) return <><PageHeader title="Backups" /><State error={backups.error} /></>
   const b = backups.data
   return (
     <>
-      <PageHeader title="Backups" actions={<><InfraRefresh /><Button disabled={busy === "create"} onClick={() => run("create", () => api("/api/backups", { method: "POST" }), "Encrypted snapshot created and restore-verified.")}><DatabaseBackup />{busy === "create" ? "Backing up…" : "Back up now"}</Button></>} />
+      <PageHeader title="Backups" actions={<Button disabled={busy === "create"} onClick={() => run("create", () => api("/api/backups", { method: "POST" }), "Encrypted snapshot created and restore-verified.")}><DatabaseBackup />{busy === "create" ? "Backing up…" : "Back up now"}</Button>} />
       <Alert className="mb-6"><ShieldCheck /><AlertDescription>Snapshots are encrypted (AES-256-GCM), restore-checked before they are kept, and copied off-server to {b.destination.replace(/^Encrypted /, "")}. Keep the recovery key from Settings separately.</AlertDescription></Alert>
       <Card className="mb-6">
         <CardHeader><CardTitle className="flex items-center gap-2"><CalendarClock className="size-4 shrink-0 text-muted-foreground" aria-hidden />Schedule</CardTitle></CardHeader>

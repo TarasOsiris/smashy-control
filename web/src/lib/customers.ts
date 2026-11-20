@@ -8,7 +8,7 @@ import { isFailure, sqlLink } from "./health"
  * Customer portraits: what RevenueCat, PostHog and Sentry know about each RevenueCat customer, including free users,
  * linked by RevenueCat ID. The host collects them hourly; PostHog covers 180 days and Sentry 90.
  */
-export type RcSubscription = { product: string; period: string; store: string; status: string; autoRenew: string; startsAt: number; periodStartsAt: number; periodEndsAt: number; endsAt: number; access: boolean; usd: number; country: string; offering: string }
+export type RcSubscription = { ownership?: string; product: string; period: string; store: string; status: string; autoRenew: string; startsAt: number; periodStartsAt: number; periodEndsAt: number; endsAt: number; access: boolean; usd: number; country: string; offering: string }
 export type RcPurchase = { product: string; store: string; at: number; usd: number; status: string; country: string; offering: string }
 export type RcDetail = {
   firstSeen: number; lastSeen: number; appVersion: string; country: string; platform: string; platformVersion: string; entitlements: string[]

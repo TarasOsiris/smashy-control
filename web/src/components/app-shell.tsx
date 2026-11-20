@@ -11,6 +11,7 @@ import { AppIcon } from "./app-icon"
 import { BrandMark } from "./brand"
 import { PaddleIcon } from "./paddle-icon"
 import { ThemeToggle } from "./theme-toggle"
+import { RefreshButton } from "./refresh-button"
 import { CommandMenu } from "./command-menu"
 import { Breadcrumbs } from "./breadcrumbs"
 import { useToast } from "./toaster"
@@ -104,6 +105,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               <Search /> Search… <Kbd className="ml-auto">Ctrl K</Kbd>
             </Button>
             <Button variant="ghost" size="icon-sm" className="sm:hidden" aria-label="Search" onClick={() => setCommandOpen(true)}><Search /></Button>
+            <RefreshButton />
             <ThemeToggle />
           </div>
         </header>

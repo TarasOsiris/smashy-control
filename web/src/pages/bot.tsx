@@ -19,7 +19,6 @@ import { Textarea } from "@/components/ui/textarea"
 import { useConfirm } from "@/components/confirm"
 import { PageHeader } from "@/components/page-header"
 import { useToast } from "@/components/toaster"
-import { InfraRefresh } from "./infra/projects"
 
 function Stat({ label, value, foot, icon: Icon }: { label: string; value: unknown; foot: string; icon: LucideIcon }) {
   return <Card className="gap-1 p-4"><span className="flex items-center gap-1.5 text-sm text-muted-foreground"><Icon className="size-4 shrink-0" aria-hidden />{label}</span><span className="text-2xl font-semibold tabular-nums">{value == null ? "—" : number(value)}</span><span className="text-xs text-muted-foreground">{foot}</span></Card>
@@ -34,7 +33,7 @@ export function BotPage() {
     title: "Download a bot database backup?", description: "A consistent snapshot of bot data, subscriptions and settings. Keep the file private.", action: "Download backup",
     run: async () => { download(`table-tennis-${new Date().toISOString().slice(0, 10)}.db`, await api<Blob>("/api/bot/backup", { method: "POST", binary: true })); toast("Database backup downloaded.") },
   })
-  const actions = <><InfraRefresh /><Button variant="outline" onClick={backup}><Download /> Database backup</Button><Button asChild><a href="https://tt.smashyapps.com" target="_blank" rel="noopener noreferrer">Open site <ExternalLink /></a></Button></>
+  const actions = <><Button variant="outline" onClick={backup}><Download /> Database backup</Button><Button asChild><a href="https://tt.smashyapps.com" target="_blank" rel="noopener noreferrer">Open site <ExternalLink /></a></Button></>
   if (!bot.data) return <><PageHeader title="Table Tennis Bot" actions={actions} />{bot.error ? <Alert variant="destructive"><CircleAlert /><AlertDescription>{bot.error.message}</AlertDescription></Alert> : <Skeleton className="h-64 rounded-xl" />}</>
   const b = bot.data, s = b.stats, stale = !!bot.error
   const days = b.dailyUsage ?? [], max = Math.max(1, ...days.map((d) => d.count)), usage = b.usage ?? [], usageMax = Math.max(1, ...usage.map((u) => u.count))

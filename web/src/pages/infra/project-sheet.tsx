@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
+import { RefreshButton } from "@/components/refresh-button"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
@@ -190,6 +191,8 @@ export function ProjectSheet({ r, tab, onTab, onClose }: { r: Resource | undefin
                 {r.url && <Button asChild variant="outline" size="sm"><a href={r.url} target="_blank" rel="noopener noreferrer">Open site <ExternalLink /></a></Button>}
                 <Button asChild variant="outline" size="sm"><a href={r.dashboard} target="_blank" rel="noopener noreferrer">Open in Coolify <ExternalLink /></a></Button>
                 {r.bot && <Button asChild size="sm"><a href="#tennis">Manage bot</a></Button>}
+                {/* The panel covers the top bar, so it carries its own Refresh. */}
+                <RefreshButton />
               </div>
             </SheetHeader>
             <Tabs value={["overview", "logs", "history"].includes(tab) ? tab : "overview"} onValueChange={onTab} className="px-4 pb-6">

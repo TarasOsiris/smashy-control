@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { onlineManager, useQuery, useQueryClient, type Query } from "@tanstack/react-query"
 import { api } from "./api"
 import type { App, AppsData, Change, CustomerEvent, Purchase, Release, ReleaseEvent } from "./applog"
 import type { AiJob, AnalysisResult, CustomerData, CustomersData, TriageResult } from "./customers"
@@ -81,9 +81,15 @@ export function useAds(app: number, enabled = true) {
   return useQuery({ queryKey: ["ads", app], enabled, refetchInterval: 600000, queryFn: () => api<AdsData>(`/api/ads?app=${app}`) })
 }
 
+/** Set by Refresh for exactly the projects fetch it starts, which then skips the server's ten-second discovery cache. */
+let discover = false
 export function useProjects(refetchInterval: number | false = false, enabled = true) {
   const { fullAccess } = useSession()
-  return useQuery({ queryKey: ["projects"], enabled: fullAccess && enabled, refetchInterval, queryFn: () => api<Projects>("/api/projects") })
+  return useQuery({ queryKey: ["projects"], enabled: fullAccess && enabled, refetchInterval, queryFn: () => {
+    const fresh = discover
+    discover = false
+    return api<Projects>(`/api/projects${fresh ? "?refresh=1" : ""}`)
+  } })
 }
 export function useBot() {
   const { fullAccess } = useSession()
@@ -93,12 +99,25 @@ export function useFeature<T>(page: "operations" | "monitoring" | "backups", ref
   return useQuery({ queryKey: [page], refetchInterval, queryFn: () => api<T>(`/api/${page}`) })
 }
 
-/** Refresh forces Coolify discovery and reloads everything the current account can see. */
-export function useRefreshAll() {
-  const client = useQueryClient(), { fullAccess } = useSession()
+/**
+ * Reloads what the current page shows: the queries something on screen is using (the open customer's portrait, a tab's data,
+ * the sidebar's apps), with forced Coolify discovery when projects are among them. Other pages reload when next opened.
+ * Resolves once every reload has settled, with the messages of those that failed, or null when signing out cleared them.
+ */
+export function useRefreshPage() {
+  const client = useQueryClient()
   return async () => {
-    if (fullAccess) client.setQueryData(["projects"], await api<Projects>("/api/projects?refresh=1").catch(() => client.getQueryData(["projects"])))
-    await client.invalidateQueries({ predicate: (q) => q.queryKey[0] !== "session" && q.queryKey[0] !== "projects" })
+    if (!onlineManager.isOnline()) throw new Error("You’re offline, so nothing was refreshed.")
+    const notSession = (q: Query) => q.queryKey[0] !== "session", isProjects = (q: Query) => q.queryKey[0] === "projects"
+    const cache = client.getQueryCache(), queries = cache.findAll({ type: "active", predicate: notSession }), started = Date.now()
+    // A projects request already on its way (even a first load, which a refetch would join) gives way to the forced one.
+    if (queries.some(isProjects)) { await client.cancelQueries({ queryKey: ["projects"] }); discover = true }
+    const reloads = client.refetchQueries({ type: "active", predicate: notSession })
+    discover = false
+    await reloads
+    void client.invalidateQueries({ type: "inactive", predicate: notSession, refetchType: "none" })
+    if (queries.some((q) => cache.get(q.queryHash) !== q)) return null
+    return [...new Set(queries.filter((q) => q.state.error && q.state.errorUpdatedAt >= started).map((q) => (q.state.error as Error).message))]
   }
 }
 

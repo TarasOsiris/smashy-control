@@ -5,7 +5,7 @@ import { ReplyDraft, reviewKey } from "./drafts"
 import { Clock, KeyRound, Languages, Megaphone, Meh, MessageSquare, MessageSquareReply, Sparkles, Tag, ThumbsDown, ThumbsUp, type LucideIcon } from "lucide-react"
 import { PlatformIcon, StoreIcon } from "@/components/platform-icon"
 import type { App } from "@/lib/applog"
-import { money, number, time } from "@/lib/format"
+import { dateTime, money, number } from "@/lib/format"
 import { stars, type AdsData, type Review } from "@/lib/insights"
 import { useAds, useReviews } from "@/lib/queries"
 import { cn } from "@/lib/utils"
@@ -16,6 +16,7 @@ import { countryName, flag, languageName } from "@/lib/countries"
 
 const STORE: Record<string, string> = { app_store: "App Store", play: "Google Play" }
 const PLATFORM: Record<string, string> = { ios: "App Store (iPhone and iPad)", mac: "Mac App Store" }
+const REVIEW_PLATFORM: Record<string, string> = { ios: "iOS / iPadOS", mac: "macOS", android: "Android", tvos: "tvOS", visionos: "visionOS" }
 const RATINGS = ["all", "low", "mid", "high"] as const
 type Filter = (typeof RATINGS)[number]
 const FILTERS: Record<Filter, [string, (r: Review) => boolean, LucideIcon]> = {
@@ -70,11 +71,12 @@ export function ReviewsTab({ app }: { app: App }) {
               </div>
               {r.body && <p className="mt-1 text-sm whitespace-pre-line">{r.body}</p>}
               <div className="mt-1 flex flex-wrap gap-x-3 text-xs text-muted-foreground">
-                <span className="inline-flex items-center gap-1"><Clock className="size-3 shrink-0" />{time(r.at)}</span>
+                <span className="inline-flex items-center gap-1"><Clock className="size-3 shrink-0" /><time dateTime={new Date(r.at).toISOString()}>{dateTime(r.at)}</time></span>
                 <span className="inline-flex items-center gap-1"><StoreIcon store={r.store} className="size-3" />{STORE[r.store] ?? r.store}</span>
+                <span className="review-platform inline-flex items-center gap-1"><PlatformIcon platform={r.platform || (r.store === "play" ? "android" : "")} className="size-3" />{REVIEW_PLATFORM[r.platform || (r.store === "play" ? "android" : "")] ?? "Platform unavailable"}</span>
                 {r.territory && <span className="review-country">{flag(r.territory)} {countryName(r.territory)}</span>}
-                {!r.territory && r.language && <span className="review-language inline-flex items-center gap-1" title="Google Play gives the reviewer's language, not their country"><Languages className="size-3 shrink-0" />{languageName(r.language)}</span>}
-                {r.version && <span className="inline-flex items-center gap-1"><Tag className="size-3 shrink-0" />Version {r.version}</span>}
+                {r.language && <span className="review-language inline-flex items-center gap-1" title="Google Play gives the reviewer's language, not their country"><Languages className="size-3 shrink-0" />{languageName(r.language)}</span>}
+                <span className="inline-flex items-center gap-1"><Tag className="size-3 shrink-0" />{r.version ? `Version ${r.version}` : "Version unavailable"}</span>
                 {fullAccess && drafting !== reviewKey(r) && (
                   <button type="button" onClick={() => setDrafting(reviewKey(r))} className={cn("draft-reply inline-flex items-center gap-1 font-medium text-foreground hover:underline", r.responded && "text-muted-foreground")}>
                     <Sparkles className="size-3 shrink-0" />{r.responded ? "Draft another reply" : "Draft a reply"}
@@ -86,7 +88,7 @@ export function ReviewsTab({ app }: { app: App }) {
           ))}
         </ul>
       ) : <p className="rounded-lg border px-4 py-6 text-center text-sm text-muted-foreground">No reviews match.</p>}
-      <p className="text-xs text-muted-foreground">App Store reviews don’t say which version they were written for; Google Play only lists text reviews from the last week.</p>
+      <p className="text-xs text-muted-foreground">App Store platform and version are matched through the store’s version-specific review lists; unmatched details are marked unavailable. Google Play only lists text reviews from the last week.</p>
     </div>
   )
 }

@@ -1,7 +1,7 @@
-import { CircleAlert, FlaskConical, FolderGit2, Globe, Package, Pencil, Plus, RefreshCw, ScrollText, Star, Users } from "lucide-react"
+import { CircleAlert, FlaskConical, FolderGit2, Globe, Package, Pencil, Plus, ScrollText, Star, Users } from "lucide-react"
 import { LOG_VIEWS, PLATFORM_ORDER, releaseLines, staleImports, timeline, type App, type AppsData, type LogView } from "@/lib/applog"
 import { relative } from "@/lib/format"
-import { useAnalytics, useAppsData, useCustomerSummary, useCustomers, useRefreshAll } from "@/lib/queries"
+import { useAnalytics, useAppsData, useCustomerSummary, useCustomers } from "@/lib/queries"
 import { href, navigate, useRoute } from "@/lib/router"
 import { useSession } from "@/lib/session"
 import { cn } from "@/lib/utils"
@@ -14,7 +14,6 @@ import { AppIcon } from "@/components/app-icon"
 import { AppStoreLogo, GooglePlayLogo } from "@/components/store-logos"
 import { PlatformChip } from "@/components/chips"
 import { PageHeader } from "@/components/page-header"
-import { useToast } from "@/components/toaster"
 import { AppFormDialog } from "./app-form"
 import { isPaying, overview } from "@/lib/customers"
 import { CustomersTab } from "./customers"
@@ -26,16 +25,7 @@ import { testingQueue } from "@/lib/versions"
 import { ratingsFor } from "@/lib/insights"
 import { useReviews } from "@/lib/queries"
 import { ReviewsTab, useLowReviews } from "./reviews"
-import { useMemo, useState } from "react"
-
-function RefreshButton() {
-  const refresh = useRefreshAll(), toast = useToast(), [busy, setBusy] = useState(false)
-  return (
-    <Button variant="outline" size="icon" aria-label="Refresh" title="Refresh" disabled={busy} onClick={async () => { setBusy(true); try { await refresh(); toast("Refreshed.") } catch (e) { toast((e as Error).message, true) } finally { setBusy(false) } }}>
-      <RefreshCw className={cn(busy && "animate-spin")} />
-    </Button>
-  )
-}
+import { useMemo } from "react"
 
 function StaleWarning({ data, error }: { data?: AppsData; error?: Error | null }) {
   const late = staleImports(data?.imports)
@@ -79,7 +69,7 @@ function Dashboard({ data }: { data: AppsData }) {
   const items = useMemo(() => attention(data, summaries, analytics, reviews?.reviews), [data, summaries, analytics, reviews])
   return (
     <>
-      <PageHeader title="Apps" actions={<><RefreshButton />{fullAccess && <AppFormDialog trigger={<Button aria-label="Add app"><Plus /><span className="hidden sm:inline">Add app</span></Button>} />}</>} />
+      <PageHeader title="Apps" actions={fullAccess && <AppFormDialog trigger={<Button aria-label="Add app"><Plus /><span className="hidden sm:inline">Add app</span></Button>} />} />
       <NeedsAttention items={items} apps={data.apps} canSnooze={fullAccess} />
       <nav aria-label="Apps"><Portfolio data={data} rows={summaries.filter((s) => ids.has(s.app.id))} showRisk={fullAccess} /></nav>
       <LogToolbar platforms={keys} platform={platform} view={view} onPlatform={(p) => set({ platform: p })} onView={(v) => set({ show: v })} />
@@ -168,7 +158,7 @@ export function AppsPage() {
   const { params } = useRoute(), query = useAppsData()
   const slug = params.get("app")
   if (!query.data) {
-    if (query.error) return <><PageHeader title="Apps" actions={<RefreshButton />} /><Alert variant="destructive"><CircleAlert /><AlertDescription>{query.error.message}</AlertDescription></Alert></>
+    if (query.error) return <><PageHeader title="Apps" /><Alert variant="destructive"><CircleAlert /><AlertDescription>{query.error.message}</AlertDescription></Alert></>
     return (
       <div aria-busy="true"><Skeleton className="mb-6 h-8 w-40" /><div className="mb-6 flex flex-wrap gap-2">{[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-12 w-56 rounded-lg" />)}</div><Skeleton className="h-64 rounded-xl" /></div>
     )

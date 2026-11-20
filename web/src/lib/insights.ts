@@ -1,5 +1,5 @@
 /** Store reviews and ratings, Apple Ads spend and uptime checks, as the host imports them (see README "App log imports"). */
-export type Review = { appId: number; store: "app_store" | "play"; id: string; at: number; rating: number; title: string; body: string; territory: string; language: string; version: string; responded: boolean }
+export type Review = { appId: number; store: "app_store" | "play"; platform?: string; id: string; at: number; rating: number; title: string; body: string; territory: string; language: string; version: string; responded: boolean }
 /** The latest rating of an app on a platform, storefronts combined (counts add up, averages weighted by them). */
 export type RatingSummary = { appId: number; platform: string; day: string; count: number; rating: number | null; version: string; versionCount: number; versionRating: number | null; countries: string[] }
 export type ReviewsData = { reviews: Review[]; ratings: unknown[]; summary: RatingSummary[] }

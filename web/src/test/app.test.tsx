@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest"
-import { act, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import type { RcDetail } from "@/lib/customers"
+import { onlineManager } from "@tanstack/react-query"
 import { json, mockApi, renderApp } from "./harness"
 import { admin, customerDetail, customers, member, owner, purchases, routes, SUBSCRIBER } from "./fixtures"
 
@@ -219,6 +221,24 @@ describe("apps", () => {
     expect(history.textContent).toMatch(/Trial started.*New subscriber.*\$19\.99 paid in total.*Open in RevenueCat/)
     await user.click(within(screen.getByLabelText("Show")).getByRole("radio", { name: "Changes" }))
     expect(document.querySelectorAll("[data-customer-event], .release-hero")).toHaveLength(0)
+  })
+
+  it("labels Family Sharing in activity and the customer's plan", async () => {
+    const standard = routes(), billing = purchases(), detail = customerDetail()
+    const shared = { ...billing.customers[2], ownership: "family_shared", kind: "family_share" }
+    mockApi((path) => path.startsWith("/api/purchases") ? { ...billing, customers: [shared] } : standard(path))
+    await renderApp()
+    const row = await waitFor(() => { const r = document.querySelector('[data-event-kind="family_share"]'); expect(r).not.toBeNull(); return r! })
+    expect(row).toHaveTextContent("Family Sharing")
+    expect(row).toHaveTextContent("Shared access")
+    expect(row).not.toHaveTextContent("Trial started")
+    cleanup()
+    const subscription = { ...(detail.customer.revenuecat as RcDetail).subscriptions[0], ownership: "family_shared" }
+    mockApi((path) => path.startsWith("/api/customer?") ? { ...detail, customer: { ...detail.customer, revenuecat: { ...detail.customer.revenuecat, subscriptions: [subscription] } } } : standard(path))
+    await renderApp("#apps?app=captions-bro&tab=customers&customer=" + encodeURIComponent(detail.customer.id))
+    const plans = (await screen.findByRole("heading", { name: "Plans and payments" })).closest("section")!
+    expect(plans).toHaveTextContent("Family Sharing")
+    expect(plans).toHaveTextContent("access until")
   })
 
   it("groups each day's billing events newest first with explicit refunds and free trials", async () => {
@@ -540,6 +560,61 @@ describe("apps", () => {
     expect(document.querySelector(".chart-readout")).toHaveTextContent(/50 events in 3 sessions.*2 errors, with a crash/)
     await user.click(screen.getByRole("link", { name: /All customers/ }))
     expect(await screen.findByRole("radio", { name: /Paying 2/ })).toBeInTheDocument()
+  })
+})
+
+describe("refresh", () => {
+  it("reloads what the open page shows, like a customer's portrait, and leaves other pages' data alone", async () => {
+    const calls = mockApi(routes())
+    await renderApp(`#apps?app=captions-bro&tab=customers&customer=${encodeURIComponent(SUBSCRIBER)}`)
+    await waitFor(() => expect(document.querySelector(".customer-portrait")).not.toBeNull())
+    const count = (prefix: string) => calls.filter((c) => c.path.startsWith(prefix)).length
+    const before = { portrait: count("/api/customer?"), projects: count("/api/projects") }
+    await userEvent.setup().click(screen.getByRole("button", { name: "Refresh this page" }))
+    expect(await screen.findByText("Refreshed.")).toBeInTheDocument()
+    expect(count("/api/customer?")).toBe(before.portrait + 1)
+    expect(count("/api/projects")).toBe(before.projects)
+  })
+
+  it("finishes every reload and names the ones that failed, keeping what was shown", async () => {
+    const standard = routes()
+    let portraits = 0
+    mockApi((path) => path.startsWith("/api/customer?") && ++portraits > 1 ? json({ error: "Portrait store unavailable." }, 503) : standard(path))
+    await renderApp(`#apps?app=captions-bro&tab=customers&customer=${encodeURIComponent(SUBSCRIBER)}`)
+    await waitFor(() => expect(document.querySelector(".customer-portrait")).not.toBeNull())
+    await userEvent.setup().click(screen.getByRole("button", { name: "Refresh this page" }))
+    expect(await screen.findByText("Refreshed, except: Portrait store unavailable.")).toBeInTheDocument()
+    expect(document.querySelector(".customer-portrait")).not.toBeNull()
+    expect(screen.getByRole("button", { name: "Refresh this page" })).toBeEnabled()
+  })
+
+  it("forces Coolify discovery when projects are on screen", async () => {
+    const calls = mockApi(routes())
+    await renderApp("#projects")
+    await screen.findByRole("heading", { name: "All projects" })
+    await userEvent.setup().click(screen.getByRole("button", { name: "Refresh this page" }))
+    expect(await screen.findByText("Refreshed.")).toBeInTheDocument()
+    expect(calls.some((c) => c.path === "/api/projects?refresh=1")).toBe(true)
+  })
+
+  it("says so instead of claiming a refresh while offline", async () => {
+    const calls = mockApi(routes())
+    await renderApp("#settings")
+    const button = await screen.findByRole("button", { name: "Refresh this page" }), before = calls.length
+    onlineManager.setOnline(false)
+    try {
+      await userEvent.setup().click(button)
+      expect(await screen.findByText("You’re offline, so nothing was refreshed.")).toBeInTheDocument()
+      expect(calls.length).toBe(before)
+    } finally { onlineManager.setOnline(true) }
+  })
+
+  it("never asks app-log members' Refresh for Coolify projects", async () => {
+    const calls = mockApi(routes(member))
+    await renderApp("#apps")
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Refresh this page" }))
+    expect(await screen.findByText("Refreshed.")).toBeInTheDocument()
+    expect(calls.some((c) => c.path.startsWith("/api/projects"))).toBe(false)
   })
 })
 

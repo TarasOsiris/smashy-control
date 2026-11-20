@@ -1,9 +1,9 @@
-import { useMemo, useState } from "react"
+import { useMemo } from "react"
 import { useQueryClient } from "@tanstack/react-query"
-import { ArrowRight, Bell, CircleAlert, CircleCheck, ExternalLink, Layers, LayoutGrid, List, Plus, RefreshCw, Search, Star, Terminal, TriangleAlert, type LucideIcon } from "lucide-react"
+import { ArrowRight, Bell, CircleAlert, CircleCheck, ExternalLink, Layers, LayoutGrid, List, Plus, Search, Star, Terminal, TriangleAlert, type LucideIcon } from "lucide-react"
 import { api } from "@/lib/api"
 import { number } from "@/lib/format"
-import { attention, display, domain, running, useBot, useProjects, useRefreshAll, type Projects, type Resource } from "@/lib/queries"
+import { attention, display, domain, running, useBot, useProjects, type Projects, type Resource } from "@/lib/queries"
 import { href, navigate, setParams, useParam, useRoute } from "@/lib/router"
 import { cn } from "@/lib/utils"
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -21,11 +21,6 @@ import { useToast } from "@/components/toaster"
 import { ProjectMark, ProjectSheet, StatusBadge } from "./project-sheet"
 
 const COOLIFY = "https://coolify.tleskiv.xyz/projects"
-
-export function InfraRefresh() {
-  const refresh = useRefreshAll(), toast = useToast(), [busy, setBusy] = useState(false)
-  return <Button variant="outline" disabled={busy} onClick={async () => { setBusy(true); try { await refresh(); toast("Refreshed.") } catch (e) { toast((e as Error).message, true) } finally { setBusy(false) } }}><RefreshCw className={cn(busy && "animate-spin")} /> Refresh</Button>
-}
 
 function usePin() {
   const client = useQueryClient(), toast = useToast()
@@ -83,7 +78,7 @@ function useSheet(page: string) {
 
 function Loading() { return <div aria-busy="true" className="grid gap-4"><Skeleton className="h-8 w-48" /><div className="grid gap-3 sm:grid-cols-4">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-24 rounded-xl" />)}</div><Skeleton className="h-72 rounded-xl" /></div> }
 function Unavailable({ title, error }: { title: string; error: Error }) {
-  return <><PageHeader title={title} actions={<InfraRefresh />} /><Alert variant="destructive"><CircleAlert /><AlertDescription>Coolify is unavailable. {error.message}</AlertDescription></Alert></>
+  return <><PageHeader title={title} /><Alert variant="destructive"><CircleAlert /><AlertDescription>Coolify is unavailable. {error.message}</AlertDescription></Alert></>
 }
 
 function Stat({ label, value, foot, href: link, icon: Icon, tone }: { label: string; value: React.ReactNode; foot: string; href?: string; icon: LucideIcon; tone?: string }) {
@@ -97,7 +92,7 @@ export function Overview() {
   const all = projects.data.resources, needs = all.filter(attention), botResource = all.find((r) => r.bot), b = bot.data
   return (
     <>
-      <PageHeader title="Overview" actions={<><InfraRefresh /><Button asChild><a href={COOLIFY} target="_blank" rel="noopener noreferrer"><Plus /> Add project</a></Button></>} />
+      <PageHeader title="Overview" actions={<Button asChild><a href={COOLIFY} target="_blank" rel="noopener noreferrer"><Plus /> Add project</a></Button>} />
       <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat icon={Layers} label="Projects" value={all.length} foot={`${projects.data.groups.length} Coolify groups`} href="#projects" />
         <Stat icon={CircleCheck} tone="text-emerald-600 dark:text-emerald-400" label="Running" value={all.filter(running).length} foot="In Coolify" href={href("projects", { status: "running" })} />
@@ -157,7 +152,7 @@ export function ProjectsPage() {
   const active = !!query || group !== "all" || status !== "all" || pinned
   return (
     <>
-      <PageHeader title="All projects" actions={<><InfraRefresh /><Button asChild><a href={COOLIFY} target="_blank" rel="noopener noreferrer"><Plus /> Add project</a></Button></>} />
+      <PageHeader title="All projects" actions={<Button asChild><a href={COOLIFY} target="_blank" rel="noopener noreferrer"><Plus /> Add project</a></Button>} />
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <div className="relative min-w-52 flex-1">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />

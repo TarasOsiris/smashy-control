@@ -154,7 +154,7 @@ describe("countries", () => {
 
 describe("reviews, ads, uptime and conversion", () => {
   const review = (id: string, rating: number, extra: Record<string, unknown> = {}) => ({ appId: 1, store: "app_store", id, at: Date.now() - 86400000, rating, title: `Title ${id}`, body: `Body ${id}`, territory: "USA", language: "", version: "", responded: false, ...extra })
-  const reviews = { reviews: [review("a", 5), review("b", 1, { responded: true, territory: "UKR" }), review("c", 2, { store: "play", territory: "", language: "de", version: "0.1.18", title: "" })], ratings: [],
+  const reviews = { reviews: [review("a", 5, { platform: "ios", version: "1.12" }), review("unknown", 5), review("b", 1, { responded: true, territory: "UKR", platform: "mac", version: "1.11" }), review("c", 2, { store: "play", territory: "", language: "de", version: "0.1.18", title: "" })], ratings: [],
     summary: [{ appId: 1, platform: "ios", day: "2026-11-14", count: 120, rating: 4.62, version: "1.11", versionCount: 30, versionRating: 4.4, countries: ["us", "ua"] }] }
   const ads = { since: "2026-10-15", currency: "USD", revenueCurrency: "USD", customers: { attributed: 9, sinceFirstAdDay: 8, matched: 6 },
     campaigns: [{ campaignId: 1, campaign: "Captions Bro US", firstDay: "2026-10-15", lastDay: "2026-11-13", spend: 120, currency: "USD", impressions: 9000, taps: 400, installs: 80, totalInstalls: 90, customers: 6, trials: 6, paying: 3, revenue: 119.94, costPerTrial: 20, costPerPaying: 40 }],
@@ -167,6 +167,11 @@ describe("reviews, ads, uptime and conversion", () => {
     expect(await screen.findByRole("tab", { name: /Reviews\s*2/ })).toHaveAttribute("aria-selected", "true")
     expect(await waitFor(() => { const c = document.querySelector('[data-rating="ios"]'); expect(c).not.toBeNull(); return c })).toHaveTextContent(/App Store.*🇺🇸 🇺🇦.*4\.62.*120 ratings.*Version 1\.11: 4\.40 ★ from 30 ratings/)
     expect(document.querySelector('[data-kpi="rating"]')).toHaveTextContent(/Rating, App Store4\.6 ★120 ratings/)
+    expect(document.querySelector('[data-review="a"]')).toHaveTextContent("iOS / iPadOS")
+    expect(document.querySelector('[data-review="unknown"]')).toHaveTextContent("Platform unavailable")
+    expect(document.querySelector('[data-review="unknown"]')).toHaveTextContent("Version unavailable")
+    expect(document.querySelector('[data-review="b"]')).toHaveTextContent(/macOS.*Ukraine.*Version 1.11/)
+    expect(document.querySelector('[data-review="c"]')).toHaveTextContent("Android")
     await user.click(screen.getByRole("radio", { name: /1–2 ★ 2/ }))
     const shown = [...document.querySelectorAll(".review-item")].map((r) => r.textContent)
     expect(shown).toHaveLength(2)

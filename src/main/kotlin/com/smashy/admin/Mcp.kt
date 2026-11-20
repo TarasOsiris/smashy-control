@@ -61,7 +61,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         private val passive = setOf("EXPIRED", "REPLACED_WITH_NEW_VERSION", "REMOVED_FROM_SALE", "DEVELOPER_REMOVED_FROM_SALE")
         private val customerFilters = listOf("all", "paying", "non_paying", "at_risk", "subscribers", "trials", "lapsed", "trial_ended", "billing_issues", "one_time", "free_access", "from_ads", "with_errors")
         private val customerKinds = "trial (trial started), new (new paid subscription), conversion (trial converted to paid), renewal, purchase (one-time purchase), " +
-            "cancel (auto-renew turned off), resume (auto-renew turned back on), billing (billing problem), expire (subscription ended), trial_end (trial ended unpaid), refund"
+            "cancel (auto-renew turned off), resume (auto-renew turned back on), billing (billing problem), expire (subscription ended), trial_end (trial ended unpaid), refund, family_share (Family Sharing access), family_end (Family Sharing ended)"
         const val instructions = "Smashy Control is the private dashboard of an indie studio's mobile and desktop apps and of the Coolify server its services run on. " +
             "Call list_apps first: it names the apps (every app argument takes a slug or name) and says when each data import last arrived; mention stale imports. " +
             "get_app_overview gives one app at a glance (headline figures, what is live, testing, reviews, issues, customers at risk). " +
