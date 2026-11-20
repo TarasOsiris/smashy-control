@@ -274,6 +274,24 @@ class CustomerEventTest(unittest.TestCase):
         self.subs['sub1'].update(status='expired',ends_at=9000)
         events=self.run_import(cache,now=10)
         self.assertEqual([(e['kind'],e['at']) for e in events if e['kind'] in ('expire','trial_end')],[('expire',9000)])
+    def test_family_sharing_replaces_old_trial_events_and_is_not_a_payment(self):
+        cache={}
+        self.run_import(cache,now=5)
+        self.subs['sub1']['ownership']='family_shared'
+        self.transactions['sub1']=[{'id':'t1','purchased_at':1000}]
+        events=self.run_import(cache,now=6)
+        self.assertEqual([(e['key'],e['kind'],e['ownership'],e['usd']) for e in events],[('txn:sub1:t1','family_share','family_shared',0)])
+        self.subs['sub1'].update(status='expired',ends_at=9000)
+        events=self.run_import(cache,now=10)
+        self.assertEqual(events[-1]['kind'],'family_end')
+        self.assertNotIn('trial_end',[e['kind'] for e in events])
+
+    def test_family_sharing_with_no_transactions_still_records_access(self):
+        self.subs['sub1']['ownership']='family_shared'
+        self.transactions['sub1']=[]
+        events=self.run_import({},now=5)
+        self.assertEqual([(e['kind'],e['at']) for e in events],[('family_share',2000)])
+
     def test_first_import_does_not_invent_cancellation_dates(self):
         self.subs['sub1']['auto_renewal_status']='will_not_renew'
         self.assertNotIn('cancel',[e['kind'] for e in self.run_import({},now=5)])
@@ -667,6 +685,13 @@ class ReviewImportTest(unittest.TestCase):
             if 'cursor=2' in url:return {'data':[{'id':'r2','attributes':{'rating':3,'title':'Fine','body':'Slow export','reviewerNickname':'Someone','createdDate':'2026-11-01T10:00:00-07:00','territory':'USA'},'relationships':{'response':{'data':None}}}],'links':{}}
             return {'data':[{'id':'r1','attributes':{'rating':5,'title':'Great','body':'Love it','reviewerNickname':'Nick Name','createdDate':'2026-11-10T01:19:24-07:00','territory':'UKR'},'relationships':{'response':{'data':{'type':'customerReviewResponses','id':'x'}}}}],
                     'links':{'next':'https://api.appstoreconnect.apple.com/v1/apps/123/customerReviews?cursor=2'}}
+        if '/apps/123/appStoreVersions' in url:
+            if 'cursor=versions2' in url:return {'data':[{'id':'ios1','attributes':{'platform':'IOS','versionString':'1.10'}}]}
+            return {'data':[{'id':'mac1','attributes':{'platform':'MAC_OS','versionString':'1.11'}}], 'links':{'next':'https://api.appstoreconnect.apple.com/v1/apps/123/appStoreVersions?cursor=versions2'}}
+        if '/appStoreVersions/mac1/customerReviews' in url:
+            if 'cursor=reviews2' in url:return {'data':[{'id':'r1'}]}
+            return {'data':[{'id':'unrelated'}],'links':{'next':'https://api.appstoreconnect.apple.com/v1/appStoreVersions/mac1/customerReviews?cursor=reviews2'}}
+        if '/appStoreVersions/ios1/customerReviews' in url:return {'data':[{'id':'r2'}]}
         if url.startswith('https://androidpublisher.googleapis.com/androidpublisher/v3/applications/com.example.app/reviews'):
             self.assertEqual(headers['Authorization'],'Bearer play-token')
             if '&token=' in url:return {'reviews':[{'reviewId':'gp2','authorName':'Other Person','comments':[{'userComment':{'text':'Crashes','starRating':1,'lastModified':{'seconds':'1794000000'},'reviewerLanguage':'uk','appVersionName':'0.1.18'}}]}]}
@@ -698,10 +723,10 @@ class ReviewImportTest(unittest.TestCase):
         self.assertEqual(len(sent),1);s=sent[0]
         self.assertEqual(s['app'],1)
         self.assertEqual(s['reviews'],[
-            {'store':'app_store','id':'r1','at':maintenance.epoch_ms('2026-11-10T01:19:24-07:00'),'rating':5,'title':'Great','body':'Love it','territory':'UKR','language':'','version':'','responded':True},
-            {'store':'app_store','id':'r2','at':maintenance.epoch_ms('2026-11-01T10:00:00-07:00'),'rating':3,'title':'Fine','body':'Slow export','territory':'USA','language':'','version':'','responded':False},
-            {'store':'play','id':'gp1','at':1794100000000,'rating':4,'title':'','body':'Nice app','territory':'','language':'en','version':'0.1.17','responded':True},
-            {'store':'play','id':'gp2','at':1794000000000,'rating':1,'title':'','body':'Crashes','territory':'','language':'uk','version':'0.1.18','responded':False}])
+            {'store':'app_store','id':'r1','at':maintenance.epoch_ms('2026-11-10T01:19:24-07:00'),'rating':5,'title':'Great','body':'Love it','territory':'UKR','language':'','platform':'mac','version':'1.11','responded':True},
+            {'store':'app_store','id':'r2','at':maintenance.epoch_ms('2026-11-01T10:00:00-07:00'),'rating':3,'title':'Fine','body':'Slow export','territory':'USA','language':'','platform':'ios','version':'1.10','responded':False},
+            {'store':'play','platform':'android','id':'gp1','at':1794100000000,'rating':4,'title':'','body':'Nice app','territory':'','language':'en','version':'0.1.17','responded':True},
+            {'store':'play','platform':'android','id':'gp2','at':1794000000000,'rating':1,'title':'','body':'Crashes','territory':'','language':'uk','version':'0.1.18','responded':False}])
         self.assertNotIn('Name',json.dumps(s));self.assertNotIn('Person',json.dumps(s))
         self.assertIn('https://androidpublisher.googleapis.com/androidpublisher/v3/applications/com.example.app/reviews?maxResults=100&token=next%20page',self.urls)
         # Storefronts without the app are skipped, and an average with no ratings behind it is no rating.
@@ -711,6 +736,16 @@ class ReviewImportTest(unittest.TestCase):
         # Within six hours nothing runs.
         self.assertEqual(self.run_import(state,now=1794550000+6*3600-10),[]);self.assertEqual(self.urls,[])
         self.assertEqual(len(self.run_import(state,now=1794550000+6*3600)),1)
+
+    def test_version_lookup_failure_keeps_reviews_without_guessing_platform(self):
+        working=self.http_json
+        def broken(url,*args,**kwargs):
+            if 'appStoreVersions' in url:raise maintenance.urllib.error.URLError('unavailable')
+            return working(url,*args,**kwargs)
+        self.http_json=broken
+        imported=self.run_import({},now=1794550000)[0]['reviews']
+        self.assertEqual(len(imported),4)
+        self.assertNotIn('platform',imported[0]);self.assertEqual(imported[0]['version'],'')
 
     def test_a_failing_store_is_reported_after_the_others_import(self):
         working=self.http_json
