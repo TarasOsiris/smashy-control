@@ -54,12 +54,13 @@ class AppLogTest {
                     db.execute("INSERT INTO app_customers(app_id,customer,status,spent,revenuecat,updated) VALUES(?,?,?,?,?,?)", app, id, status, 599.0, rc.toString(), now)
                 }
                 fun paid(customer: String, key: String, amount: Double, ago: Long, product: String = "Monthly", period: String = "month") {
-                    db.execute("INSERT INTO app_customer_events(app_id,key,at,kind,project,customer,product,period,store,usd,updated) VALUES(?,?,?,'renewal','p',?,?,?,'app_store',?,?)", app, key, now - ago, customer, product, period, amount, now)
+                    db.execute("INSERT INTO app_customer_events(app_id,key,at,kind,project,customer,product,period,store,country,usd,updated) VALUES(?,?,?,'renewal','p',?,?,?,'app_store','UA',?,?)", app, key, now - ago, customer, product, period, amount, now)
                 }
                 add("renewing"); paid("renewing", "old", 5.99, 200); paid("renewing", "latest", 7.99, 100)
                 paid("renewing", "other-product", 99.0, 10, product = "Yearly")
                 paid("renewing", "other-period", 89.0, 5, period = "year")
-                add("trial", "trialing"); paid("trial", "previous-subscription", 1.99, 100)
+                add("trial", "trialing"); paid("trial", "previous-subscription", 1.99, 500)
+                add("regional", "trialing", price = null)
                 add("unknown", price = null, country = "")
                 add("expiry", renewal = "will_pause")
                 val rows = log.customerSummary(now).first { it.long("appId") == app }.list("upcoming").associateBy { it.str("customer") }
@@ -67,6 +68,8 @@ class AppLogTest {
                 assertEquals("last_charge", rows.getValue("renewing").str("priceSource"))
                 assertEquals(12.99, rows.getValue("trial").num("amountUsd"))
                 assertEquals("product_price", rows.getValue("trial").str("priceSource"))
+                assertEquals(7.99, rows.getValue("regional").num("amountUsd"))
+                assertEquals("regional_charge", rows.getValue("regional").str("priceSource"))
                 assertEquals(JsonNull, rows.getValue("unknown")["amountUsd"])
                 assertEquals(JsonNull, rows.getValue("expiry")["amountUsd"])
                 assertEquals("UA", rows.getValue("renewing").str("country"))

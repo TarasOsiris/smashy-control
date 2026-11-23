@@ -662,8 +662,10 @@ class AppLog(private val db: Store) {
         val rows = db.rows("SELECT customer, status, spent, revenuecat FROM app_customers WHERE app_id=? $CUSTOMER_ORDER", a.long("id"))
             .map { obj("id" to it.str("customer"), "status" to it.str("status"), "spent" to it.num("spent"), "revenuecat" to parsed(it, "revenuecat")) }
         // The most recent actual charge for this customer and plan is a per-period estimate, unlike total spend.
-        val paid = db.rows("SELECT customer, product, store, period, usd FROM app_customer_events WHERE app_id=? AND kind IN ('new','conversion','renewal') AND usd>0 AND ownership!='family_shared' ORDER BY at DESC, id DESC", a.long("id"))
-            .groupBy { Triple(it.str("customer"), it.str("product"), it.str("store")) }
+        val paidEvents = db.rows("SELECT customer, product, store, period, country, usd, at FROM app_customer_events WHERE app_id=? AND kind IN ('new','conversion','renewal') AND usd>0 AND ownership!='family_shared' ORDER BY at DESC, id DESC", a.long("id"))
+        val paid = paidEvents.groupBy { Triple(it.str("customer"), it.str("product"), it.str("store")) }
+        val regionalPrices = paidEvents.filter { it.long("at") >= now - 90 * 86_400_000L && it.long("at") <= now && it.str("country").isNotBlank() }
+            .groupBy { listOf(it.str("product"), it.str("store"), it.str("period"), it.str("country")) }
         // Leave a timezone and daylight-saving buffer; the browser trims to its next seven local calendar days.
         val upcoming = rows.flatMap { c -> c.child("revenuecat")?.list("subscriptions").orEmpty().mapNotNull { p ->
             val at = Portrait.ends(p)
@@ -674,11 +676,13 @@ class AppLog(private val db: Store) {
             val lastCharge = if (charge && p.str("status") != "trialing") paid[Triple(c.str("id"), p.str("product"), p.str("store"))]
                 ?.firstOrNull { it.str("period") == p.str("period") }?.num("usd") else null
             val catalogPrice = (p["priceUsd"] as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() && it > 0 && it <= 1_000_000 }
-            val amount = if (charge) lastCharge ?: catalogPrice else null
+            val country = p.str("country").ifBlank { c.child("revenuecat")?.str("country").orEmpty() }
+            val regionalPrice = regionalPrices[listOf(p.str("product"), p.str("store"), p.str("period"), country)]?.firstOrNull()?.num("usd")
+            val amount = if (charge) lastCharge ?: catalogPrice ?: regionalPrice else null
             obj("customer" to c.str("id"), "at" to at, "kind" to if (charge) "charge" else "expiration",
                 "trial" to (p.str("status") == "trialing"), "product" to p.str("product"), "store" to p.str("store"),
-                "country" to p.str("country").ifBlank { c.child("revenuecat")?.str("country").orEmpty() },
-                "amountUsd" to amount, "priceSource" to if (amount == null) "" else if (lastCharge != null) "last_charge" else "product_price")
+                "country" to country,
+                "amountUsd" to amount, "priceSource" to if (amount == null) "" else if (lastCharge != null) "last_charge" else if (catalogPrice != null) "product_price" else "regional_charge")
         } }.sortedBy { it.long("at") }
         JsonObject(obj("appId" to a.long("id"), "upcoming" to upcoming) + customerBrief(rows))
     }

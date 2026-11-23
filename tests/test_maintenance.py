@@ -529,6 +529,15 @@ class PortraitImportTest(unittest.TestCase):
         self.assertEqual(mode,0o600);self.assertEqual(set(cache['captions-bro']),{self.A,self.B})
         self.assertEqual(len(self.rc_reads),2)
 
+    def test_missing_upcoming_price_is_refreshed_before_the_six_hour_rotation(self):
+        now=1794550000
+        state={'rc_projects':{'captions-bro':'projf6cc2c24'},'rc_customers':{'captions-bro':{'customers':{self.A:['active',19.99],self.B:['expired',0]}}}}
+        _,cache,_=self.run_import(state,now=now)
+        plan=cache['captions-bro'][self.A]['detail']['subscriptions'][0]
+        plan['priceUsd']=None;plan['periodEndsAt']=(now+7200)*1000
+        self.run_import(state,now=now+3601,known=cache)
+        self.assertIn('/projects/projf6cc2c24/customers/%24RCAnonymousID%3Aaaa',self.rc_reads)
+
     def test_revenuecat_details_are_reread_when_spend_changes_or_after_six_hours(self):
         customers={self.A:['active',19.99],self.B:['expired',0]}
         state={'rc_projects':{'captions-bro':'projf6cc2c24'},'rc_customers':{'captions-bro':{'customers':customers}}}

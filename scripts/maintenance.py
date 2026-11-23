@@ -1041,7 +1041,12 @@ def portraits(state,now=None):
    products=entitlements=None
    # New customers and those whose plan or spend changed are read now; of the rest, at most RC_DETAIL_BATCH of the oldest per run.
    changed=[c for c,v in chosen.items() if c not in details or details[c]['sig']!=list(v)]
-   stale=sorted((c for c in chosen if c not in changed and (details[c].get('v')!=RC_DETAIL_VERSION or now-details[c]['at']>=RC_DETAIL_EVERY)),key=lambda c:(details[c].get('v')==RC_DETAIL_VERSION,details[c]['at']))
+   # Upcoming charges without a catalog price are refreshed before the general six-hour rotation.
+   def missing_upcoming_price(c):
+    return any(s.get('access') and s.get('autoRenew')=='will_renew' and not s.get('priceUsd') and
+               now*1000<(s.get('periodEndsAt') or s.get('endsAt') or 0)<(now+9*86400)*1000
+               for s in (details.get(c,{}).get('detail') or {}).get('subscriptions',[]))
+   stale=sorted((c for c in chosen if c not in changed and (missing_upcoming_price(c) or details[c].get('v')!=RC_DETAIL_VERSION or now-details[c]['at']>=RC_DETAIL_EVERY)),key=lambda c:(not missing_upcoming_price(c),details[c].get('v')==RC_DETAIL_VERSION,details[c]['at']))
    new=sorted((c for c in directory if c not in chosen),key=lambda c:-(directory[c].get('last_seen_at') or 0))[:RC_DISCOVERY_BATCH]
    for c in changed+new+stale[:RC_DETAIL_BATCH]:
     known_detail=details.get(c)
