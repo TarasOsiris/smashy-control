@@ -10,6 +10,38 @@ import java.nio.file.Files
 import kotlin.test.*
 
 class AppLogTest {
+    @Test fun `upcoming subscriptions exclude cancelled and past plans and distinguish charges from expirations`() {
+        val dir = Files.createTempDirectory("app-upcoming")
+        try {
+            Store(dir.resolve("admin.db").toString()).use { db ->
+                val log = AppLog(db); val app = log.apps().first().long("id")
+                val now = 1_800_000_000_000L; val day = 86_400_000L
+                fun add(id: String, at: Long, renewal: String = "will_renew", status: String = "active", store: String = "app_store", access: Boolean = true, ownership: String = "purchased") {
+                    val rc = obj("subscriptions" to listOf(obj("product" to "Monthly", "status" to status, "autoRenew" to renewal,
+                        "store" to store, "access" to access, "ownership" to ownership, "periodEndsAt" to at)))
+                    db.execute("INSERT INTO app_customers(app_id,customer,status,spent,revenuecat,updated) VALUES(?,?,?,?,?,?)", app, id, status, 5.0, rc.toString(), now)
+                }
+                add("renewing", now + 1000)
+                add("trial", now + day, status = "trialing")
+                add("cancelled", now + day, renewal = "will_not_renew")
+                add("cancelled-trial", now + day, renewal = "will_not_renew", status = "trialing")
+                add("expired", now - 1)
+                add("now", now)
+                add("too-far", now + 9 * day)
+                add("no-access", now + day, access = false)
+                add("finite", now + 2 * day, renewal = "not_applicable")
+                // Promotional access is never a cancelled purchase; include its real expiration.
+                add("grant", now + 3 * day, renewal = "will_not_renew", store = "promotional")
+                add("family", now + 4 * day, ownership = "family_shared")
+                val upcoming = log.customerSummary(now).first { it.long("appId") == app }.list("upcoming")
+                assertEquals(listOf("renewing", "trial", "finite", "grant"), upcoming.map { it.str("customer") })
+                assertEquals(listOf("charge", "charge", "expiration", "expiration"), upcoming.map { it.str("kind") })
+                assertEquals(JsonPrimitive(true), upcoming[1]["trial"])
+                assertEquals(now + day, upcoming[1].long("at"))
+            }
+        } finally { dir.toFile().deleteRecursively() }
+    }
+
     private fun commit(sha: Char, message: String, date: String = "2026-11-13T09:30:00Z", parents: Int = 1, author: String = "TarasOsiris") =
         obj("sha" to sha.toString().repeat(40), "message" to message, "date" to date, "parents" to parents, "author" to author)
 

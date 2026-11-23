@@ -657,11 +657,21 @@ class AppLog(private val db: Store) {
     }
 
     /** Every app's customers in brief, for the apps overview (the browser gets the counts, not every portrait). */
-    fun customerSummary(): List<JsonObject> = db.rows("SELECT id FROM apps ORDER BY id").map { a ->
-        // Only what the counts read: status, spend and the RevenueCat plans, without PostHog and Sentry.
-        val rows = db.rows("SELECT status, spent, revenuecat FROM app_customers WHERE app_id=? $CUSTOMER_ORDER", a.long("id"))
-            .map { obj("status" to it.str("status"), "spent" to it.num("spent"), "revenuecat" to parsed(it, "revenuecat")) }
-        JsonObject(obj("appId" to a.long("id")) + customerBrief(rows))
+    fun customerSummary(now: Long = System.currentTimeMillis()): List<JsonObject> = db.rows("SELECT id FROM apps ORDER BY id").map { a ->
+        // Only the summary and upcoming plans need these fields; omit PostHog and Sentry.
+        val rows = db.rows("SELECT customer, status, spent, revenuecat FROM app_customers WHERE app_id=? $CUSTOMER_ORDER", a.long("id"))
+            .map { obj("id" to it.str("customer"), "status" to it.str("status"), "spent" to it.num("spent"), "revenuecat" to parsed(it, "revenuecat")) }
+        // Leave a timezone and daylight-saving buffer; the browser trims to its next seven local calendar days.
+        val upcoming = rows.flatMap { c -> c.child("revenuecat")?.list("subscriptions").orEmpty().mapNotNull { p ->
+            val at = Portrait.ends(p)
+            if (!Portrait.access(p) || at <= now || at >= now + 9 * 86_400_000L || p.str("ownership") == "family_shared" ||
+                (p.str("autoRenew") == "will_not_renew" && !Portrait.grant(p))) return@mapNotNull null
+            val charge = !Portrait.grant(p) &&
+                p.str("autoRenew") == "will_renew" && p.str("status") in setOf("active", "trialing")
+            obj("customer" to c.str("id"), "at" to at, "kind" to if (charge) "charge" else "expiration",
+                "trial" to (p.str("status") == "trialing"), "product" to p.str("product"), "store" to p.str("store"))
+        } }.sortedBy { it.long("at") }
+        JsonObject(obj("appId" to a.long("id"), "upcoming" to upcoming) + customerBrief(rows))
     }
 
     /** One customer's full portrait with their whole RevenueCat history (trials, payments, renewals, cancellations, ...). */

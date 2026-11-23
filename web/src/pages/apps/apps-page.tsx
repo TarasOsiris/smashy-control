@@ -16,6 +16,7 @@ import { PlatformChip } from "@/components/chips"
 import { PageHeader } from "@/components/page-header"
 import { AppFormDialog } from "./app-form"
 import { isPaying, overview } from "@/lib/customers"
+import { UpcomingSubscriptions } from "./upcoming"
 import { CustomersTab } from "./customers"
 import { DailyLog, LogToolbar } from "./log"
 import { NeedsAttention, Portfolio } from "./portfolio"
@@ -63,7 +64,7 @@ function Dashboard({ data }: { data: AppsData }) {
   const { platform, view, set } = useLogParams(keys)
   const apps = data.apps.filter((a) => platform === "all" || a.platformKeys.includes(platform)), ids = new Set(apps.map((a) => a.id)), analytics = useAnalytics().data
   // Customers at risk are the owner's and admins' only: members never ask, so `risk` stays undefined for them.
-  const reviews = useReviews().data, risk = useCustomerSummary(fullAccess).data?.apps
+  const reviews = useReviews().data, customerSummary = useCustomerSummary(fullAccess), risk = customerSummary.data?.apps
   // Every app's figures, once per data change: the attention list reads them for all apps, the table for the filtered ones.
   const summaries = useMemo(() => appSummaries(data, data.apps, analytics, reviews, fullAccess ? risk ?? [] : undefined), [data, analytics, reviews, risk, fullAccess])
   const items = useMemo(() => attention(data, summaries, analytics, reviews?.reviews), [data, summaries, analytics, reviews])
@@ -72,6 +73,7 @@ function Dashboard({ data }: { data: AppsData }) {
       <PageHeader title="Apps" actions={fullAccess && <AppFormDialog trigger={<Button aria-label="Add app"><Plus /><span className="hidden sm:inline">Add app</span></Button>} />} />
       <NeedsAttention items={items} apps={data.apps} canSnooze={fullAccess} />
       <nav aria-label="Apps"><Portfolio data={data} rows={summaries.filter((s) => ids.has(s.app.id))} showRisk={fullAccess} /></nav>
+      {fullAccess && <UpcomingSubscriptions summaries={risk} apps={apps} platform={platform} error={customerSummary.error} />}
       <LogToolbar platforms={keys} platform={platform} view={view} onPlatform={(p) => set({ platform: p })} onView={(v) => set({ show: v })} />
       <DailyLog key={`${platform}-${view}`} items={timeline(data, ids, platform, view, analytics)} data={data} perApp view={view} platform={platform} appIds={ids} analytics={analytics} />
     </>

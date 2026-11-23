@@ -12,8 +12,10 @@ import { href } from "./router"
 import { appKpis, CRASH_FREE, forDays, isCrash, people, relativeChange, releaseChecklist, testingQueue, versionsOf, type Kpi, type RiskSummary } from "./versions"
 
 const DAY = 86400000
+/** A scheduled subscription boundary from the latest RevenueCat portrait. */
+export type UpcomingSubscription = { customer: string; at: number; kind: "charge" | "expiration"; trial: boolean; product: string; store: string }
 /** One app's customers in brief, from `/api/customers/summary` (owner and admins only), with its at-risk customers by reason, biggest first. */
-export type CustomerSummary = RiskSummary & { appId: number; customers: number; paying: number; subscribedNow: number; inTrial: number; riskReasons?: RiskReason[] }
+export type CustomerSummary = RiskSummary & { appId: number; customers: number; paying: number; subscribedNow: number; inTrial: number; riskReasons?: RiskReason[]; upcoming?: UpcomingSubscription[] }
 
 export type AppSummary = { app: App; kpis: Record<string, Kpi>; crash: Kpi | null; toTest: number; risk?: CustomerSummary }
 
