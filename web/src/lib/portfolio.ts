@@ -13,7 +13,7 @@ import { appKpis, CRASH_FREE, forDays, isCrash, people, relativeChange, releaseC
 
 const DAY = 86400000
 /** A scheduled subscription boundary from the latest RevenueCat portrait. */
-export type UpcomingSubscription = { customer: string; at: number; kind: "charge" | "expiration"; trial: boolean; product: string; store: string }
+export type UpcomingSubscription = { customer: string; at: number; kind: "charge" | "expiration"; trial: boolean; product: string; store: string; country?: string; amountUsd?: number | null; priceSource?: "last_charge" | "product_price" | "" }
 /** One app's customers in brief, from `/api/customers/summary` (owner and admins only), with its at-risk customers by reason, biggest first. */
 export type CustomerSummary = RiskSummary & { appId: number; customers: number; paying: number; subscribedNow: number; inTrial: number; riskReasons?: RiskReason[]; upcoming?: UpcomingSubscription[] }
 

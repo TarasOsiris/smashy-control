@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import { render, screen, within } from "@testing-library/react"
 import type { App } from "@/lib/applog"
 import type { CustomerSummary, UpcomingSubscription } from "@/lib/portfolio"
-import { UpcomingSubscriptions, upcomingGroups } from "@/pages/apps/upcoming"
+import { UpcomingSubscriptions, upcomingGroups, expectedRevenue } from "@/pages/apps/upcoming"
 
 import { mockApi, renderApp } from "./harness"
 import { member, owner, routes } from "./fixtures"
@@ -48,6 +48,30 @@ describe("upcoming subscriptions", () => {
     expect(screen.getByText("Access expires", { exact: false })).toBeInTheDocument()
     expect(screen.getByRole("link", { name: "subscriber" })).toHaveAttribute("href", "#apps?app=example&tab=customers&customer=subscriber")
     expect(within(screen.getByRole("region", { name: "Next 7 days" })).getByRole("heading")).toHaveTextContent("Next 7 days")
+  })
+
+  it("totals priced charges in cents, excluding expirations and reporting missing prices", () => {
+    expect(expectedRevenue([
+      event("a", at(24), { amountUsd: 0.1 }), event("b", at(24), { amountUsd: 0.2 }),
+      event("expiry", at(24), { kind: "expiration", amountUsd: 99 }), event("unknown", at(24)),
+    ])).toEqual({ usd: 0.3, priced: 2, unknown: 1 })
+    expect(expectedRevenue([event("invalid", at(24), { amountUsd: NaN })]).unknown).toBe(1)
+  })
+
+  it("shows USD charge estimates, revenue subtotals and accessible country flags", () => {
+    render(<UpcomingSubscriptions apps={[app]} summaries={[summary([
+      event("priced", Date.now() + 3600000, { amountUsd: 9.99, country: "UA", priceSource: "last_charge" }),
+      event("unpriced", Date.now() + 3600000),
+      event("expiring", Date.now() + 3600000, { kind: "expiration", country: "DE" }),
+    ])]} />)
+    const priced = screen.getByRole("link", { name: "priced" })
+    expect(within(priced).getByText("≈ $9.99")).toBeInTheDocument()
+    expect(within(priced).getByRole("img", { name: "Ukraine" })).toHaveTextContent("🇺🇦")
+    expect(screen.getByRole("img", { name: "Germany" })).toHaveTextContent("🇩🇪")
+    expect(screen.getByRole("link", { name: "unpriced" })).toHaveTextContent("Price unavailable")
+    expect(screen.getByRole("link", { name: "expiring" })).not.toHaveTextContent("Price unavailable")
+    expect(screen.getByText("Expected revenue · today + next 7 days · USD")).toBeInTheDocument()
+    expect(screen.getAllByText("1 charge has no price yet · excluded from total")).toHaveLength(2)
   })
 
   it("reports unavailable data instead of an empty forecast", () => {

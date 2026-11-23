@@ -439,6 +439,16 @@ class SentryImportTest(unittest.TestCase):
 
 
 class PortraitImportTest(unittest.TestCase):
+    def test_catalog_prices_are_expanded_and_only_usd_is_used_as_usd(self):
+        products=[{'id':'usd','indicative_price':{'currency':'USD','amount_micros':12990000}},
+                  {'id':'eur','indicative_price':{'currency':'EUR','amount_micros':9990000}},
+                  {'id':'missing'},{'id':'invalid','indicative_price':{'currency':'USD','amount_micros':'bad'}}]
+        with patch.object(maintenance,'rc_list',return_value=products) as listing:
+            result=maintenance.rc_products('key','project')
+        self.assertIn('expand=items.indicative_price',listing.call_args.args[1])
+        self.assertEqual(result['usd']['priceUsd'],12.99)
+        for key in ('eur','missing','invalid'):self.assertIsNone(result[key]['priceUsd'])
+
     A='$RCAnonymousID:aaa';B='$RCAnonymousID:bbb';OLD='$RCAnonymousID:old'
     def rc_get(self,key,path):
         self.rc_reads.append(path)
@@ -484,7 +494,7 @@ class PortraitImportTest(unittest.TestCase):
             if known is not None:(d/'portraits.json').write_text(json.dumps(known))
             with patch.object(maintenance,'RC_KEYS',d),patch.object(maintenance,'POSTHOG_KEY',d/'posthog.secret'),patch.object(maintenance,'SENTRY_KEY',d/'sentry.secret'),patch.object(maintenance,'PORTRAITS',d/'portraits.json'),patch.object(maintenance,'STATE',d), \
                  patch.object(maintenance,'cli',side_effect=cli),patch.object(maintenance,'rc_get',side_effect=self.rc_get),patch.object(maintenance,'rc_list',side_effect=self.rc_list),patch.object(maintenance.time,'sleep'), \
-                 patch.object(maintenance,'rc_products',return_value={'prod1':{'name':'Captions Bro Yearly','period':'year','store_id':'x','one_time':False}}),patch.object(maintenance,'ph_query',side_effect=self.ph_query), \
+                 patch.object(maintenance,'rc_products',return_value={'prod1':{'name':'Captions Bro Yearly','period':'year','store_id':'x','one_time':False,'priceUsd':24.99}}),patch.object(maintenance,'ph_query',side_effect=self.ph_query), \
                  patch.object(maintenance,'sentry_get',return_value=[{'id':'31','slug':'captions-bro','platform':'apple-ios'}]),patch.object(maintenance,'sentry_pages',side_effect=self.sentry_pages):
                 maintenance.portraits(state,now=now)
                 cache=json.loads((d/'portraits.json').read_text());mode=(d/'portraits.json').stat().st_mode&0o777
@@ -503,7 +513,7 @@ class PortraitImportTest(unittest.TestCase):
         # Advertising IDs never leave the host; attribution and the name and email the app gave RevenueCat do.
         self.assertEqual(rc['attributes'],{'$email':'person@example.com','$mediaSource':'Apple Search Ads','$campaign':'Captions Bro Ukraine','$displayName':'Some One','$attConsentStatus':'denied'})
         self.assertEqual((rc['aliases'],rc['entitlements'],rc['country'],rc['appVersion']),([self.OLD],['Pro'],'UA','1.11'))
-        self.assertEqual([x['product'] for x in rc['subscriptions']],['Captions Bro Yearly']);self.assertEqual(rc['subscriptions'][0]['usd'],19.99)
+        self.assertEqual([x['product'] for x in rc['subscriptions']],['Captions Bro Yearly']);self.assertEqual(rc['subscriptions'][0]['usd'],19.99);self.assertEqual(rc['subscriptions'][0]['priceUsd'],24.99)
         ph=a['posthog']
         self.assertEqual(ph['recent'][0][6],'iOS')
         # The PostHog person is found through the customer's other RevenueCat ID.

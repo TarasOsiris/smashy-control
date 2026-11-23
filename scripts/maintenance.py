@@ -604,10 +604,17 @@ def product_label(store_id):
  return ' '.join(w[:1].upper()+w[1:] for w in words if w)
 def rc_products(key,project):
  products={}
- for p in rc_list(key,'/projects/'+project+'/products?limit=100'):
+ for p in rc_list(key,'/projects/'+project+'/products?limit=100&expand=items.indicative_price'):
   duration=(p.get('subscription') or {}).get('duration')
   one_time=p.get('type')!='subscription'
-  products[p.get('id')]={'name':(p.get('display_name') or product_label(p.get('store_identifier') or ''))[:120],'period':PERIODS.get(duration,duration or ('lifetime' if one_time and p.get('type')!='consumable' else '')),'store_id':p.get('store_identifier') or '','one_time':one_time}
+  price=p.get('indicative_price') or {}
+  price_usd=None
+  if price.get('currency')=='USD' and price.get('amount_micros') is not None:
+   try:
+    value=float(price['amount_micros'])/1_000_000
+    if 0<value<=1_000_000:price_usd=round(value,2)
+   except (ValueError,TypeError,OverflowError):pass
+  products[p.get('id')]={'priceUsd':price_usd,'name':(p.get('display_name') or product_label(p.get('store_identifier') or ''))[:120],'period':PERIODS.get(duration,duration or ('lifetime' if one_time and p.get('type')!='consumable' else '')),'store_id':p.get('store_identifier') or '','one_time':one_time}
  return products
 def gross(revenue):
  return round(float((revenue or {}).get('gross') or 0),2),((revenue or {}).get('currency') or '')[:3]
@@ -825,7 +832,7 @@ RC_DISCOVERY_BATCH=40
 PORTRAIT_ACTIVITY_BATCH=100
 PORTRAIT_LIMIT=5000
 # Raised when rc_detail keeps something new, so every cached customer is read again (RC_DETAIL_BATCH at a time).
-RC_DETAIL_VERSION=3
+RC_DETAIL_VERSION=4
 PORTRAITS=STATE/'portraits.json'
 CUSTOMER_ID=re.compile(r'[A-Za-z0-9$:._@+-]{1,200}')
 PERSON_ID=re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
@@ -857,7 +864,7 @@ def rc_detail(key,project,customer,products,entitlements,base_customer=None,full
   p=products.get(s.get('product_id'),{})
   subs.append({'product':p.get('name',''),'period':p.get('period',''),'store':(s.get('store') or '')[:40],'status':(s.get('status') or '')[:30],'autoRenew':(s.get('auto_renewal_status') or '')[:30],'ownership':(s.get('ownership') or '')[:30],
                'startsAt':int(s.get('starts_at') or 0),'periodStartsAt':int(s.get('current_period_starts_at') or 0),'periodEndsAt':int(s.get('current_period_ends_at') or 0),'endsAt':int(s.get('ends_at') or 0),
-               'access':bool(s.get('gives_access')),'usd':gross(s.get('total_revenue_in_usd'))[0],'country':(s.get('country') or '')[:2],'offering':(s.get('presented_offering_id') or '')[:80]})
+               'priceUsd':p.get('priceUsd'),'access':bool(s.get('gives_access')),'usd':gross(s.get('total_revenue_in_usd'))[0],'country':(s.get('country') or '')[:2],'offering':(s.get('presented_offering_id') or '')[:80]})
  buys=[]
  for b in listing(base+'/purchases?limit=100',100):
   if b.get('environment')!='production':continue

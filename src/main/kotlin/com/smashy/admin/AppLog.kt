@@ -661,6 +661,9 @@ class AppLog(private val db: Store) {
         // Only the summary and upcoming plans need these fields; omit PostHog and Sentry.
         val rows = db.rows("SELECT customer, status, spent, revenuecat FROM app_customers WHERE app_id=? $CUSTOMER_ORDER", a.long("id"))
             .map { obj("id" to it.str("customer"), "status" to it.str("status"), "spent" to it.num("spent"), "revenuecat" to parsed(it, "revenuecat")) }
+        // The most recent actual charge for this customer and plan is a per-period estimate, unlike total spend.
+        val paid = db.rows("SELECT customer, product, store, period, usd FROM app_customer_events WHERE app_id=? AND kind IN ('new','conversion','renewal') AND usd>0 AND ownership!='family_shared' ORDER BY at DESC, id DESC", a.long("id"))
+            .groupBy { Triple(it.str("customer"), it.str("product"), it.str("store")) }
         // Leave a timezone and daylight-saving buffer; the browser trims to its next seven local calendar days.
         val upcoming = rows.flatMap { c -> c.child("revenuecat")?.list("subscriptions").orEmpty().mapNotNull { p ->
             val at = Portrait.ends(p)
@@ -668,8 +671,14 @@ class AppLog(private val db: Store) {
                 (p.str("autoRenew") == "will_not_renew" && !Portrait.grant(p))) return@mapNotNull null
             val charge = !Portrait.grant(p) &&
                 p.str("autoRenew") == "will_renew" && p.str("status") in setOf("active", "trialing")
+            val lastCharge = if (charge && p.str("status") != "trialing") paid[Triple(c.str("id"), p.str("product"), p.str("store"))]
+                ?.firstOrNull { it.str("period") == p.str("period") }?.num("usd") else null
+            val catalogPrice = (p["priceUsd"] as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() && it > 0 && it <= 1_000_000 }
+            val amount = if (charge) lastCharge ?: catalogPrice else null
             obj("customer" to c.str("id"), "at" to at, "kind" to if (charge) "charge" else "expiration",
-                "trial" to (p.str("status") == "trialing"), "product" to p.str("product"), "store" to p.str("store"))
+                "trial" to (p.str("status") == "trialing"), "product" to p.str("product"), "store" to p.str("store"),
+                "country" to p.str("country").ifBlank { c.child("revenuecat")?.str("country").orEmpty() },
+                "amountUsd" to amount, "priceSource" to if (amount == null) "" else if (lastCharge != null) "last_charge" else "product_price")
         } }.sortedBy { it.long("at") }
         JsonObject(obj("appId" to a.long("id"), "upcoming" to upcoming) + customerBrief(rows))
     }

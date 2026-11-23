@@ -42,6 +42,39 @@ class AppLogTest {
         } finally { dir.toFile().deleteRecursively() }
     }
 
+    @Test fun `upcoming prices use last plan charge or catalog estimate and carry country`() {
+        val dir = Files.createTempDirectory("app-prices")
+        try {
+            Store(dir.resolve("admin.db").toString()).use { db ->
+                val log = AppLog(db); val app = log.apps().first().long("id"); val now = System.currentTimeMillis()
+                fun add(id: String, status: String = "active", price: Double? = 12.99, country: String = "UA", renewal: String = "will_renew") {
+                    val rc = obj("country" to "DE", "subscriptions" to listOf(obj("product" to "Monthly", "period" to "month", "status" to status,
+                        "autoRenew" to renewal, "store" to "app_store", "access" to true, "periodEndsAt" to now + 10000,
+                        "usd" to 599.0, "priceUsd" to price, "country" to country)))
+                    db.execute("INSERT INTO app_customers(app_id,customer,status,spent,revenuecat,updated) VALUES(?,?,?,?,?,?)", app, id, status, 599.0, rc.toString(), now)
+                }
+                fun paid(customer: String, key: String, amount: Double, ago: Long, product: String = "Monthly", period: String = "month") {
+                    db.execute("INSERT INTO app_customer_events(app_id,key,at,kind,project,customer,product,period,store,usd,updated) VALUES(?,?,?,'renewal','p',?,?,?,'app_store',?,?)", app, key, now - ago, customer, product, period, amount, now)
+                }
+                add("renewing"); paid("renewing", "old", 5.99, 200); paid("renewing", "latest", 7.99, 100)
+                paid("renewing", "other-product", 99.0, 10, product = "Yearly")
+                paid("renewing", "other-period", 89.0, 5, period = "year")
+                add("trial", "trialing"); paid("trial", "previous-subscription", 1.99, 100)
+                add("unknown", price = null, country = "")
+                add("expiry", renewal = "will_pause")
+                val rows = log.customerSummary(now).first { it.long("appId") == app }.list("upcoming").associateBy { it.str("customer") }
+                assertEquals(7.99, rows.getValue("renewing").num("amountUsd"))
+                assertEquals("last_charge", rows.getValue("renewing").str("priceSource"))
+                assertEquals(12.99, rows.getValue("trial").num("amountUsd"))
+                assertEquals("product_price", rows.getValue("trial").str("priceSource"))
+                assertEquals(JsonNull, rows.getValue("unknown")["amountUsd"])
+                assertEquals(JsonNull, rows.getValue("expiry")["amountUsd"])
+                assertEquals("UA", rows.getValue("renewing").str("country"))
+                assertEquals("DE", rows.getValue("unknown").str("country"))
+            }
+        } finally { dir.toFile().deleteRecursively() }
+    }
+
     private fun commit(sha: Char, message: String, date: String = "2026-11-13T09:30:00Z", parents: Int = 1, author: String = "TarasOsiris") =
         obj("sha" to sha.toString().repeat(40), "message" to message, "date" to date, "parents" to parents, "author" to author)
 
