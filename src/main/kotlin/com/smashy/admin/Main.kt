@@ -209,6 +209,28 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
             call.json(obj("logs" to logs))
         }
         get("/api/bot") { call.json(bot.overview()) }
+        get("/api/bot/website") { call.json(insights.siteWebsite("tennis-bot")) }
+        get("/api/bot/logs") {
+            val resources = runCatching { projects.projects().getValue("resources").jsonArray.map { it.jsonObject } }.getOrDefault(emptyList())
+            val botResource = resources.firstOrNull { it["bot"] == JsonPrimitive(true) }
+            val botUuid = botResource?.str("uuid").orEmpty().ifEmpty { System.getenv("BOT_RESOURCE_UUID") ?: "jhm1k4lidqg7uwd1jue1twzb" }
+            val lines = call.request.queryParameters["lines"]?.toIntOrNull()?.coerceIn(50, 500) ?: 400
+            val logs = runCatching { redactLogs(projects.logs(botUuid, "", lines), secrets) }.getOrElse { "" }
+            if (logs.isNotEmpty()) store.audit(call.actor(store), botUuid, "logs", "read")
+            val mon = features?.monitoring()
+            val health = mon?.get("health")?.jsonArray?.map { it.jsonObject }?.firstOrNull { it.str("uuid") == botUuid }
+            val uptime = insights.uptime().firstOrNull { it.str("uuid") == botUuid }
+            val errors24h = mon?.get("errors")?.jsonArray?.map { it.jsonObject }?.firstOrNull { it.str("uuid") == botUuid }?.long("count") ?: 0L
+            val incidents = mon?.get("incidents")?.jsonArray?.map { it.jsonObject }?.filter {
+                val u = it.str("uuid"); u == botUuid || u == "url:$botUuid" || u == "cert:$botUuid"
+            }?.take(20).orEmpty()
+            val operations = features?.operations(botUuid)?.take(20).orEmpty()
+            val audits = store.audits().filter {
+                val t = it.str("target")
+                t == botUuid || t == "table-tennis-bot" || t.startsWith("claim:") || t.startsWith("feedback:") || t.startsWith("profile:")
+            }.take(30)
+            call.json(obj("uuid" to botUuid, "status" to botResource?.str("status").orEmpty(), "logs" to logs, "uptime" to uptime, "health" to health, "errors24h" to errors24h, "incidents" to incidents, "operations" to operations, "audits" to audits))
+        }
         post("/api/bot/claims/{id}/{decision}") {
             val id=call.parameters["id"]?.toLongOrNull() ?: throw IllegalArgumentException("Invalid claim.")
             val decision=call.parameters["decision"].orEmpty()
@@ -279,6 +301,7 @@ fun main(args: Array<String>) {
     if(args.firstOrNull()=="--uptime-import"){println(obj("rows" to Insights(store).importUptime(Json.parseToJsonElement(readln()).jsonObject)));store.close();return}
     if(args.firstOrNull()=="--ads-import"){AppLog(store);println(obj("rows" to Insights(store).importAds(Json.parseToJsonElement(readln()).jsonObject)));store.close();return}
     if(args.firstOrNull()=="--website-import"){AppLog(store);println(obj("rows" to Insights(store).importWebsite(Json.parseToJsonElement(readln()).jsonObject)));store.close();return}
+    if(args.firstOrNull()=="--site-website-import"){println(obj("rows" to Insights(store).importSiteWebsite(Json.parseToJsonElement(readln()).jsonObject)));store.close();return}
     if(args.firstOrNull()=="--app-stores"){println(obj("apps" to AppLog(store).storeIds()));store.close();return}
     if(args.firstOrNull()=="--releases-import"){val events=AppLog(store).importReleases(Json.parseToJsonElement(readln()).jsonObject);println(obj("events" to events));store.close();return}
     if(args.firstOrNull()=="--changes-import"){val added=AppLog(store).import(Json.parseToJsonElement(readln()).jsonObject);println(obj("added" to added));store.close();return}

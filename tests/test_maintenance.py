@@ -985,9 +985,11 @@ class WebsiteAnalyticsTest(unittest.TestCase):
             sent.append(json.loads(data));return '{"rows":1}'
         def http_json(url,headers,data=None,method=None,timeout=30):
             if url.endswith('/accountSummaries?pageSize=200'):
-                return {'accountSummaries':[{'propertySummaries':[{'property':'properties/123456789'}]}]}
+                return {'accountSummaries':[{'propertySummaries':[{'property':'properties/123456789'},{'property':'properties/563707359'}]}]}
             if url.endswith('/properties/123456789/dataStreams?pageSize=200'):
                 return {'dataStreams':[{'type':'WEB_DATA_STREAM','webStreamData':{'defaultUri':'https://www.captionsbro.app'}}]}
+            if url.endswith('/properties/563707359/dataStreams?pageSize=200'):
+                return {'dataStreams':[{'type':'WEB_DATA_STREAM','webStreamData':{'defaultUri':'https://tt.smashyapps.com'}}]}
             body=json.loads(data.decode())
             if len(body['requests'])==4:
                 return {'reports':[
@@ -1026,8 +1028,9 @@ class WebsiteAnalyticsTest(unittest.TestCase):
             state={}
             with patch.object(maintenance,'STORES',stores),patch.object(maintenance,'GA_CONFIG',ga_cfg),patch.object(maintenance,'cli',side_effect=cli),patch.object(maintenance,'ga_token',return_value='tok'),patch.object(maintenance,'http_json',side_effect=http_json):
                 count=maintenance.website(state,now=1794550000)
-                self.assertEqual(count,2)
-                self.assertEqual([s['propertyId'] for s in sent],['123456789','987654321'])
+                self.assertEqual(count,3)
+                self.assertEqual([s['propertyId'] for s in sent],['123456789','987654321','563707359'])
+                self.assertEqual(sent[2]['site'],'tennis-bot')
                 self.assertEqual(sent[0]['summary']['7d']['users'],120)
                 self.assertEqual(sent[0]['days'],[{'day':'2026-11-23','users':25,'newUsers':20,'sessions':32,'engagedSessions':22,'pageviews':50,'avgDuration':90.1}])
                 self.assertEqual(sent[0]['countries']['30d'],[{'country':'US','users':200,'sessions':250}])

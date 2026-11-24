@@ -607,15 +607,16 @@ def ga_report(token,property_id):
  devices=split_ranges(batch2[1] if len(batch2)>1 else {},10,lambda r:{'device':dv(r,0).lower()[:40],'users':iv(r,0),'sessions':iv(r,1)} if dv(r,0) and dv(r,0)!='(not set)' else None)
  clicks=split_ranges(batch2[2] if len(batch2)>2 else {},30,lambda r:{'url':dv(r,0)[:300],'clicks':iv(r,0),'users':iv(r,1)} if dv(r,0).startswith(('https://','http://')) else None)
  return {'summary':summary,'days':days,'sources':sources,'pages':pages,'countries':countries,'devices':devices,'clicks':clicks}
+STANDALONE_GA_SITES=(('tennis-bot','https://tt.smashyapps.com'),)
 def website(state,now=None,force=False):
- """Import Google Analytics 4 landing page traffic hourly for every app with a GA4 property ID or matching web stream hostname."""
+ """Import Google Analytics 4 landing page traffic hourly for every app with a GA4 property ID or matching web stream hostname, plus standalone sites like tt.smashyapps.com."""
  now=time.time() if now is None else now
  if not force and now-state.get('website_at',0)<GA_EVERY:return 0
  sa_path,explicit=ga_service_account()
  if not sa_path or not sa_path.exists():return 0
  apps=json.loads(cli('--app-stores'))['apps']
  has_manual=any(re.fullmatch(r'[0-9]{1,20}',str(a.get('gaPropertyId') or '')) for a in apps)
- needs_discovery=any(not re.fullmatch(r'[0-9]{1,20}',str(a.get('gaPropertyId') or '')) and ga_host(a.get('website')) for a in apps)
+ needs_discovery=bool(STANDALONE_GA_SITES) or any(not re.fullmatch(r'[0-9]{1,20}',str(a.get('gaPropertyId') or '')) and ga_host(a.get('website')) for a in apps)
  token=ga_token(sa_path)
  if needs_discovery and (force or 'ga_properties' not in state or now-state.get('ga_properties_at',0)>86400):
   try:state['ga_properties']=ga_discover_properties(token);state['ga_properties_at']=now
@@ -631,6 +632,13 @@ def website(state,now=None,force=False):
    cli('--website-import',data=json.dumps({'app':app['id'],'propertyId':pid,**ga_report(token,pid)}))
    imported+=1
   except (urllib.error.URLError,ValueError,KeyError,IndexError,TypeError,OSError,subprocess.CalledProcessError):failed.append(app.get('slug') or str(app['id']))
+ for site_key,site_url in STANDALONE_GA_SITES:
+  pid=discovered.get(ga_host(site_url),'')
+  if not pid:continue
+  try:
+   cli('--site-website-import',data=json.dumps({'site':site_key,'propertyId':pid,**ga_report(token,pid)}))
+   imported+=1
+  except (urllib.error.URLError,ValueError,KeyError,IndexError,TypeError,OSError,subprocess.CalledProcessError):failed.append(site_key)
  state['website_at']=now
  if failed:raise RuntimeError('Website analytics import failed for '+', '.join(failed))
  return imported

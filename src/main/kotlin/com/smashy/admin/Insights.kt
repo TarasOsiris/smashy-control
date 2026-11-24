@@ -53,6 +53,8 @@ class Insights(private val db: Store) {
         db.execute("CREATE TABLE IF NOT EXISTS app_ratings(app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, platform TEXT NOT NULL, country TEXT NOT NULL, day TEXT NOT NULL, rating REAL, count INTEGER NOT NULL, version TEXT NOT NULL DEFAULT '', version_rating REAL, version_count INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL, PRIMARY KEY(app_id, platform, country, day))")
         // Google Analytics 4 landing page traffic per app: period totals, daily series and breakdowns (sources, pages, countries, devices, outbound clicks).
         db.execute("CREATE TABLE IF NOT EXISTS app_website(app_id INTEGER PRIMARY KEY REFERENCES apps(id) ON DELETE CASCADE, property_id TEXT NOT NULL DEFAULT '', updated INTEGER NOT NULL, summary TEXT NOT NULL DEFAULT '{}', days TEXT NOT NULL DEFAULT '[]', sources TEXT NOT NULL DEFAULT '{}', pages TEXT NOT NULL DEFAULT '{}', countries TEXT NOT NULL DEFAULT '{}', devices TEXT NOT NULL DEFAULT '{}', clicks TEXT NOT NULL DEFAULT '{}')")
+        // Google Analytics 4 traffic for standalone sites (such as the Table Tennis Bot site tt.smashyapps.com).
+        db.execute("CREATE TABLE IF NOT EXISTS site_website(site TEXT PRIMARY KEY, property_id TEXT NOT NULL DEFAULT '', updated INTEGER NOT NULL, summary TEXT NOT NULL DEFAULT '{}', days TEXT NOT NULL DEFAULT '[]', sources TEXT NOT NULL DEFAULT '{}', pages TEXT NOT NULL DEFAULT '{}', countries TEXT NOT NULL DEFAULT '{}', devices TEXT NOT NULL DEFAULT '{}', clicks TEXT NOT NULL DEFAULT '{}')")
     }
 
     private fun stamp(kind: String) = db.setting("import_${kind}_at", System.currentTimeMillis().toString())
@@ -286,12 +288,9 @@ class Insights(private val db: Store) {
         "users" to count(o, "users"), "newUsers" to count(o, "newUsers"), "sessions" to count(o, "sessions"),
         "engagedSessions" to count(o, "engagedSessions"), "pageviews" to count(o, "pageviews"), "avgDuration" to duration(o, "avgDuration"))
 
-    /**
-     * Google Analytics 4 landing page snapshot for one app: deduplicated period totals (7d, prev7d, 30d, 90d), daily series
-     * over 90 days, and 30d/90d breakdowns of traffic sources, top pages, countries, devices and outbound link clicks.
-     */
-    fun importWebsite(value: JsonObject): Int {
-        val appId = value.long("app"); requireApp(appId)
+    private data class ValidWebsite(val property: String, val summary: JsonObject, val days: List<JsonObject>, val sources: JsonObject, val pages: JsonObject, val countries: JsonObject, val devices: JsonObject, val clicks: JsonObject)
+
+    private fun validateWebsite(value: JsonObject): ValidWebsite {
         val property = value.str("propertyId").trim()
         require(gaPropertyId.matches(property)) { "Invalid Google Analytics property ID." }
         val rawSummary = value["summary"] as? JsonObject ?: JsonObject(emptyMap())
@@ -336,19 +335,55 @@ class Insights(private val db: Store) {
             val link = safeLink(r.str("url").trim())?.take(300) ?: return@breakdown null
             obj("url" to link, "clicks" to count(r, "clicks"), "users" to count(r, "users"))
         }
+        return ValidWebsite(property, summary, days, sources, pages, countries, devices, clicks)
+    }
+
+    /**
+     * Google Analytics 4 landing page snapshot for one app: deduplicated period totals (7d, prev7d, 30d, 90d), daily series
+     * over 90 days, and 30d/90d breakdowns of traffic sources, top pages, countries, devices and outbound link clicks.
+     */
+    fun importWebsite(value: JsonObject): Int {
+        val appId = value.long("app"); requireApp(appId)
+        val w = validateWebsite(value)
         val now = System.currentTimeMillis()
         stamp("website")
         db.atomic {
             db.execute("INSERT INTO app_website(app_id,property_id,updated,summary,days,sources,pages,countries,devices,clicks) VALUES(?,?,?,?,?,?,?,?,?,?) " +
                 "ON CONFLICT(app_id) DO UPDATE SET property_id=excluded.property_id, updated=excluded.updated, summary=excluded.summary, days=excluded.days, sources=excluded.sources, pages=excluded.pages, countries=excluded.countries, devices=excluded.devices, clicks=excluded.clicks",
-                appId, property, now, summary.toString(), JsonArray(days).toString(), sources.toString(), pages.toString(), countries.toString(), devices.toString(), clicks.toString())
+                appId, w.property, now, w.summary.toString(), JsonArray(w.days).toString(), w.sources.toString(), w.pages.toString(), w.countries.toString(), w.devices.toString(), w.clicks.toString())
             // Persist auto-discovered property ID when the app did not have one configured yet.
-            db.execute("UPDATE apps SET ga_property_id=? WHERE id=? AND ga_property_id=''", property, appId)
+            db.execute("UPDATE apps SET ga_property_id=? WHERE id=? AND ga_property_id=''", w.property, appId)
         }
-        return days.size
+        return w.days.size
+    }
+
+    /** Google Analytics 4 snapshot for a standalone site (such as `tennis-bot` for tt.smashyapps.com). */
+    fun importSiteWebsite(value: JsonObject): Int {
+        val site = value.str("site").trim().lowercase()
+        require(site.matches(Regex("[a-z0-9-]{1,40}"))) { "Invalid site key." }
+        val w = validateWebsite(value)
+        val now = System.currentTimeMillis()
+        db.execute("INSERT INTO site_website(site,property_id,updated,summary,days,sources,pages,countries,devices,clicks) VALUES(?,?,?,?,?,?,?,?,?,?) " +
+            "ON CONFLICT(site) DO UPDATE SET property_id=excluded.property_id, updated=excluded.updated, summary=excluded.summary, days=excluded.days, sources=excluded.sources, pages=excluded.pages, countries=excluded.countries, devices=excluded.devices, clicks=excluded.clicks",
+            site, w.property, now, w.summary.toString(), JsonArray(w.days).toString(), w.sources.toString(), w.pages.toString(), w.countries.toString(), w.devices.toString(), w.clicks.toString())
+        return w.days.size
     }
 
     private fun parseJson(text: String, fallback: JsonElement): JsonElement = text.takeIf { it.isNotEmpty() }?.let { runCatching { Json.parseToJsonElement(it) }.getOrNull() } ?: fallback
+
+    private fun shapeWebsiteRow(r: JsonObject, extra: Pair<String, Any?>) = obj(
+        extra, "propertyId" to r.str("propertyId"), "updated" to r.long("updated"),
+        "summary" to parseJson(r.str("summary"), JsonObject(emptyMap())),
+        "days" to parseJson(r.str("days"), JsonArray(emptyList())),
+        "sources" to parseJson(r.str("sources"), JsonObject(emptyMap())),
+        "pages" to parseJson(r.str("pages"), JsonObject(emptyMap())),
+        "countries" to parseJson(r.str("countries"), JsonObject(emptyMap())),
+        "devices" to parseJson(r.str("devices"), JsonObject(emptyMap())),
+        "clicks" to parseJson(r.str("clicks"), JsonObject(emptyMap())))
+
+    private fun emptyWebsite(extra: Pair<String, Any?>) = obj(
+        extra, "propertyId" to "", "updated" to 0, "summary" to JsonObject(emptyMap()), "days" to JsonArray(emptyList()),
+        "sources" to JsonObject(emptyMap()), "pages" to JsonObject(emptyMap()), "countries" to JsonObject(emptyMap()), "devices" to JsonObject(emptyMap()), "clicks" to JsonObject(emptyMap()))
 
     /** Website traffic overview for all apps with GA4 data: period summaries, daily trend and outbound clicks. */
     fun websiteOverview(): JsonObject = obj("apps" to db.rows("SELECT app_id appId, property_id propertyId, updated, summary, days, clicks FROM app_website ORDER BY app_id").map { r ->
@@ -362,16 +397,15 @@ class Insights(private val db: Store) {
     fun website(app: Long): JsonObject {
         requireApp(app)
         val r = db.rows("SELECT app_id appId, property_id propertyId, updated, summary, days, sources, pages, countries, devices, clicks FROM app_website WHERE app_id=?", app).firstOrNull()
-            ?: return obj("appId" to app, "propertyId" to "", "updated" to 0, "summary" to JsonObject(emptyMap()), "days" to JsonArray(emptyList()),
-                "sources" to JsonObject(emptyMap()), "pages" to JsonObject(emptyMap()), "countries" to JsonObject(emptyMap()), "devices" to JsonObject(emptyMap()), "clicks" to JsonObject(emptyMap()))
-        return obj("appId" to r.long("appId"), "propertyId" to r.str("propertyId"), "updated" to r.long("updated"),
-            "summary" to parseJson(r.str("summary"), JsonObject(emptyMap())),
-            "days" to parseJson(r.str("days"), JsonArray(emptyList())),
-            "sources" to parseJson(r.str("sources"), JsonObject(emptyMap())),
-            "pages" to parseJson(r.str("pages"), JsonObject(emptyMap())),
-            "countries" to parseJson(r.str("countries"), JsonObject(emptyMap())),
-            "devices" to parseJson(r.str("devices"), JsonObject(emptyMap())),
-            "clicks" to parseJson(r.str("clicks"), JsonObject(emptyMap())))
+            ?: return emptyWebsite("appId" to app)
+        return shapeWebsiteRow(r, "appId" to r.long("appId"))
+    }
+
+    /** Full GA4 analytics for a standalone site (such as `tennis-bot`). */
+    fun siteWebsite(site: String): JsonObject {
+        val r = db.rows("SELECT site, property_id propertyId, updated, summary, days, sources, pages, countries, devices, clicks FROM site_website WHERE site=?", site).firstOrNull()
+            ?: return emptyWebsite("site" to site)
+        return shapeWebsiteRow(r, "site" to r.str("site"))
     }
 }
 

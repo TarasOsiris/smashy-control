@@ -3,6 +3,7 @@ import { api } from "./api"
 import type { App, AppsData, Change, CustomerEvent, Purchase, Release, ReleaseEvent } from "./applog"
 import type { AiJob, AnalysisResult, CustomerData, CustomersData, TriageResult } from "./customers"
 import type { Analytics } from "./health"
+import type { BotLogsData, BotWebsiteData } from "./bot"
 import type { AdsData, ReviewsData, WebsiteData, WebsiteOverview } from "./insights"
 import type { CustomerSummary, Snooze } from "./portfolio"
 import { useSession } from "./session"
@@ -17,8 +18,8 @@ export type Bot = {
   stats: Record<string, number>; players: number; ready: boolean; version: string; lastRefresh?: string; lastBackup?: string
   claims: { id: number; userLabel: string; playerName?: string; playerId?: string; created: number }[]
   feedback: { id: number; userLabel: string; text: string; created: number }[]
-  profiles?: { chatId: number; playerName?: string; playerId?: string; userLabel?: string }[]
-  dailyUsage: { day: string; count: number }[]; usage: { event: string; count: number }[]; popular: { name: string; followers: number }[]
+  profiles?: { chatId: number; playerName?: string; playerId?: string; userLabel?: string; approvedAt?: number }[]
+  dailyUsage: { day: string; count: number }[]; usage: { event: string; count: number }[]; popular: { id?: string; name: string; followers: number }[]
 }
 
 /** The app log: apps, changes, releases and purchases, refreshed every minute while visible. */
@@ -101,7 +102,15 @@ export function useProjects(refetchInterval: number | false = false, enabled = t
 }
 export function useBot() {
   const { fullAccess } = useSession()
-  return useQuery({ queryKey: ["bot"], enabled: fullAccess, queryFn: () => api<Bot>("/api/bot") })
+  return useQuery({ queryKey: ["bot"], enabled: fullAccess, refetchInterval: 60000, queryFn: () => api<Bot>("/api/bot") })
+}
+export function useBotWebsite() {
+  const { fullAccess } = useSession()
+  return useQuery({ queryKey: ["bot", "website"], enabled: fullAccess, refetchInterval: 600000, queryFn: () => api<BotWebsiteData>("/api/bot/website") })
+}
+export function useBotLogs(refetchInterval: number | false = false) {
+  const { fullAccess } = useSession()
+  return useQuery({ queryKey: ["bot", "logs"], enabled: fullAccess, refetchInterval, queryFn: () => api<BotLogsData>("/api/bot/logs?lines=400") })
 }
 export function useFeature<T>(page: "operations" | "monitoring" | "backups", refetchInterval: number | false = false) {
   return useQuery({ queryKey: [page], refetchInterval, queryFn: () => api<T>(`/api/${page}`) })

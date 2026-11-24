@@ -253,6 +253,14 @@ class InsightsTest {
             }
             assertFailsWith<IllegalArgumentException> { insights.importWebsite(JsonObject(payload + ("propertyId" to JsonPrimitive("G-12345")))) }
             assertFailsWith<NoSuchElementException> { insights.website(9999) }
+            // Standalone site analytics (Table Tennis Bot site) are owner/admin-only.
+            assertEquals(1, insights.importSiteWebsite(JsonObject(payload - "app" + ("site" to JsonPrimitive("tennis-bot")))))
+            assertEquals(HttpStatusCode.Forbidden, client.get("/api/bot/website") { header(HttpHeaders.Cookie, member) }.status)
+            val botWeb = client.get("/api/bot/website") { header(HttpHeaders.Cookie, owner) }
+            assertEquals(HttpStatusCode.OK, botWeb.status, botWeb.bodyAsText())
+            assertEquals("456789012", Json.parseToJsonElement(botWeb.bodyAsText()).jsonObject.str("propertyId"))
+            assertEquals(HttpStatusCode.Forbidden, client.get("/api/bot/logs") { header(HttpHeaders.Cookie, member) }.status)
+            assertEquals(HttpStatusCode.OK, client.get("/api/bot/logs") { header(HttpHeaders.Cookie, owner) }.status)
             log.delete(app); assertTrue(db.rows("SELECT * FROM app_website").isEmpty())
         }
     }

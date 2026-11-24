@@ -31,6 +31,7 @@ interface ProjectControl {
     suspend fun projects(force: Boolean = false): JsonObject
     suspend fun action(uuid: String, action: String)
     suspend fun logs(uuid: String, container: String): String
+    suspend fun logs(uuid: String, container: String, lines: Int): String = logs(uuid, container)
     suspend fun submit(uuid:String,action:String,commit:String=""):JsonObject {action(uuid,action);return obj()}
     suspend fun history(uuid:String):JsonObject=obj("history" to emptyList<String>(),"rollbacks" to emptyList<String>())
     suspend fun deployment(uuid:String):JsonObject=obj("status" to "unknown")
@@ -113,20 +114,21 @@ class Coolify(private val remote: Remote, private val store: Store, private val 
         val d=remote.json("/deployments/$uuid").jsonObject
         return obj("uuid" to d.str("deployment_uuid"),"status" to d.str("status"),"commit" to d.str("commit"))
     }
-    override suspend fun logs(uuid: String, container: String): String {
-        val r=find(uuid)
+    override suspend fun logs(uuid: String, container: String): String = logs(uuid, container, 150)
+    override suspend fun logs(uuid: String, container: String, lines: Int): String {
+        val r=find(uuid); val count=lines.coerceIn(1,500)
         val path = when(r.str("type")) {
-            "application" -> "/applications/$uuid/logs?lines=150&show_timestamps=true"
+            "application" -> "/applications/$uuid/logs?lines=$count&show_timestamps=true"
             "service" -> {
                 val containers = r.getValue("containers").jsonArray
                 val c = (if (container.isBlank()) containers.firstOrNull() else containers.firstOrNull { it.jsonObject.str("uuid") == container })?.jsonObject
                     ?: throw IllegalArgumentException("Select a container to view its logs.")
-                "/services/$uuid/logs?sub_service_name=${c.str("name").encodeURLParameter()}&lines=150&show_timestamps=true"
+                "/services/$uuid/logs?sub_service_name=${c.str("name").encodeURLParameter()}&lines=$count&show_timestamps=true"
             }
-            else -> "/databases/$uuid/logs?lines=150&show_timestamps=true"
+            else -> "/databases/$uuid/logs?lines=$count&show_timestamps=true"
         }
         val result = remote.json(path)
-        return if (result is JsonObject) result.str("logs", "No logs returned.").takeLast(150000) else "No logs returned."
+        return if (result is JsonObject) result.str("logs", "No logs returned.").takeLast(300000) else "No logs returned."
     }
 }
 

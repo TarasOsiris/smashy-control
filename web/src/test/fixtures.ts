@@ -150,6 +150,8 @@ export function routes(session: unknown = owner) {
     if (path.startsWith("/api/customer?")) return customerDetail()
     if (path.startsWith("/api/projects?") || path === "/api/projects") return projects()
     if (path === "/api/bot") return bot()
+    if (path === "/api/bot/website") return { site: "tennis-bot", propertyId: "", updated: 0, summary: {}, days: [], sources: {}, pages: {}, countries: {}, devices: {}, clicks: {} }
+    if (path.startsWith("/api/bot/logs")) return { uuid: "bot", status: "running:healthy", logs: "2026-11-24T11:05:36Z 2026-11-24 11:05:36,658 INFO  io.ligasbot.Workers - Ranking refreshed: 2882 players, 0 alerts queued\n2026-11-24T11:06:32Z 2026-11-24 11:06:32,420 WARN  io.ligasbot.WebApp - Ligas HTTP 404", uptime: null, health: null, errors24h: 0, incidents: [], operations: [], audits: [] }
     if (path.includes("/logs")) return { logs: "INFO started\nERROR failed once" }
     if (path.endsWith("/module")) return { modules: [{ id: "service", title: "Service" }], module: { id: "service" }, uptime: 99, samples: 10, errors: 0, operations: [] }
     if (path.endsWith("/deployments")) return { history: [], rollbacks: [] }
