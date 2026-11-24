@@ -3,7 +3,7 @@ import { api } from "./api"
 import type { App, AppsData, Change, CustomerEvent, Purchase, Release, ReleaseEvent } from "./applog"
 import type { AiJob, AnalysisResult, CustomerData, CustomersData, TriageResult } from "./customers"
 import type { Analytics } from "./health"
-import type { AdsData, ReviewsData } from "./insights"
+import type { AdsData, ReviewsData, WebsiteData, WebsiteOverview } from "./insights"
 import type { CustomerSummary, Snooze } from "./portfolio"
 import { useSession } from "./session"
 
@@ -79,6 +79,14 @@ export function useReviews(app?: number) {
 /** Apple Ads spend of an app, joined with the customers it brought (owner only). */
 export function useAds(app: number, enabled = true) {
   return useQuery({ queryKey: ["ads", app], enabled, refetchInterval: 600000, queryFn: () => api<AdsData>(`/api/ads?app=${app}`) })
+}
+/** GA4 landing page traffic overview across apps; updates hourly. */
+export function useWebsiteOverview() {
+  return useQuery({ queryKey: ["website", "all"], refetchInterval: 600000, queryFn: () => api<WebsiteOverview>("/api/website") })
+}
+/** Full GA4 landing page analytics for one app; updates hourly. */
+export function useWebsite(app: number, enabled = true) {
+  return useQuery({ queryKey: ["website", app], enabled, refetchInterval: 600000, queryFn: () => api<WebsiteData>(`/api/website?app=${app}`) })
 }
 
 /** Set by Refresh for exactly the projects fetch it starts, which then skips the server's ten-second discovery cache. */

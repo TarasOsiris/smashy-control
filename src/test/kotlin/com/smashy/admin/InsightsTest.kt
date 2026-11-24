@@ -210,4 +210,50 @@ class InsightsTest {
             assertEquals(HttpStatusCode.BadRequest, client.get("/api/ads") { header(HttpHeaders.Cookie, owner) }.status)
         }
     }
+
+    @Test fun `website analytics upsert per app, save discovered property id and stay readable to members`() = testApplication {
+        Store(":memory:").use { db ->
+            val t = randomToken(); db.prepareSetup(t); check(db.setup(t, "owner", ownerPassword))
+            application { adminModule(db, Projects(), Bot(), "https://admin.test") }
+            val (member, owner) = member(db)
+            val log = AppLog(db); val insights = Insights(db); val app = captions(log)
+            val payload = obj(
+                "app" to app, "propertyId" to "456789012",
+                "summary" to obj(
+                    "7d" to obj("users" to 240, "newUsers" to 210, "sessions" to 310, "engagedSessions" to 200, "pageviews" to 490, "avgDuration" to 84.56),
+                    "prev7d" to obj("users" to 180, "newUsers" to 155, "sessions" to 230, "engagedSessions" to 140, "pageviews" to 360, "avgDuration" to 72.1),
+                    "30d" to obj("users" to 920, "newUsers" to 810, "sessions" to 1200, "engagedSessions" to 780, "pageviews" to 1900, "avgDuration" to 81.0),
+                    "90d" to obj("users" to 2500, "newUsers" to 2200, "sessions" to 3400, "engagedSessions" to 2100, "pageviews" to 5200, "avgDuration" to 79.5),
+                ),
+                "days" to listOf(
+                    obj("day" to today, "users" to 42, "newUsers" to 38, "sessions" to 55, "engagedSessions" to 37, "pageviews" to 90, "avgDuration" to 91.2),
+                ),
+                "sources" to obj("30d" to listOf(obj("channel" to "Organic Search", "sourceMedium" to "google / organic", "users" to 500, "sessions" to 650, "engagedSessions" to 450)), "90d" to emptyList<String>()),
+                "pages" to obj("30d" to listOf(obj("path" to "/", "users" to 900, "pageviews" to 1400, "sessions" to 1100, "engagedSessions" to 720, "avgDuration" to 80.0)), "90d" to emptyList<String>()),
+                "countries" to obj("30d" to listOf(obj("country" to "us", "users" to 400, "sessions" to 520)), "90d" to emptyList<String>()),
+                "devices" to obj("30d" to listOf(obj("device" to "Mobile", "users" to 600, "sessions" to 750)), "90d" to emptyList<String>()),
+                "clicks" to obj("30d" to listOf(obj("url" to "https://apps.apple.com/us/app/captions-bro/id6770987720", "clicks" to 88, "users" to 75), obj("url" to "javascript:alert(1)", "clicks" to 5, "users" to 5)), "90d" to emptyList<String>()),
+            )
+            assertEquals(1, insights.importWebsite(payload))
+            assertEquals("456789012", log.app(app).str("gaPropertyId"))
+            assertTrue(log.importTimes().long("website") > System.currentTimeMillis() - 60_000)
+            for (cookie in listOf(member, owner)) {
+                val overview = client.get("/api/website") { header(HttpHeaders.Cookie, cookie) }
+                assertEquals(HttpStatusCode.OK, overview.status, overview.bodyAsText())
+                val apps = Json.parseToJsonElement(overview.bodyAsText()).jsonObject["apps"]!!.jsonArray
+                assertEquals(1, apps.size); assertEquals(240L, apps[0].jsonObject["summary"]!!.jsonObject["7d"]!!.jsonObject.long("users"))
+                val detail = client.get("/api/website?app=$app") { header(HttpHeaders.Cookie, cookie) }
+                assertEquals(HttpStatusCode.OK, detail.status, detail.bodyAsText())
+                val body = Json.parseToJsonElement(detail.bodyAsText()).jsonObject
+                assertEquals("456789012", body.str("propertyId"))
+                assertEquals("US", body["countries"]!!.jsonObject["30d"]!!.jsonArray.single().jsonObject.str("country"))
+                assertEquals("mobile", body["devices"]!!.jsonObject["30d"]!!.jsonArray.single().jsonObject.str("device"))
+                // Non-http(s) outbound links are dropped on import.
+                assertEquals(1, body["clicks"]!!.jsonObject["30d"]!!.jsonArray.size)
+            }
+            assertFailsWith<IllegalArgumentException> { insights.importWebsite(JsonObject(payload + ("propertyId" to JsonPrimitive("G-12345")))) }
+            assertFailsWith<NoSuchElementException> { insights.website(9999) }
+            log.delete(app); assertTrue(db.rows("SELECT * FROM app_website").isEmpty())
+        }
+    }
 }

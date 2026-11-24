@@ -115,6 +115,8 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
             schema(appRequired, platformArg, "version" to s("Version, e.g. 1.12."), required = listOf("app"))) { a, _ -> version(a) },
         McpTool("get_reviews", "Get store reviews and ratings", "apps", "App Store and Google Play reviews (rating, title, text, country or language, version when Google Play gives it, whether a reply was posted) and the latest App Store rating per platform with the current version's rating. App Store reviews carry no version; Google Play only lists text reviews from the last week.",
             schema(appOptional, daysArg(30, 180), "max_rating" to i("Only reviews with at most this many stars, e.g. 2 for the unhappy ones.", 1, 5), "store" to s("Only this store.", listOf("app_store", "play")), "limit" to i("Most reviews to return, newest first.", 1, 500, 50))) { a, _ -> reviews(a) },
+        McpTool("get_website_analytics", "Get landing page analytics", "apps", "Google Analytics 4 traffic for an app's landing page (or every app with GA4 connected): visitors, sessions, engagement rate, page views and duration over 7d (vs prior 7d), 30d and 90d, daily trend, top traffic sources, top pages, countries, devices and outbound store link clicks.",
+            schema(appOptional, "range" to s("Breakdown window: 30d or 90d (default 30d).", listOf("30d", "90d")))) { a, _ -> websiteAnalytics(a) },
         McpTool("mark_change", "Mark a change checked", "apps", "Mark a change from get_changes as checked (tested), or clear the mark. This is the only thing these tools change.",
             schema("change_id" to i("The change's id from get_changes.", 1, Int.MAX_VALUE), "marked" to b("true to mark it checked, false to clear the mark.", true), required = listOf("change_id")), readOnly = false) { a, _ -> markChange(a) },
         McpTool("list_customers", "List customers", "customers", "One app's RevenueCat customers (including free users who never started a trial or bought anything) with the Customers tab's summary: paying customers and revenue, subscribed now (renewing), cancelled but still running, in a trial, free access, who used the app this week, who came from ads, who hit errors or crashed, customers at risk and the monthly revenue at stake, and breakdowns by source, country and plan. Each row: the name and email the app gave RevenueCat (when it did), state with its next date, total spent, current plan and renewal, country, platform, app version, device, first seen and last active, PostHog sessions and active days, Sentry issues and error events, attribution (Apple Search Ads campaign, ad group, keyword) and why they are at risk.",
@@ -229,7 +231,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
             "apps" to apps().map { a ->
                 o("slug" to a.str("slug"), "name" to a.str("name"), "devices" to a["platforms"], "platforms" to a["platformKeys"], "repos" to a["repos"], "website" to a.str("website"),
                     "appStore" to a.str("appStore"), "googlePlay" to a.str("playStore"), "appcast" to a.str("appcast"), "sentryProjects" to a["sentryProjects"],
-                    "posthog" to (a.long("posthogProject") > 0), "changes" to a.long("total"), "lastChange" to iso(a.long("lastAt")))
+                    "gaPropertyId" to a.str("gaPropertyId"), "posthog" to (a.long("posthogProject") > 0), "changes" to a.long("total"), "lastChange" to iso(a.long("lastAt")))
             },
             "imports" to importLimits.map { (k, minutes) -> val at = times.long(k); o("source" to k, "lastArrived" to iso(at), "stale" to (now - at > minutes * 60_000L)) })
     }
@@ -389,6 +391,26 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
             "about" to "Customers count toward a campaign or keyword by their Apple Search Ads attribution, only those first seen since the first imported ad day; revenue is what they paid so far, before store fees.")
     }
 
+    private fun websiteAnalytics(a: JsonObject): JsonElement {
+        val app = app(a.text("app")); val range = a.text("range")?.takeIf { it in setOf("30d", "90d") } ?: "30d"; val names = slugs()
+        if (app == null) {
+            val rows = insights.websiteOverview().list("apps").map { r ->
+                val s = r.child("summary")
+                o("app" to names[r.long("appId")], "propertyId" to r.str("propertyId"), "updated" to iso(r.long("updated")),
+                    "last7d" to s?.child("7d"), "previous7d" to s?.child("prev7d"), "last30d" to s?.child("30d"), "last90d" to s?.child("90d"))
+            }
+            return o("apps" to rows, "note" to if (rows.isEmpty()) "No Google Analytics data yet. Enable Google Analytics Data API, grant the service account Viewer access in GA4, and link each app's GA4 property ID (or enable Admin API to match by website URL)." else null)
+        }
+        val data = insights.website(app.long("id"))
+        if (data.long("updated") == 0L) return o("app" to app.str("slug"), "website" to app.str("website"), "gaPropertyId" to app.str("gaPropertyId"),
+            "note" to "No Google Analytics data yet for this app.")
+        return o("app" to app.str("slug"), "website" to app.str("website"), "propertyId" to data.str("propertyId"), "updated" to iso(data.long("updated")),
+            "range" to range, "summary" to data.child("summary"), "days" to data.list("days").takeLast(if (range == "90d") 90 else 30),
+            "sources" to data.child("sources")?.list(range), "pages" to data.child("pages")?.list(range),
+            "countries" to data.child("countries")?.list(range)?.map { c -> o("country" to countryName(c.str("country")), "code" to c.str("country"), "users" to c.long("users"), "sessions" to c.long("sessions")) },
+            "devices" to data.child("devices")?.list(range), "outboundClicks" to data.child("clicks")?.list(range))
+    }
+
     private fun markChange(a: JsonObject): JsonElement {
         val id = (a["change_id"] as? JsonPrimitive)?.let { it.longOrNull ?: it.contentOrNull?.toLongOrNull() } ?: throw IllegalArgumentException("Give the change_id from get_changes.")
         val c = log.edit(id, obj("marked" to a.flag("marked", true)))
@@ -475,6 +497,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         val testing = testingQueue(obj("app" to app.str("slug"), "limit" to 1)).jsonObject
         val reviews = insights.reviews(id).list("reviews").filter { it.long("at") >= now - 30 * DAY }
         val newIssues = log.issues(id, now - 7 * DAY)
+        val website = insights.website(id).takeIf { it.long("updated") > 0L }
         val customers = if ("customers" in grant.scopes) log.customers(id).list("customers") else null
         return o("app" to app.str("slug"), "name" to app.str("name"), "today" to day.toString(),
             "figures" to o(
@@ -483,6 +506,8 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
                 "revenue7dUsd" to money(week.sumOf { it.num("revenue") }), "revenuePrevious7dUsd" to money(before.sumOf { it.num("revenue") }),
                 "revenueChangePct" to change(week.sumOf { it.num("revenue") }, before.sumOf { it.num("revenue") }), "revenueChangeUsd" to money(week.sumOf { it.num("revenue") } - before.sumOf { it.num("revenue") }),
                 "newSubscribers7d" to week.sumOf { it.long("subscriptions") }, "trialsStarted7d" to week.sumOf { it.long("trials") },
+                "websiteVisitors7d" to website?.child("summary")?.child("7d")?.long("users"),
+                "websiteVisitorsPrevious7d" to website?.child("summary")?.child("prev7d")?.long("users"),
                 "rating" to rating?.let { r -> o("platform" to r.str("platform"), "stars" to (r["rating"] as JsonPrimitive).double.let { (it * 100).roundToLong() / 100.0 }, "ratings" to r.long("count")) }),
             "platforms" to platforms.map { p ->
                 val live = liveRelease(releases, p); val v = live?.let { Health.plainVersion(it.str("version")) }

@@ -28,6 +28,7 @@ export function AppFormDialog({ app, trigger }: { app?: App; trigger: ReactNode 
       ascId: String(d.get("ascId")).trim(), playPackage: String(d.get("playPackage")).trim(),
       website: String(d.get("website")).trim(), appStore: String(d.get("appStore")).trim(), playStore: String(d.get("playStore")).trim(), appcast: String(d.get("appcast")).trim(),
       sentryProjects: String(d.get("sentryProjects")).split(/[\s,]+/).map((x) => x.trim().toLowerCase()).filter(Boolean),
+      gaPropertyId: String(d.get("gaPropertyId")).trim(),
     }
     if (!body.platforms.length) { setError("Choose at least one device."); return }
     setBusy(true); setError("")
@@ -65,7 +66,10 @@ export function AppFormDialog({ app, trigger }: { app?: App; trigger: ReactNode 
           </div>
           <Label className="grid gap-2">Direct-download appcast <span className="text-xs font-normal text-muted-foreground">Sparkle feed of releases outside the stores</span><Input name="appcast" type="url" placeholder="https://example.com/appcast.xml" defaultValue={app?.appcast} /></Label>
           <Label className="grid gap-2">Sentry projects <span className="text-xs font-normal text-muted-foreground">Project slugs that report this app’s crashes, like captions-bro-android</span><Input name="sentryProjects" spellCheck={false} autoComplete="off" placeholder="my-app-ios, my-app-android" defaultValue={app?.sentryProjects?.join(", ")} /></Label>
-          <Label className="grid gap-2">Website<Input name="website" type="url" placeholder="https://" defaultValue={app?.website} /></Label>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Label className="grid gap-2">Website<Input name="website" type="url" placeholder="https://" defaultValue={app?.website} /></Label>
+            <Label className="grid gap-2">GA4 property ID <span className="text-xs font-normal text-muted-foreground">Optional if matched by URL</span><Input name="gaPropertyId" inputMode="numeric" maxLength={20} spellCheck={false} placeholder="123456789" defaultValue={app?.gaPropertyId} /></Label>
+          </div>
           <Label className="grid gap-2">App Store link<Input name="appStore" type="url" placeholder="https://apps.apple.com/…" defaultValue={app?.appStore} /></Label>
           <Label className="grid gap-2">Google Play link<Input name="playStore" type="url" placeholder="https://play.google.com/…" defaultValue={app?.playStore} /></Label>
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}

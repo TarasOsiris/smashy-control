@@ -7,7 +7,7 @@ import { PLATFORMS, type App, type AppsData } from "./applog"
 import { money } from "./format"
 import { ISSUE_MIN_PEOPLE, MIN_PEOPLE, percentFine, plainVersion, type Analytics } from "./health"
 import type { RiskReason } from "./customers"
-import { ratingsFor, type Review, type ReviewsData } from "./insights"
+import { ratingsFor, type Review, type ReviewsData, type WebsiteOverview } from "./insights"
 import { href } from "./router"
 import { appKpis, CRASH_FREE, forDays, isCrash, people, relativeChange, releaseChecklist, testingQueue, versionsOf, type Kpi, type RiskSummary } from "./versions"
 
@@ -20,10 +20,11 @@ export type CustomerSummary = RiskSummary & { appId: number; customers: number; 
 export type AppSummary = { app: App; kpis: Record<string, Kpi>; crash: Kpi | null; toTest: number; risk?: CustomerSummary }
 
 /** Each app's headline figures, keyed as on its page, with its lowest crash-free rate and the changes left to test. */
-export function appSummaries(data: AppsData, apps: App[], analytics?: Analytics, reviews?: ReviewsData, risk?: CustomerSummary[], now = Date.now()): AppSummary[] {
+export function appSummaries(data: AppsData, apps: App[], analytics?: Analytics, reviews?: ReviewsData, risk?: CustomerSummary[], now = Date.now(), website?: WebsiteOverview): AppSummary[] {
   return apps.map((app) => {
     const own = risk?.find((r) => r.appId === app.id)
-    const kpis = Object.fromEntries(appKpis(data, app, analytics, ratingsFor(reviews, app.id), now, { reviews: reviews?.reviews?.filter((r) => r.appId === app.id), risk: own }).map((k) => [k.key, k]))
+    const web = website?.apps?.find((w) => w.appId === app.id)
+    const kpis = Object.fromEntries(appKpis(data, app, analytics, ratingsFor(reviews, app.id), now, { reviews: reviews?.reviews?.filter((r) => r.appId === app.id), risk: own, website: web }).map((k) => [k.key, k]))
     const crash = Object.values(kpis).filter((k) => k.key.startsWith("crash-") && k.value !== null).sort((x, y) => x.value! - y.value!)[0] ?? null
     return { app, kpis, crash, toTest: testingQueue(data, app, "all", now).filter((i) => !i.change.marked).length, risk: own }
   })
@@ -39,7 +40,7 @@ export function totals(rows: AppSummary[]) {
   return {
     mrr: sum("mrr"), mrrDelta: delta("mrr"), mrrChange: change("mrr"),
     revenue: sum("revenue"), revenueDelta: delta("revenue"), revenueChange: change("revenue"),
-    actives: sum("actives"), users: sum("users"), issues: sum("issues"), toTest: rows.reduce((n, r) => n + r.toTest, 0),
+    actives: sum("actives"), users: sum("users"), website: sum("website"), issues: sum("issues"), toTest: rows.reduce((n, r) => n + r.toTest, 0),
     atRisk: rows.reduce((n, r) => n + (r.risk?.atRisk ?? 0), 0), atRiskMonthly: rows.reduce((n, r) => n + (r.risk?.atRiskMonthly ?? 0), 0),
   }
 }

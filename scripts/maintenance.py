@@ -508,6 +508,132 @@ def ads(state,now=None):
  # Every app with an App Store ID gets its window, so days a campaign stopped spending are cleared too.
  for adam,app in apps.items():cli('--ads-import',data=json.dumps({'app':app,'from':start,'to':end,'rows':[{k:v for k,v in r.items() if k!='adamId'} for r in rows if r['adamId']==adam]}))
  state['ads_ready']=True
+GA_EVERY=3600
+GA_CONFIG=pathlib.Path.home()/'.config/smashy-control/ga.json'
+GA_DATA_API='https://analyticsdata.googleapis.com/v1beta'
+GA_ADMIN_API='https://analyticsadmin.googleapis.com/v1beta'
+def ga_service_account():
+ """The Google service account key file for GA4: ~/.config/smashy-control/ga.json, or the existing Google Play key in stores.json."""
+ if GA_CONFIG.exists():
+  if GA_CONFIG.stat().st_mode&0o077:raise RuntimeError('ga.json must be readable only by its owner (chmod 600)')
+  path=(json.loads(GA_CONFIG.read_text()).get('service_account_path') or '').strip()
+  return (pathlib.Path(path).expanduser(),True) if path else (None,True)
+ if STORES.exists():
+  path=((json.loads(STORES.read_text()).get('play') or {}).get('service_account_path') or '').strip()
+  return (pathlib.Path(path).expanduser(),False) if path else (None,False)
+ return None,False
+def ga_token(service_account_path):
+ """A 20-minute read-only Google Analytics access token signed with the service account private key (RS256)."""
+ import jwt
+ account=json.loads(pathlib.Path(service_account_path).read_text());now=int(time.time())
+ assertion=jwt.encode({'iss':account['client_email'],'scope':'https://www.googleapis.com/auth/analytics.readonly','aud':account['token_uri'],'iat':now,'exp':now+1200},account['private_key'],algorithm='RS256')
+ return http_json(account['token_uri'],{'Content-Type':'application/x-www-form-urlencoded'},data=urllib.parse.urlencode({'grant_type':'urn:ietf:params:oauth:grant-type:jwt-bearer','assertion':assertion}).encode())['access_token']
+def ga_host(url):
+ """Normalized lowercase hostname of an https URL without leading www., for matching apps to GA4 web streams."""
+ host=(urllib.parse.urlsplit(str(url or '').strip()).hostname or '').lower()
+ return host[4:] if host.startswith('www.') else host
+def ga_http(url,headers,data=None,method=None,timeout=30):
+ """Google Analytics API call with brief retry on transient 429/5xx responses."""
+ for attempt in range(3):
+  try:return http_json(url,headers,data=data,method=method,timeout=timeout)
+  except urllib.error.HTTPError as error:
+   if error.code not in (429,500,502,503,504) or attempt==2:raise
+   time.sleep(1+attempt)
+def ga_discover_properties(token):
+ """Map normalized web stream hostnames to GA4 numeric property IDs via the GA4 Admin API."""
+ headers={'Authorization':'Bearer '+token};props=[];page=''
+ for _ in range(10):
+  url=GA_ADMIN_API+'/accountSummaries?pageSize=200'+('&pageToken='+urllib.parse.quote(page,safe='') if page else '')
+  data=ga_http(url,headers,timeout=30)
+  for acct in data.get('accountSummaries') or []:
+   for ps in acct.get('propertySummaries') or []:
+    pid=str(ps.get('property') or '').removeprefix('properties/')
+    if re.fullmatch(r'[0-9]{1,20}',pid):props.append(pid)
+  page=data.get('nextPageToken') or ''
+  if not page:break
+ hosts={}
+ for pid in props:
+  streams=ga_http(GA_ADMIN_API+'/properties/'+pid+'/dataStreams?pageSize=200',headers,timeout=30).get('dataStreams') or []
+  for s in streams:
+   if s.get('type')!='WEB_DATA_STREAM':continue
+   host=ga_host((s.get('webStreamData') or {}).get('defaultUri'))
+   if host and host not in hosts:hosts[host]=pid
+ return hosts
+def ga_batch(token,property_id,requests):
+ return ga_http(GA_DATA_API+'/properties/'+property_id+':batchRunReports',{'Authorization':'Bearer '+token,'Content-Type':'application/json'},data=json.dumps({'requests':requests}).encode(),method='POST',timeout=60).get('reports') or []
+def ga_report(token,property_id):
+ """Pull 7d/prev7d/30d/90d summaries, 90-day daily traffic, and 30d/90d breakdowns of sources, pages, countries, devices and outbound clicks from GA4 Data API v1beta."""
+ overview_metrics=[{'name':m} for m in ('activeUsers','newUsers','sessions','engagedSessions','screenPageViews','averageSessionDuration')]
+ ranges_2=[{'startDate':'29daysAgo','endDate':'today','name':'30d'},{'startDate':'89daysAgo','endDate':'today','name':'90d'}]
+ batch1=ga_batch(token,property_id,[
+  {'dateRanges':[{'startDate':'6daysAgo','endDate':'today','name':'7d'},{'startDate':'13daysAgo','endDate':'7daysAgo','name':'prev7d'},*ranges_2],'metrics':overview_metrics},
+  {'dateRanges':[{'startDate':'89daysAgo','endDate':'today'}],'dimensions':[{'name':'date'}],'metrics':overview_metrics,'orderBys':[{'dimension':{'dimensionName':'date'}}],'limit':120},
+  {'dateRanges':ranges_2,'dimensions':[{'name':'sessionDefaultChannelGroup'},{'name':'sessionSourceMedium'}],'metrics':[{'name':'activeUsers'},{'name':'sessions'},{'name':'engagedSessions'}],'orderBys':[{'metric':{'metricName':'sessions'},'desc':True}],'limit':100},
+  {'dateRanges':ranges_2,'dimensions':[{'name':'pagePath'}],'metrics':[{'name':'activeUsers'},{'name':'screenPageViews'},{'name':'sessions'},{'name':'engagedSessions'},{'name':'averageSessionDuration'}],'orderBys':[{'metric':{'metricName':'screenPageViews'},'desc':True}],'limit':100},
+ ])
+ batch2=ga_batch(token,property_id,[
+  {'dateRanges':ranges_2,'dimensions':[{'name':'countryId'}],'metrics':[{'name':'activeUsers'},{'name':'sessions'}],'orderBys':[{'metric':{'metricName':'activeUsers'},'desc':True}],'limit':60},
+  {'dateRanges':ranges_2,'dimensions':[{'name':'deviceCategory'}],'metrics':[{'name':'activeUsers'},{'name':'sessions'}],'orderBys':[{'metric':{'metricName':'activeUsers'},'desc':True}],'limit':20},
+  {'dateRanges':ranges_2,'dimensions':[{'name':'linkUrl'}],'metrics':[{'name':'eventCount'},{'name':'activeUsers'}],'dimensionFilter':{'filter':{'fieldName':'eventName','stringFilter':{'value':'click'}}},'orderBys':[{'metric':{'metricName':'eventCount'},'desc':True}],'limit':60},
+ ])
+ def iv(row,i):return max(0,int(float((row.get('metricValues') or [])[i].get('value') or 0)))
+ def fv(row,i):return max(0.0,round(float((row.get('metricValues') or [])[i].get('value') or 0),1))
+ def dv(row,i):return str((row.get('dimensionValues') or [])[i].get('value') or '')
+ def range_idx(rep):
+  headers=[h.get('name') for h in rep.get('dimensionHeaders') or []]
+  return headers.index('dateRange') if 'dateRange' in headers else -1
+ zero=lambda:{'users':0,'newUsers':0,'sessions':0,'engagedSessions':0,'pageviews':0,'avgDuration':0.0}
+ def period(row):return {'users':iv(row,0),'newUsers':iv(row,1),'sessions':iv(row,2),'engagedSessions':iv(row,3),'pageviews':iv(row,4),'avgDuration':fv(row,5)}
+ summary={k:zero() for k in ('7d','prev7d','30d','90d')}
+ r0=batch1[0] if len(batch1)>0 else {};idx0=range_idx(r0)
+ for row in r0.get('rows') or []:
+  key=dv(row,idx0) if idx0>=0 else '7d'
+  if key in summary:summary[key]=period(row)
+ days=[]
+ for row in (batch1[1].get('rows') if len(batch1)>1 else None) or []:
+  raw=dv(row,0)
+  if re.fullmatch(r'\d{8}',raw):days.append({'day':raw[:4]+'-'+raw[4:6]+'-'+raw[6:8],**period(row)})
+ def split_ranges(rep,limit,shape):
+  out={'30d':[],'90d':[]};ri=range_idx(rep)
+  for row in rep.get('rows') or []:
+   rk=dv(row,ri) if ri>=0 else '30d'
+   if rk not in out or len(out[rk])>=limit:continue
+   item=shape(row)
+   if item is not None:out[rk].append(item)
+  return out
+ sources=split_ranges(batch1[2] if len(batch1)>2 else {},50,lambda r:{'channel':dv(r,0)[:80],'sourceMedium':dv(r,1)[:160],'users':iv(r,0),'sessions':iv(r,1),'engagedSessions':iv(r,2)})
+ pages=split_ranges(batch1[3] if len(batch1)>3 else {},50,lambda r:{'path':dv(r,0)[:240],'users':iv(r,0),'pageviews':iv(r,1),'sessions':iv(r,2),'engagedSessions':iv(r,3),'avgDuration':fv(r,4)})
+ countries=split_ranges(batch2[0] if len(batch2)>0 else {},30,lambda r:{'country':dv(r,0).upper()[:12],'users':iv(r,0),'sessions':iv(r,1)} if dv(r,0) and dv(r,0)!='(not set)' else None)
+ devices=split_ranges(batch2[1] if len(batch2)>1 else {},10,lambda r:{'device':dv(r,0).lower()[:40],'users':iv(r,0),'sessions':iv(r,1)} if dv(r,0) and dv(r,0)!='(not set)' else None)
+ clicks=split_ranges(batch2[2] if len(batch2)>2 else {},30,lambda r:{'url':dv(r,0)[:300],'clicks':iv(r,0),'users':iv(r,1)} if dv(r,0).startswith(('https://','http://')) else None)
+ return {'summary':summary,'days':days,'sources':sources,'pages':pages,'countries':countries,'devices':devices,'clicks':clicks}
+def website(state,now=None,force=False):
+ """Import Google Analytics 4 landing page traffic hourly for every app with a GA4 property ID or matching web stream hostname."""
+ now=time.time() if now is None else now
+ if not force and now-state.get('website_at',0)<GA_EVERY:return 0
+ sa_path,explicit=ga_service_account()
+ if not sa_path or not sa_path.exists():return 0
+ apps=json.loads(cli('--app-stores'))['apps']
+ has_manual=any(re.fullmatch(r'[0-9]{1,20}',str(a.get('gaPropertyId') or '')) for a in apps)
+ needs_discovery=any(not re.fullmatch(r'[0-9]{1,20}',str(a.get('gaPropertyId') or '')) and ga_host(a.get('website')) for a in apps)
+ token=ga_token(sa_path)
+ if needs_discovery and (force or 'ga_properties' not in state or now-state.get('ga_properties_at',0)>86400):
+  try:state['ga_properties']=ga_discover_properties(token);state['ga_properties_at']=now
+  except urllib.error.HTTPError as error:
+   if error.code==403 and not has_manual and not explicit:state['website_at']=now;return 0
+   if error.code!=403:raise
+ discovered=state.get('ga_properties') or {};failed=[];imported=0
+ for app in apps:
+  pid=str(app.get('gaPropertyId') or '').strip()
+  if not re.fullmatch(r'[0-9]{1,20}',pid):pid=discovered.get(ga_host(app.get('website')),'')
+  if not pid:continue
+  try:
+   cli('--website-import',data=json.dumps({'app':app['id'],'propertyId':pid,**ga_report(token,pid)}))
+   imported+=1
+  except (urllib.error.URLError,ValueError,KeyError,IndexError,TypeError,OSError,subprocess.CalledProcessError):failed.append(app.get('slug') or str(app['id']))
+ state['website_at']=now
+ if failed:raise RuntimeError('Website analytics import failed for '+', '.join(failed))
+ return imported
 PURCHASES_EVERY=3600
 RC_KEYS=pathlib.Path.home()/'.secrets/project-admin'
 # Chart → measure display name → field. MRR, actives and active trials are each day's snapshot, not a sum; trial conversions
@@ -1141,12 +1267,19 @@ def main():
   except BlockingIOError:return
   state_path=STATE/'maintenance.json';state=json.loads(state_path.read_text()) if state_path.exists() else {}
   errors=[]
-  for label,task in [('deployment',lambda:deploy(state)),('metrics',metrics),('uptime',uptime),('backup-upload',backups),('commit-import',lambda:changes(state)),('release-import',lambda:releases(state)),('icons',lambda:icons(state)),('purchases',lambda:purchases(state)),('customers',lambda:customers(state)),('analytics',lambda:analytics(state)),('sentry',lambda:sentry(state)),('portraits',lambda:portraits(state)),('reviews',lambda:reviews(state)),('apple-ads',lambda:ads(state))]:
+  for label,task in [('deployment',lambda:deploy(state)),('metrics',metrics),('uptime',uptime),('backup-upload',backups),('commit-import',lambda:changes(state)),('release-import',lambda:releases(state)),('icons',lambda:icons(state)),('purchases',lambda:purchases(state)),('customers',lambda:customers(state)),('analytics',lambda:analytics(state)),('sentry',lambda:sentry(state)),('portraits',lambda:portraits(state)),('reviews',lambda:reviews(state)),('apple-ads',lambda:ads(state)),('website',lambda:website(state))]:
    try:task()
    except Exception as error:errors.append(label+': '+type(error).__name__)
   temp=STATE/'state.tmp';temp.write_text(json.dumps(state));temp.replace(state_path)
   if errors:raise SystemExit('; '.join(errors)+' (credentials and upstream response bodies suppressed)')
   print('Release check, metrics collection, encrypted backup synchronization and app log import complete.')
+def website_sync_command():
+ with (STATE/'lock').open('w') as lock:
+  fcntl.flock(lock,fcntl.LOCK_EX)
+  path=STATE/'maintenance.json';state=json.loads(path.read_text()) if path.exists() else {}
+  count=website(state,force=True)
+  temp=STATE/'state.tmp';temp.write_text(json.dumps(state));temp.chmod(0o600);temp.replace(path)
+  print('Website analytics sync complete: '+json.dumps({'apps':count}),flush=True)
 def backfill_command():
  with (STATE/'lock').open('w') as lock:
   fcntl.flock(lock,fcntl.LOCK_EX)
@@ -1158,4 +1291,5 @@ def backfill_command():
 if __name__=='__main__':
  if sys.argv[1:]==['ai-runner']:ai_runner()
  elif sys.argv[1:]==['customer-backfill']:backfill_command()
+ elif sys.argv[1:]==['website-sync']:website_sync_command()
  else:main()

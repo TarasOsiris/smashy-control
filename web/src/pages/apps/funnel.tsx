@@ -1,8 +1,8 @@
-import { ChevronRight, Filter, Megaphone, Smartphone, Wallet } from "lucide-react"
+import { ChevronRight, Filter, Globe, Megaphone, Smartphone, Wallet } from "lucide-react"
 import type { App } from "@/lib/applog"
 import { money, number } from "@/lib/format"
 import { funnel, FUNNEL_DAYS, shareOf, sharePercent } from "@/lib/funnel"
-import { useAds, useAnalytics, useAppsData } from "@/lib/queries"
+import { useAds, useAnalytics, useAppsData, useWebsiteOverview } from "@/lib/queries"
 
 type Step = { label: string; value: number | null; share?: number | null; of?: string; display?: string }
 
@@ -34,9 +34,10 @@ function Steps({ title, icon: Icon, steps, note }: { title: string; icon: typeof
 /** From opening the app to renewing, over 90 days, and what Apple Ads returned for what it cost (owner only). */
 export function FunnelSection({ app }: { app: App }) {
   const data = useAppsData().data, analytics = useAnalytics().data, ads = useAds(app.id).data
+  const website = useWebsiteOverview().data?.apps?.find((w) => w.appId === app.id)
   if (!data) return null
-  const f = funnel(data, app, analytics, ads)
-  if (!f.app && !f.subscriptions && !f.ads) return null
+  const f = funnel(data, app, analytics, ads, Date.now(), website)
+  if (!f.website && !f.app && !f.subscriptions && !f.ads) return null
   const s = f.subscriptions
   return (
     <section className="funnel mb-4 rounded-lg border bg-card">
@@ -45,6 +46,13 @@ export function FunnelSection({ app }: { app: App }) {
         <p className="mt-0.5 text-xs text-muted-foreground">The last {FUNNEL_DAYS} days, every platform. Each step’s share is of the step before it.</p>
       </header>
       <div className="grid gap-4 px-4 py-3">
+        {f.website && (
+          <Steps title="Landing page (Google Analytics)" icon={Globe} steps={[
+            { label: "Website visitors", value: f.website.visitors },
+            { label: "Engaged sessions", value: f.website.engagedSessions, share: shareOf(f.website.engagedSessions, f.website.sessions), of: `of ${number(f.website.sessions)} sessions` },
+            ...(f.website.storeClicks > 0 ? [{ label: "Store link clicks", value: f.website.storeClicks, share: shareOf(f.website.storeClickUsers, f.website.visitors), of: "of visitors" }] : []),
+          ]} />
+        )}
         {f.app && (
           <Steps title="In the app (PostHog)" icon={Smartphone} steps={[
             { label: "People who opened the app", value: f.app.people },

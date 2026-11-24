@@ -36,7 +36,7 @@ class AppLog(private val db: Store) {
         val stores = setOf("app_store", "testflight", "play", "direct")
         /** Customer events from RevenueCat: what happened to one subscriber or buyer. */
         val customerKinds = setOf("trial", "new", "conversion", "renewal", "purchase", "cancel", "resume", "billing", "expire", "trial_end", "refund", "family_share", "family_end")
-        private val imports = listOf("commits", "releases", "purchases", "analytics", "sentry", "portraits", "reviews", "uptime", "ads")
+        private val imports = listOf("commits", "releases", "purchases", "analytics", "sentry", "portraits", "reviews", "uptime", "ads", "website")
         /** RevenueCat subscription metrics per day: import field → column and type. */
         private val subscriptionColumns = linkedMapOf("mrr" to ("mrr" to "REAL"), "actives" to ("actives" to "INTEGER"), "activeTrials" to ("active_trials" to "INTEGER"),
             "trialConversions" to ("trial_conversions" to "INTEGER"), "completedTrials" to ("completed_trials" to "INTEGER"), "newCustomers" to ("new_customers" to "INTEGER"))
@@ -140,6 +140,7 @@ class AppLog(private val db: Store) {
         if ("appcast" !in appColumns) db.execute("ALTER TABLE apps ADD COLUMN appcast TEXT NOT NULL DEFAULT ''")
         if ("posthog_project" !in appColumns) db.execute("ALTER TABLE apps ADD COLUMN posthog_project INTEGER NOT NULL DEFAULT 0")
         if ("sentry" !in appColumns) db.execute("ALTER TABLE apps ADD COLUMN sentry TEXT NOT NULL DEFAULT ''")
+        if ("ga_property_id" !in appColumns) db.execute("ALTER TABLE apps ADD COLUMN ga_property_id TEXT NOT NULL DEFAULT ''")
         val changeColumns = db.rows("PRAGMA table_info(app_changes)").map { it.str("name") }
         if ("author" !in changeColumns) db.execute("ALTER TABLE app_changes ADD COLUMN author TEXT NOT NULL DEFAULT ''")
         if ("coauthors" !in changeColumns) db.execute("ALTER TABLE app_changes ADD COLUMN coauthors TEXT NOT NULL DEFAULT ''")
@@ -213,7 +214,9 @@ class AppLog(private val db: Store) {
         val play = value.str("playPackage").trim(); require(play.matches(Regex("([A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+)?")) && play.length <= 150) { "The Google Play package looks like com.example.app." }
         val sentry = list(value["sentryProjects"]).map { it.lowercase() }.distinct()
         require(sentry.size <= 6 && sentry.all { sentryProject.matches(it) }) { "Sentry projects are project slugs like captions-bro (up to six)." }
-        return listOf(name, p.joinToString(","), r.joinToString(","), url(value.str("website"), "Website"), url(value.str("appStore"), "App Store link"), url(value.str("playStore"), "Google Play link"), asc, play, url(value.str("appcast"), "Appcast"), sentry.joinToString(","))
+        val ga = value.str("gaPropertyId").trim()
+        require(ga.matches(Regex("[0-9]{0,20}"))) { "The Google Analytics property ID is the numeric ID from GA4 Admin." }
+        return listOf(name, p.joinToString(","), r.joinToString(","), url(value.str("website"), "Website"), url(value.str("appStore"), "App Store link"), url(value.str("playStore"), "Google Play link"), asc, play, url(value.str("appcast"), "Appcast"), sentry.joinToString(","), ga)
     }
 
     private fun shape(row: JsonObject) = buildJsonObject {
@@ -226,11 +229,12 @@ class AppLog(private val db: Store) {
         put("ascId", row.str("asc_id")); put("playPackage", row.str("play_package")); put("appcast", row.str("appcast")); put("created", row.long("created"))
         put("icon", row.str("icon")); put("iconAt", row.long("icon_at")); put("posthogProject", row.long("posthog_project"))
         put("sentryProjects", JsonArray(split(row.str("sentry")).map(::JsonPrimitive)))
+        put("gaPropertyId", row.str("ga_property_id"))
         listOf("total", "lastAt").forEach { k -> put(k, row[k] ?: JsonPrimitive(0)) }
     }
 
     fun apps(): List<JsonObject> = db.rows(
-        "SELECT a.id, a.slug, a.name, a.platforms, a.repos, a.website, a.app_store, a.play_store, a.asc_id, a.play_package, a.appcast, a.created, a.icon, a.icon_at, a.posthog_project, a.sentry, COUNT(c.id) total, COALESCE(MAX(c.at),0) lastAt " +
+        "SELECT a.id, a.slug, a.name, a.platforms, a.repos, a.website, a.app_store, a.play_store, a.asc_id, a.play_package, a.appcast, a.created, a.icon, a.icon_at, a.posthog_project, a.sentry, a.ga_property_id, COUNT(c.id) total, COALESCE(MAX(c.at),0) lastAt " +
             "FROM apps a LEFT JOIN app_changes c ON c.app_id=a.id AND c.hidden=0 GROUP BY a.id ORDER BY a.name COLLATE NOCASE"
     ).map(::shape)
 
@@ -242,13 +246,13 @@ class AppLog(private val db: Store) {
         val base = slug(f[0] as String)
         var candidate = base; var n = 2
         while (db.rows("SELECT id FROM apps WHERE slug=?", candidate).isNotEmpty()) candidate = "$base-${n++}"
-        db.execute("INSERT INTO apps(slug,name,platforms,repos,website,app_store,play_store,asc_id,play_package,appcast,sentry,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", candidate, *f.toTypedArray(), System.currentTimeMillis())
+        db.execute("INSERT INTO apps(slug,name,platforms,repos,website,app_store,play_store,asc_id,play_package,appcast,sentry,ga_property_id,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", candidate, *f.toTypedArray(), System.currentTimeMillis())
         app(db.rows("SELECT id FROM apps WHERE slug=?", candidate).single().long("id"))
     }
 
     fun update(id: Long, value: JsonObject): JsonObject {
         val f = fields(value)
-        require(db.execute("UPDATE apps SET name=?,platforms=?,repos=?,website=?,app_store=?,play_store=?,asc_id=?,play_package=?,appcast=?,sentry=? WHERE id=?", *f.toTypedArray(), id) == 1) { "App not found." }
+        require(db.execute("UPDATE apps SET name=?,platforms=?,repos=?,website=?,app_store=?,play_store=?,asc_id=?,play_package=?,appcast=?,sentry=?,ga_property_id=? WHERE id=?", *f.toTypedArray(), id) == 1) { "App not found." }
         return app(id)
     }
 
@@ -337,9 +341,9 @@ class AppLog(private val db: Store) {
         if (db.execute("UPDATE apps SET icon=?, icon_at=? WHERE id=?", icon, System.currentTimeMillis(), appId) != 1) throw NoSuchElementException("App not found.")
     }
 
-    /** Store identifiers of every app, for the host release, icon and purchase importers. */
-    fun storeIds(): List<JsonObject> = db.rows("SELECT id, slug, asc_id, play_package, appcast, repos, sentry FROM apps")
-        .map { obj("id" to it.long("id"), "slug" to it.str("slug"), "ascId" to it.str("asc_id"), "playPackage" to it.str("play_package"), "appcast" to it.str("appcast"), "repos" to split(it.str("repos")), "sentry" to split(it.str("sentry"))) }
+    /** Store identifiers of every app, for the host release, icon, purchase and website analytics importers. */
+    fun storeIds(): List<JsonObject> = db.rows("SELECT id, slug, asc_id, play_package, appcast, repos, sentry, website, ga_property_id FROM apps")
+        .map { obj("id" to it.long("id"), "slug" to it.str("slug"), "ascId" to it.str("asc_id"), "playPackage" to it.str("play_package"), "appcast" to it.str("appcast"), "repos" to split(it.str("repos")), "sentry" to split(it.str("sentry")), "website" to it.str("website"), "gaPropertyId" to it.str("ga_property_id")) }
 
     /**
      * Daily purchase figures from RevenueCat; days are re-imported while they are incomplete. Subscription metrics (MRR, active

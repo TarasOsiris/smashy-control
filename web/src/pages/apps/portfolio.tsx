@@ -40,6 +40,7 @@ function Figure({ k }: { k?: Kpi }) {
 export function Portfolio({ data, rows, showRisk }: { data: AppsData; rows: AppSummary[]; showRisk: boolean }) {
   const all = totals(rows)
   if (!rows.length) return null
+  const showWebsite = rows.some((r) => r.kpis.website?.value != null)
   const head = "px-3 py-2 text-right font-medium whitespace-nowrap"
   return (
     <div className="portfolio mb-6 overflow-x-auto rounded-lg border bg-card">
@@ -52,6 +53,7 @@ export function Portfolio({ data, rows, showRisk }: { data: AppsData; rows: AppS
             <th scope="col" className={head}>Revenue, 7 days</th>
             <th scope="col" className={head}>Subscriptions</th>
             <th scope="col" className={head}>Users, 7 days</th>
+            {showWebsite && <th scope="col" className={head}>Website, 7 days</th>}
             <th scope="col" className={head}>Rating</th>
             <th scope="col" className={head}>Crash-free</th>
             <th scope="col" className={head}>New issues</th>
@@ -79,6 +81,16 @@ export function Portfolio({ data, rows, showRisk }: { data: AppsData; rows: AppS
                 <Figure k={kpis.revenue} />
                 <td className={CELL}>{kpis.actives?.value != null ? <span className="font-medium">{number(kpis.actives.value)}</span> : <Dash />}</td>
                 <td className={CELL}>{kpis.users ? <span className="font-medium" title={kpis.users.note}>{number(kpis.users.value)}</span> : <Dash />}</td>
+                {showWebsite && (
+                  <td className={CELL}>
+                    {kpis.website?.value != null ? (
+                      <>
+                        <a href={kpis.website.href} title={kpis.website.note} className="font-medium hover:underline">{number(kpis.website.value)}</a>
+                        {(kpis.website.change != null || kpis.website.delta != null) && <div className="text-xs"><ChangeTag change={kpis.website.change} delta={kpis.website.delta} format="number" /></div>}
+                      </>
+                    ) : <Dash />}
+                  </td>
+                )}
                 <td className={CELL}>{rating?.value != null ? <span className="whitespace-nowrap" title={`${rating.label}: ${rating.note}`}><span className="font-medium">{rating.value.toFixed(1)}</span> <span className="text-amber-500">★</span></span> : <Dash />}</td>
                 <td className={CELL}>
                   {crash ? <a href={crash.href} target="_blank" rel="noopener noreferrer" title={crash.label} className={cn("font-medium hover:underline", crash.tone && TONE_TEXT[crash.tone])}>{percentFine(crash.value!)}</a> : <Dash />}
@@ -106,6 +118,7 @@ export function Portfolio({ data, rows, showRisk }: { data: AppsData; rows: AppS
               <td className={CELL}>{money(all.revenue, "USD")}<div className="text-xs font-normal"><ChangeTag change={all.revenueChange} delta={all.revenueDelta} format="money" /></div></td>
               <td className={CELL}>{number(all.actives)}</td>
               <td className={CELL}>{number(all.users)}</td>
+              {showWebsite && <td className={CELL}>{number(all.website)}</td>}
               <td />
               <td />
               <td className={CELL}>{number(all.issues)}</td>

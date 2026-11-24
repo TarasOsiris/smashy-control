@@ -476,6 +476,16 @@ class McpTest {
             val spike = usage["unusualDays"]!!.jsonArray.single().jsonObject
             assertEquals(today.toString(), spike.str("day")); assertEquals(12, spike.long("people")); assertEquals(1, spike.long("usualPeople"))
             assertEquals(7, usage["days"]!!.jsonArray.size)
+            Insights(db).importWebsite(obj("app" to app, "propertyId" to "456789012",
+                "summary" to obj("7d" to obj("users" to 150, "newUsers" to 120, "sessions" to 200, "engagedSessions" to 130, "pageviews" to 320, "avgDuration" to 75.0),
+                    "prev7d" to obj("users" to 100, "newUsers" to 90, "sessions" to 140, "engagedSessions" to 90, "pageviews" to 220, "avgDuration" to 68.0),
+                    "30d" to obj("users" to 520, "newUsers" to 450, "sessions" to 690, "engagedSessions" to 440, "pageviews" to 1100, "avgDuration" to 71.0)),
+                "days" to listOf(obj("day" to today.toString(), "users" to 25, "newUsers" to 20, "sessions" to 35, "engagedSessions" to 22, "pageviews" to 55, "avgDuration" to 70.0)),
+                "countries" to obj("30d" to listOf(obj("country" to "UA", "users" to 180, "sessions" to 240)))))
+            val web = call("get_website_analytics", obj("app" to "captions-bro"))
+            assertEquals("456789012", web.str("propertyId"))
+            assertEquals("Ukraine", web["countries"]!!.jsonArray.single().jsonObject.str("country"))
+            assertEquals(150L, call("get_app_overview", obj("app" to "captions-bro"))["figures"]!!.jsonObject.long("websiteVisitors7d"))
         }
     }
 

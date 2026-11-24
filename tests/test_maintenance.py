@@ -972,3 +972,76 @@ class AiRunnerTest(unittest.TestCase):
         unquote=lambda v:re.sub(r'\\(.)',lambda m:{'n':'\n','r':'\r','t':'\t'}.get(m.group(1),m.group(1)),v[1:-1])
         self.assertEqual(json.loads(unquote(lines['data-binary'])),body)
         self.assertIn('header = "X-Host-Token: tok"',config.splitlines())
+
+
+class WebsiteAnalyticsTest(unittest.TestCase):
+    def test_ga4_discovery_and_batch_reports_import_per_app(self):
+        sent=[]
+        def cli(*args,data=None):
+            if args==('--app-stores',):return json.dumps({'apps':[
+                {'id':1,'slug':'captions-bro','website':'https://captionsbro.app/','gaPropertyId':''},
+                {'id':2,'slug':'screenshot-bro','website':'https://screenshotbro.app/','gaPropertyId':'987654321'},
+            ]})
+            sent.append(json.loads(data));return '{"rows":1}'
+        def http_json(url,headers,data=None,method=None,timeout=30):
+            if url.endswith('/accountSummaries?pageSize=200'):
+                return {'accountSummaries':[{'propertySummaries':[{'property':'properties/123456789'}]}]}
+            if url.endswith('/properties/123456789/dataStreams?pageSize=200'):
+                return {'dataStreams':[{'type':'WEB_DATA_STREAM','webStreamData':{'defaultUri':'https://www.captionsbro.app'}}]}
+            body=json.loads(data.decode())
+            if len(body['requests'])==4:
+                return {'reports':[
+                    {'dimensionHeaders':[{'name':'dateRange'}],'rows':[
+                        {'dimensionValues':[{'value':'7d'}],'metricValues':[{'value':'120'},{'value':'100'},{'value':'160'},{'value':'110'},{'value':'250'},{'value':'82.4'}]},
+                        {'dimensionValues':[{'value':'prev7d'}],'metricValues':[{'value':'90'},{'value':'80'},{'value':'120'},{'value':'80'},{'value':'180'},{'value':'70.0'}]},
+                        {'dimensionValues':[{'value':'30d'}],'metricValues':[{'value':'480'},{'value':'420'},{'value':'610'},{'value':'410'},{'value':'990'},{'value':'79.2'}]},
+                        {'dimensionValues':[{'value':'90d'}],'metricValues':[{'value':'1400'},{'value':'1200'},{'value':'1800'},{'value':'1200'},{'value':'2900'},{'value':'77.5'}]},
+                    ]},
+                    {'dimensionHeaders':[{'name':'date'}],'rows':[
+                        {'dimensionValues':[{'value':'20261123'}],'metricValues':[{'value':'25'},{'value':'20'},{'value':'32'},{'value':'22'},{'value':'50'},{'value':'90.1'}]},
+                    ]},
+                    {'dimensionHeaders':[{'name':'sessionDefaultChannelGroup'},{'name':'sessionSourceMedium'},{'name':'dateRange'}],'rows':[
+                        {'dimensionValues':[{'value':'Organic Search'},{'value':'google / organic'},{'value':'30d'}],'metricValues':[{'value':'300'},{'value':'380'},{'value':'270'}]},
+                    ]},
+                    {'dimensionHeaders':[{'name':'pagePath'},{'name':'dateRange'}],'rows':[
+                        {'dimensionValues':[{'value':'/'},{'value':'30d'}],'metricValues':[{'value':'450'},{'value':'720'},{'value':'580'},{'value':'390'},{'value':'81.3'}]},
+                    ]},
+                ]}
+            return {'reports':[
+                {'dimensionHeaders':[{'name':'countryId'},{'name':'dateRange'}],'rows':[
+                    {'dimensionValues':[{'value':'US'},{'value':'30d'}],'metricValues':[{'value':'200'},{'value':'250'}]},
+                    {'dimensionValues':[{'value':'(not set)'},{'value':'30d'}],'metricValues':[{'value':'5'},{'value':'6'}]},
+                ]},
+                {'dimensionHeaders':[{'name':'deviceCategory'},{'name':'dateRange'}],'rows':[
+                    {'dimensionValues':[{'value':'mobile'},{'value':'30d'}],'metricValues':[{'value':'310'},{'value':'400'}]},
+                ]},
+                {'dimensionHeaders':[{'name':'linkUrl'},{'name':'dateRange'}],'rows':[
+                    {'dimensionValues':[{'value':'https://apps.apple.com/us/app/id6770987720'},{'value':'30d'}],'metricValues':[{'value':'44'},{'value':'39'}]},
+                ]},
+            ]}
+        with tempfile.TemporaryDirectory() as directory:
+            sa=Path(directory)/'sa.json';sa.write_text('{}')
+            stores=Path(directory)/'stores.json';stores.write_text(json.dumps({'play':{'service_account_path':str(sa)}}))
+            ga_cfg=Path(directory)/'ga.json'
+            state={}
+            with patch.object(maintenance,'STORES',stores),patch.object(maintenance,'GA_CONFIG',ga_cfg),patch.object(maintenance,'cli',side_effect=cli),patch.object(maintenance,'ga_token',return_value='tok'),patch.object(maintenance,'http_json',side_effect=http_json):
+                count=maintenance.website(state,now=1794550000)
+                self.assertEqual(count,2)
+                self.assertEqual([s['propertyId'] for s in sent],['123456789','987654321'])
+                self.assertEqual(sent[0]['summary']['7d']['users'],120)
+                self.assertEqual(sent[0]['days'],[{'day':'2026-11-23','users':25,'newUsers':20,'sessions':32,'engagedSessions':22,'pageviews':50,'avgDuration':90.1}])
+                self.assertEqual(sent[0]['countries']['30d'],[{'country':'US','users':200,'sessions':250}])
+                self.assertEqual(sent[0]['clicks']['30d'],[{'url':'https://apps.apple.com/us/app/id6770987720','clicks':44,'users':39}])
+                # Throttled within an hour unless forced.
+                self.assertEqual(maintenance.website(state,now=1794550100),0)
+
+    def test_ga4_skips_quietly_when_fallback_admin_api_is_disabled_and_no_manual_properties(self):
+        def cli(*args,data=None):return json.dumps({'apps':[{'id':1,'slug':'captions-bro','website':'https://captionsbro.app/','gaPropertyId':''}]})
+        err=maintenance.urllib.error.HTTPError('https://analyticsadmin.googleapis.com/v1beta/accountSummaries',403,'Forbidden',{},None)
+        with tempfile.TemporaryDirectory() as directory:
+            sa=Path(directory)/'sa.json';sa.write_text('{}')
+            stores=Path(directory)/'stores.json';stores.write_text(json.dumps({'play':{'service_account_path':str(sa)}}))
+            with patch.object(maintenance,'STORES',stores),patch.object(maintenance,'GA_CONFIG',Path(directory)/'missing.json'),patch.object(maintenance,'cli',side_effect=cli),patch.object(maintenance,'ga_token',return_value='tok'),patch.object(maintenance,'http_json',side_effect=err):
+                state={}
+                self.assertEqual(maintenance.website(state,now=1794550000),0)
+                self.assertEqual(state['website_at'],1794550000)

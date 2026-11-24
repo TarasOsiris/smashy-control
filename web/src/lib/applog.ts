@@ -9,6 +9,8 @@ export type App = {
   posthogProject?: number
   /** Sentry projects that report this app's crashes and errors. */
   sentryProjects?: string[]
+  /** Numeric Google Analytics 4 property ID for this app's landing page, if linked. */
+  gaPropertyId?: string
 }
 export type Change = {
   id: number; appId: number; day: string | null; at: number; title: string; details: string; platforms: string

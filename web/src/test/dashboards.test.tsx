@@ -386,3 +386,59 @@ describe("testing risk ranking", () => {
     expect(calls.some((c) => c.path.startsWith("/api/testing/triage"))).toBe(false)
   })
 })
+
+describe("website analytics (GA4)", () => {
+  const webDetail = () => ({
+    appId: 1, propertyId: "456789012", updated: now - 600000,
+    summary: {
+      "7d": { users: 240, newUsers: 210, sessions: 310, engagedSessions: 200, pageviews: 490, avgDuration: 84 },
+      prev7d: { users: 180, newUsers: 160, sessions: 230, engagedSessions: 140, pageviews: 360, avgDuration: 72 },
+      "30d": { users: 920, newUsers: 810, sessions: 1200, engagedSessions: 780, pageviews: 1900, avgDuration: 81 },
+      "90d": { users: 2500, newUsers: 2200, sessions: 3400, engagedSessions: 2100, pageviews: 5200, avgDuration: 79 },
+    },
+    days: [{ day: day(0), users: 42, newUsers: 38, sessions: 55, engagedSessions: 37, pageviews: 90, avgDuration: 91 }],
+    sources: { "30d": [{ channel: "Organic Search", sourceMedium: "google / organic", users: 500, sessions: 650, engagedSessions: 450 }], "90d": [] },
+    pages: { "30d": [{ path: "/", users: 900, pageviews: 1400, sessions: 1100, engagedSessions: 720, avgDuration: 80 }], "90d": [] },
+    countries: { "30d": [{ country: "US", users: 400, sessions: 520 }], "90d": [] },
+    devices: { "30d": [{ device: "mobile", users: 600, sessions: 750 }], "90d": [] },
+    clicks: { "30d": [{ url: "https://apps.apple.com/us/app/captions-bro/id6770987720", clicks: 88, users: 75 }], "90d": [{ url: "https://apps.apple.com/us/app/captions-bro/id6770987720", clicks: 210, users: 190 }] },
+  })
+
+  it("adds Website KPI, portfolio column, funnel step and Website tab breakdowns", async () => {
+    const web = webDetail()
+    const base = routes()
+    mockApi((path) => {
+      if (path === "/api/website") return { apps: [web] }
+      if (path.startsWith("/api/website?")) return web
+      return base(path)
+    })
+    // Home page shows Website, 7 days column once connected.
+    await renderApp("#apps")
+    expect(await screen.findByRole("columnheader", { name: "Website, 7 days" })).toBeInTheDocument()
+    const row = document.querySelector('[data-app="captions-bro"]') as HTMLElement
+    expect(within(row).getByRole("link", { name: "240" })).toHaveAttribute("href", "#apps?app=captions-bro&tab=website")
+
+    // Funnel includes Landing page (GA4) step when website data exists.
+    const f = funnel(data({}), app, undefined, undefined, now, web)
+    expect(f.website).toEqual({ visitors: 2500, sessions: 3400, engagedSessions: 2100, storeClicks: 210, storeClickUsers: 190 })
+  })
+
+  it("renders Website tab metrics, sources, pages, countries and store link clicks", async () => {
+    const web = webDetail()
+    const base = routes()
+    mockApi((path) => {
+      if (path === "/api/website") return { apps: [web] }
+      if (path.startsWith("/api/website?")) return web
+      return base(path)
+    })
+    await renderApp("#apps?app=captions-bro&tab=website")
+    await waitFor(() => expect(document.querySelector(".website-tab")).not.toBeNull())
+    expect(document.querySelector('[data-kpi="website"]')).toHaveTextContent(/Website, 7 days.*240/)
+    const tab = document.querySelector(".website-tab") as HTMLElement
+    expect(tab).toHaveTextContent(/920/)
+    expect(tab).toHaveTextContent(/Organic Search/)
+    expect(tab).toHaveTextContent(/United States/)
+    expect(tab).toHaveTextContent(/App Store/)
+    expect(tab).toHaveTextContent(/88 clicks/)
+  })
+})

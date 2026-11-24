@@ -1,7 +1,7 @@
 import { IN_PROGRESS, isProduction, liveVersion, markable, NEEDS_OWNER, PASSIVE, platformsOf, PLATFORMS, splitGuide, statusLabel, statusSince, statusTone, STORES, SUBMITTED, TRACKS, type App, type AppsData, type Change, type Purchase, type Release, type ReleaseEvent, type TestGuide } from "./applog"
 import { compareVersions, ISSUE_MIN_PEOPLE, percentFine, plainVersion, releaseHealth, type Analytics, type Issue, type ReleaseHealth } from "./health"
 import { money, number, plural } from "./format"
-import type { Review } from "./insights"
+import type { Review, WebsiteSummaryRow } from "./insights"
 import { href } from "./router"
 import { RISKS, SENTRY_ORG, utcDay, type Risk, type TriageResult } from "./customers"
 
@@ -239,7 +239,7 @@ export function playReviewAverage(reviews: Review[] | undefined, app: App) {
   return mine.length ? { average: mine.reduce((n, r) => n + r.rating, 0) / mine.length, count: mine.length } : null
 }
 
-export type KpiExtras = { reviews?: Review[]; risk?: RiskSummary }
+export type KpiExtras = { reviews?: Review[]; risk?: RiskSummary; website?: WebsiteSummaryRow }
 
 /**
  * How an app is doing at a glance: recurring revenue and subscriptions with their trend, revenue and new subscribers
@@ -269,6 +269,20 @@ export function appKpis(data: AppsData, app: App, analytics?: Analytics, ratings
   }
   const users = weeklyUsers(analytics, app)
   if (users.total) kpis.push({ key: "users", label: "Active users, 7 days", value: users.total, format: "number", note: users.platforms.length > 1 ? users.platforms.map((p) => `${PLATFORMS[p.platform] ?? p.platform} ${p.users}`).join(" · ") : "people who opened the app", spark: dailyUsers(analytics, app, 30, now) })
+  const web7 = extras.website?.updated ? extras.website.summary?.["7d"] : undefined
+  if (web7) {
+    const prev = extras.website?.summary?.prev7d
+    const byDay = new Map((extras.website?.days ?? []).map((d) => [d.day, d.users]))
+    const spark = byDay.size ? Array.from({ length: 30 }, (_, i) => byDay.get(utcDay(now - (29 - i) * DAY)) ?? 0) : undefined
+    const eng = web7.sessions > 0 ? `${Math.round((web7.engagedSessions / web7.sessions) * 100)}% engaged` : undefined
+    kpis.push({
+      key: "website", label: "Website, 7 days", value: web7.users, format: "number",
+      change: prev ? relativeChange(web7.users, prev.users, "number") : null,
+      delta: prev ? web7.users - prev.users : null,
+      note: [plural(web7.sessions, "session"), eng].filter(Boolean).join(" · "),
+      spark, href: href("apps", { app: app.slug, tab: "website" }),
+    })
+  }
   const rated = ratings.filter((r) => r.average != null && (r.count ?? 0) > 0).sort((x, y) => (y.count ?? 0) - (x.count ?? 0))[0]
   if (rated) kpis.push({ key: "rating", label: `Rating, ${rated.label}`, value: rated.average, format: "rating", note: `${rated.count} ratings` })
   const play = app.platformKeys.includes("android") ? playReviewAverage(extras.reviews, app) : null

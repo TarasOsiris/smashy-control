@@ -1,7 +1,7 @@
 import { CircleAlert, FlaskConical, FolderGit2, Globe, Package, Pencil, Plus, ScrollText, Star, Users } from "lucide-react"
 import { LOG_VIEWS, PLATFORM_ORDER, releaseLines, staleImports, timeline, type App, type AppsData, type LogView } from "@/lib/applog"
 import { relative } from "@/lib/format"
-import { useAnalytics, useAppsData, useCustomerSummary, useCustomers } from "@/lib/queries"
+import { useAnalytics, useAppsData, useCustomerSummary, useCustomers, useReviews, useWebsiteOverview } from "@/lib/queries"
 import { href, navigate, useRoute } from "@/lib/router"
 import { useSession } from "@/lib/session"
 import { cn } from "@/lib/utils"
@@ -24,8 +24,8 @@ import { appSummaries, attention } from "@/lib/portfolio"
 import { KpiStrip, TestingTab, VersionsTab } from "./versions"
 import { testingQueue } from "@/lib/versions"
 import { ratingsFor } from "@/lib/insights"
-import { useReviews } from "@/lib/queries"
 import { ReviewsTab, useLowReviews } from "./reviews"
+import { WebsiteTab } from "./website"
 import { useMemo } from "react"
 
 function StaleWarning({ data, error }: { data?: AppsData; error?: Error | null }) {
@@ -64,9 +64,9 @@ function Dashboard({ data }: { data: AppsData }) {
   const { platform, view, set } = useLogParams(keys)
   const apps = data.apps.filter((a) => platform === "all" || a.platformKeys.includes(platform)), ids = new Set(apps.map((a) => a.id)), analytics = useAnalytics().data
   // Customers at risk are the owner's and admins' only: members never ask, so `risk` stays undefined for them.
-  const reviews = useReviews().data, customerSummary = useCustomerSummary(fullAccess), risk = customerSummary.data?.apps
+  const reviews = useReviews().data, website = useWebsiteOverview().data, customerSummary = useCustomerSummary(fullAccess), risk = customerSummary.data?.apps
   // Every app's figures, once per data change: the attention list reads them for all apps, the table for the filtered ones.
-  const summaries = useMemo(() => appSummaries(data, data.apps, analytics, reviews, fullAccess ? risk ?? [] : undefined), [data, analytics, reviews, risk, fullAccess])
+  const summaries = useMemo(() => appSummaries(data, data.apps, analytics, reviews, fullAccess ? risk ?? [] : undefined, Date.now(), website), [data, analytics, reviews, risk, fullAccess, website])
   const items = useMemo(() => attention(data, summaries, analytics, reviews?.reviews), [data, summaries, analytics, reviews])
   return (
     <>
@@ -112,8 +112,9 @@ function AppDetail({ app, data }: { app: App; data: AppsData }) {
   const { platform, view, set } = useLogParams(app.platformKeys), ids = new Set([app.id]), analytics = useAnalytics().data
   // Everyone sees the log, versions and the testing queue; only the owner and admins see the app's customers.
   const asked = params.get("tab") ?? "log"
-  const tab = asked === "versions" || asked === "testing" || asked === "reviews" || (fullAccess && asked === "customers") ? asked : "log"
+  const tab = asked === "versions" || asked === "testing" || asked === "reviews" || asked === "website" || (fullAccess && asked === "customers") ? asked : "log"
   const reviews = useReviews(app.id).data
+  const website = useWebsiteOverview().data?.apps?.find((w) => w.appId === app.id)
   const waiting = testingQueue(data, app).filter((i) => !i.change.marked).length, low = useLowReviews(app), ratings = ratingsFor(reviews, app.id)
   const customers = useCustomers(app.id, fullAccess).data?.customers
   const paying = customers?.filter(isPaying).length
@@ -137,19 +138,21 @@ function AppDetail({ app, data }: { app: App; data: AppsData }) {
   return (
     <>
       <PageHeader title={app.name} icon={<AppIcon app={app} className="size-11" />} actions={actions} />
-      <KpiStrip app={app} data={data} analytics={analytics} ratings={ratings} extras={{ reviews: reviews?.reviews?.filter((r) => r.appId === app.id), risk }} />
+      <KpiStrip app={app} data={data} analytics={analytics} ratings={ratings} extras={{ reviews: reviews?.reviews?.filter((r) => r.appId === app.id), risk, website }} />
       <Tabs value={tab} onValueChange={(t) => navigate(href("apps", { app: app.slug, tab: t === "log" ? undefined : t }))} className="gap-4">
         <TabsList variant="line" aria-label={`${app.name} sections`}>
           <TabsTrigger value="log"><ScrollText />Log</TabsTrigger>
           <TabsTrigger value="versions"><Package />Versions</TabsTrigger>
           <TabsTrigger value="testing"><FlaskConical />Testing{waiting > 0 && <span className="text-xs tabular-nums text-muted-foreground">{waiting}</span>}</TabsTrigger>
           <TabsTrigger value="reviews"><Star />Reviews{low > 0 && <span className="text-xs tabular-nums text-destructive" title="1–2 star reviews in the last 30 days">{low}</span>}</TabsTrigger>
+          <TabsTrigger value="website"><Globe />Website</TabsTrigger>
           {fullAccess && <TabsTrigger value="customers"><Users />Customers{paying !== undefined && <span className="text-xs tabular-nums text-muted-foreground">{paying}</span>}</TabsTrigger>}
         </TabsList>
         <TabsContent value="log">{log}</TabsContent>
         <TabsContent value="versions"><VersionsTab app={app} data={data} analytics={analytics} /></TabsContent>
         <TabsContent value="testing"><TestingTab app={app} data={data} /></TabsContent>
         <TabsContent value="reviews"><ReviewsTab app={app} /></TabsContent>
+        <TabsContent value="website"><WebsiteTab app={app} /></TabsContent>
         {fullAccess && <TabsContent value="customers"><CustomersTab app={app} /></TabsContent>}
       </Tabs>
     </>

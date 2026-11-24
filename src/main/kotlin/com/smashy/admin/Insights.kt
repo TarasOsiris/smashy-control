@@ -34,6 +34,9 @@ class Insights(private val db: Store) {
         val adLevels = setOf("campaign", "adgroup", "keyword")
         private val currency = Regex("[A-Z]{3}")
         private val matchType = Regex("[A-Z_]{0,20}")
+        private val gaPropertyId = Regex("[0-9]{1,20}")
+        private val gaSummaryRanges = listOf("7d", "prev7d", "30d", "90d")
+        private val gaBreakdownRanges = listOf("30d", "90d")
     }
 
     init {
@@ -48,6 +51,8 @@ class Insights(private val db: Store) {
         // Apple Ads: per app and day, one row per campaign (ad group and keyword 0), ad group (keyword 0) and keyword.
         db.execute("CREATE TABLE IF NOT EXISTS app_ads(app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, day TEXT NOT NULL, level TEXT NOT NULL, campaign_id INTEGER NOT NULL, campaign TEXT NOT NULL DEFAULT '', ad_group_id INTEGER NOT NULL DEFAULT 0, ad_group TEXT NOT NULL DEFAULT '', keyword_id INTEGER NOT NULL DEFAULT 0, keyword TEXT NOT NULL DEFAULT '', match_type TEXT NOT NULL DEFAULT '', spend REAL NOT NULL, currency TEXT NOT NULL, impressions INTEGER NOT NULL, taps INTEGER NOT NULL, installs INTEGER NOT NULL, total_installs INTEGER NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY(app_id, day, level, campaign_id, ad_group_id, keyword_id))")
         db.execute("CREATE TABLE IF NOT EXISTS app_ratings(app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, platform TEXT NOT NULL, country TEXT NOT NULL, day TEXT NOT NULL, rating REAL, count INTEGER NOT NULL, version TEXT NOT NULL DEFAULT '', version_rating REAL, version_count INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL, PRIMARY KEY(app_id, platform, country, day))")
+        // Google Analytics 4 landing page traffic per app: period totals, daily series and breakdowns (sources, pages, countries, devices, outbound clicks).
+        db.execute("CREATE TABLE IF NOT EXISTS app_website(app_id INTEGER PRIMARY KEY REFERENCES apps(id) ON DELETE CASCADE, property_id TEXT NOT NULL DEFAULT '', updated INTEGER NOT NULL, summary TEXT NOT NULL DEFAULT '{}', days TEXT NOT NULL DEFAULT '[]', sources TEXT NOT NULL DEFAULT '{}', pages TEXT NOT NULL DEFAULT '{}', countries TEXT NOT NULL DEFAULT '{}', devices TEXT NOT NULL DEFAULT '{}', clicks TEXT NOT NULL DEFAULT '{}')")
     }
 
     private fun stamp(kind: String) = db.setting("import_${kind}_at", System.currentTimeMillis().toString())
@@ -270,12 +275,111 @@ class Insights(private val db: Store) {
         return obj("since" to since, "currency" to rows.lastOrNull()?.str("currency"), "revenueCurrency" to "USD", "days" to days, "campaigns" to campaigns, "adGroups" to groups, "keywords" to keywords,
             "customers" to obj("attributed" to attributed, "sinceFirstAdDay" to customers.size, "matched" to matched.size))
     }
+
+    private fun duration(o: JsonObject, key: String): Double {
+        val v = (o[key] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull ?: 0.0
+        require(v.isFinite() && v in 0.0..86_400.0) { "Invalid $key." }
+        return Math.round(v * 10.0) / 10.0
+    }
+
+    private fun websitePeriod(o: JsonObject) = obj(
+        "users" to count(o, "users"), "newUsers" to count(o, "newUsers"), "sessions" to count(o, "sessions"),
+        "engagedSessions" to count(o, "engagedSessions"), "pageviews" to count(o, "pageviews"), "avgDuration" to duration(o, "avgDuration"))
+
+    /**
+     * Google Analytics 4 landing page snapshot for one app: deduplicated period totals (7d, prev7d, 30d, 90d), daily series
+     * over 90 days, and 30d/90d breakdowns of traffic sources, top pages, countries, devices and outbound link clicks.
+     */
+    fun importWebsite(value: JsonObject): Int {
+        val appId = value.long("app"); requireApp(appId)
+        val property = value.str("propertyId").trim()
+        require(gaPropertyId.matches(property)) { "Invalid Google Analytics property ID." }
+        val rawSummary = value["summary"] as? JsonObject ?: JsonObject(emptyMap())
+        val summary = buildJsonObject {
+            for (k in gaSummaryRanges) (rawSummary[k] as? JsonObject)?.let { put(k, websitePeriod(it)) }
+        }
+        val rawDays = (value["days"] as? JsonArray).orEmpty().map { it.jsonObject }
+        require(rawDays.size <= 120) { "Too many days in one import." }
+        val days = rawDays.map { d ->
+            val date = d.str("day"); require(day.matches(date)) { "Invalid day." }
+            JsonObject(obj("day" to date) + websitePeriod(d))
+        }.sortedBy { it.str("day") }
+        fun breakdown(key: String, max: Int, shape: (JsonObject) -> JsonObject?): JsonObject {
+            val map = value[key] as? JsonObject ?: return JsonObject(emptyMap())
+            return buildJsonObject {
+                for (range in gaBreakdownRanges) {
+                    val items = (map[range] as? JsonArray).orEmpty().map { it.jsonObject }
+                    require(items.size <= max * 2) { "Too many $key rows." }
+                    put(range, JsonArray(items.mapNotNull(shape).take(max)))
+                }
+            }
+        }
+        val sources = breakdown("sources", 50) { r ->
+            val channel = r.str("channel").trim().take(80); val sm = r.str("sourceMedium").trim().take(160)
+            if (channel.isEmpty() && sm.isEmpty()) null
+            else obj("channel" to channel, "sourceMedium" to sm, "users" to count(r, "users"), "sessions" to count(r, "sessions"), "engagedSessions" to count(r, "engagedSessions"))
+        }
+        val pages = breakdown("pages", 50) { r ->
+            val path = r.str("path").trim().take(240)
+            if (path.isEmpty()) null
+            else obj("path" to path, "users" to count(r, "users"), "pageviews" to count(r, "pageviews"), "sessions" to count(r, "sessions"), "engagedSessions" to count(r, "engagedSessions"), "avgDuration" to duration(r, "avgDuration"))
+        }
+        val countries = breakdown("countries", 30) { r ->
+            val code = r.str("country").trim().uppercase().take(12)
+            if (code.isEmpty()) null else obj("country" to code, "users" to count(r, "users"), "sessions" to count(r, "sessions"))
+        }
+        val devices = breakdown("devices", 10) { r ->
+            val dev = r.str("device").trim().lowercase().take(40)
+            if (dev.isEmpty()) null else obj("device" to dev, "users" to count(r, "users"), "sessions" to count(r, "sessions"))
+        }
+        val clicks = breakdown("clicks", 30) { r ->
+            val link = safeLink(r.str("url").trim())?.take(300) ?: return@breakdown null
+            obj("url" to link, "clicks" to count(r, "clicks"), "users" to count(r, "users"))
+        }
+        val now = System.currentTimeMillis()
+        stamp("website")
+        db.atomic {
+            db.execute("INSERT INTO app_website(app_id,property_id,updated,summary,days,sources,pages,countries,devices,clicks) VALUES(?,?,?,?,?,?,?,?,?,?) " +
+                "ON CONFLICT(app_id) DO UPDATE SET property_id=excluded.property_id, updated=excluded.updated, summary=excluded.summary, days=excluded.days, sources=excluded.sources, pages=excluded.pages, countries=excluded.countries, devices=excluded.devices, clicks=excluded.clicks",
+                appId, property, now, summary.toString(), JsonArray(days).toString(), sources.toString(), pages.toString(), countries.toString(), devices.toString(), clicks.toString())
+            // Persist auto-discovered property ID when the app did not have one configured yet.
+            db.execute("UPDATE apps SET ga_property_id=? WHERE id=? AND ga_property_id=''", property, appId)
+        }
+        return days.size
+    }
+
+    private fun parseJson(text: String, fallback: JsonElement): JsonElement = text.takeIf { it.isNotEmpty() }?.let { runCatching { Json.parseToJsonElement(it) }.getOrNull() } ?: fallback
+
+    /** Website traffic overview for all apps with GA4 data: period summaries, daily trend and outbound clicks. */
+    fun websiteOverview(): JsonObject = obj("apps" to db.rows("SELECT app_id appId, property_id propertyId, updated, summary, days, clicks FROM app_website ORDER BY app_id").map { r ->
+        obj("appId" to r.long("appId"), "propertyId" to r.str("propertyId"), "updated" to r.long("updated"),
+            "summary" to parseJson(r.str("summary"), JsonObject(emptyMap())),
+            "days" to parseJson(r.str("days"), JsonArray(emptyList())),
+            "clicks" to parseJson(r.str("clicks"), JsonObject(emptyMap())))
+    })
+
+    /** Full GA4 landing page analytics for one app (empty shape when nothing has been imported yet). */
+    fun website(app: Long): JsonObject {
+        requireApp(app)
+        val r = db.rows("SELECT app_id appId, property_id propertyId, updated, summary, days, sources, pages, countries, devices, clicks FROM app_website WHERE app_id=?", app).firstOrNull()
+            ?: return obj("appId" to app, "propertyId" to "", "updated" to 0, "summary" to JsonObject(emptyMap()), "days" to JsonArray(emptyList()),
+                "sources" to JsonObject(emptyMap()), "pages" to JsonObject(emptyMap()), "countries" to JsonObject(emptyMap()), "devices" to JsonObject(emptyMap()), "clicks" to JsonObject(emptyMap()))
+        return obj("appId" to r.long("appId"), "propertyId" to r.str("propertyId"), "updated" to r.long("updated"),
+            "summary" to parseJson(r.str("summary"), JsonObject(emptyMap())),
+            "days" to parseJson(r.str("days"), JsonArray(emptyList())),
+            "sources" to parseJson(r.str("sources"), JsonObject(emptyMap())),
+            "pages" to parseJson(r.str("pages"), JsonObject(emptyMap())),
+            "countries" to parseJson(r.str("countries"), JsonObject(emptyMap())),
+            "devices" to parseJson(r.str("devices"), JsonObject(emptyMap())),
+            "clicks" to parseJson(r.str("clicks"), JsonObject(emptyMap())))
+    }
 }
 
 fun Route.insightRoutes(insights: Insights) {
     fun ApplicationCall.app(): Long? = request.queryParameters["app"]?.let { it.toLongOrNull() ?: throw IllegalArgumentException("Invalid app.") }
-    // Part of the app log: members may read it.
+    // Part of the app log: members may read them.
     get("/api/reviews") { call.json(insights.reviews(call.app())) }
+    get("/api/website") { val app = call.app(); call.json(if (app == null) insights.websiteOverview() else insights.website(app)) }
     // Owner only: members are not allowed this route.
     get("/api/ads") { call.json(insights.ads(call.app() ?: throw IllegalArgumentException("Choose an app."))) }
 }

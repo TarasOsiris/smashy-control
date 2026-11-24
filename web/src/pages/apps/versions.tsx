@@ -4,7 +4,7 @@ import { api } from "@/lib/api"
 import { useToast } from "@/components/toaster"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { useParam } from "@/lib/router"
-import { ArrowDown, ArrowUp, Bug, Check, CheckCheck, ChevronDown, Circle, CircleCheck, CircleDollarSign, ExternalLink, Eye, EyeOff, FlaskConical, Layers, ListChecks, Package, Repeat, LoaderCircle, OctagonAlert, ShieldAlert, ShieldCheck, Sparkles, Star, TriangleAlert, UserPlus, Users, Wallet, type LucideIcon } from "lucide-react"
+import { ArrowDown, ArrowUp, Bug, Check, CheckCheck, ChevronDown, Circle, CircleCheck, CircleDollarSign, ExternalLink, Eye, EyeOff, FlaskConical, Globe, Layers, ListChecks, Package, Repeat, LoaderCircle, OctagonAlert, ShieldAlert, ShieldCheck, Sparkles, Star, TriangleAlert, UserPlus, Users, Wallet, type LucideIcon } from "lucide-react"
 import { PLATFORMS, splitGuide, STORES, statusLabel, statusTone, TRACKS, type App, type AppsData, type Release } from "@/lib/applog"
 import { money, number, plural, relative, time } from "@/lib/format"
 import type { Analytics } from "@/lib/health"
@@ -54,7 +54,7 @@ export function ChangeTag({ change, delta, format }: { change?: number | null; d
 }
 
 /** The app at a glance: recurring revenue, the last week's revenue and subscribers, users, ratings, crash-free users, new issues and customers at risk. */
-const KPI_ICON: Record<string, LucideIcon> = { mrr: CircleDollarSign, actives: Repeat, revenue: Wallet, subscriptions: UserPlus, users: Users, rating: Star, "rating-play": Star, issues: Bug, risk: TriangleAlert }
+const KPI_ICON: Record<string, LucideIcon> = { mrr: CircleDollarSign, actives: Repeat, revenue: Wallet, subscriptions: UserPlus, users: Users, website: Globe, rating: Star, "rating-play": Star, issues: Bug, risk: TriangleAlert }
 export function KpiStrip({ app, data, analytics, ratings, extras }: { app: App; data: AppsData; analytics?: Analytics; ratings?: Rating[]; extras?: KpiExtras }) {
   const kpis = appKpis(data, app, analytics, ratings, Date.now(), extras)
   if (!kpis.length) return null
