@@ -55,7 +55,7 @@ function AppSidebar() {
                   {infra.map((i) => (
                     <SidebarMenuItem key={i.page}><SidebarMenuButton asChild isActive={page === i.page} tooltip={i.label}><a href={`#${i.page}`}><i.icon /><span>{i.label}</span></a></SidebarMenuButton></SidebarMenuItem>
                   ))}
-                  <SidebarMenuItem><SidebarMenuButton asChild tooltip="Coolify"><a href="https://coolify.tleskiv.xyz" target="_blank" rel="noopener noreferrer"><ExternalLink /><span>Coolify</span></a></SidebarMenuButton></SidebarMenuItem>
+                  {session.coolifyUrl && <SidebarMenuItem><SidebarMenuButton asChild tooltip="Coolify"><a href={session.coolifyUrl} target="_blank" rel="noopener noreferrer"><ExternalLink /><span>Coolify</span></a></SidebarMenuButton></SidebarMenuItem>}
                 </SidebarMenu>
               </SidebarGroupContent>
             </SidebarGroup>

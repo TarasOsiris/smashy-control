@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event"
 import type { RcDetail } from "@/lib/customers"
 import { onlineManager } from "@tanstack/react-query"
 import { json, mockApi, renderApp } from "./harness"
-import { admin, customerDetail, customers, member, owner, purchases, routes, SUBSCRIBER } from "./fixtures"
+import { admin, apps, customerDetail, customers, member, owner, purchases, routes, SUBSCRIBER } from "./fixtures"
 
 describe("sign-in", () => {
   it("asks for the second factor on its own step and signs in once a six-digit code is filled", async () => {
@@ -123,6 +123,33 @@ describe("sign-in", () => {
 })
 
 describe("apps", () => {
+  it("guides a new Compose owner from an empty portfolio to the first import", async () => {
+    const first = { ...apps().apps[0], id: 9, name: "First App", slug: "first-app", repos: ["example/first-app"] }
+    let created = false
+    const fallback = routes({ ...owner, manualImports: true })
+    const calls = mockApi((path, init) => {
+      if (path === "/api/apps" && init.method === "POST") { created = true; return first }
+      if (path === "/api/apps") return { ...apps(), apps: created ? [first] : [] }
+      if (path.startsWith("/api/changes")) return { changes: [] }
+      if (path.startsWith("/api/releases")) return { releases: [], events: [] }
+      return fallback(path)
+    })
+    await renderApp()
+    expect(await screen.findByText("Add your first app")).toBeInTheDocument()
+    expect(screen.queryByRole("link", { name: "Coolify" })).not.toBeInTheDocument()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("button", { name: "Add app" }))
+    const form = await screen.findByRole("dialog", { name: "Add app" })
+    await user.type(within(form).getByLabelText("Name"), "First App")
+    await user.click(within(form).getByRole("checkbox", { name: "iPhone" }))
+    await user.type(within(form).getByLabelText("GitHub repositories"), "https://github.com/example/first-app")
+    await user.click(within(form).getByRole("button", { name: "Add app" }))
+    expect(await screen.findByRole("heading", { name: "First App" })).toBeInTheDocument()
+    expect(screen.getByText("python3 scripts/maintenance.py sync-apps")).toBeInTheDocument()
+    expect(screen.queryByText(/host import may have stopped/)).not.toBeInTheDocument()
+    expect(calls.find((call) => call.path === "/api/apps" && call.method === "POST")?.body).toMatchObject({ name: "First App", repos: ["example/first-app"], platforms: ["iPhone"] })
+  })
+
   it("is the home page with icons, live versions, the escaped log and production releases", async () => {
     mockApi(routes())
     await renderApp()

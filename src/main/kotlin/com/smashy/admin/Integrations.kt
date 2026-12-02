@@ -45,7 +45,7 @@ class Coolify(private val remote: Remote, private val store: Store, private val 
     private var cached: JsonObject? = null
     private var cachedAt = 0L
     override suspend fun projects(force: Boolean): JsonObject = mutex.withLock {
-        if (!remote.configured) return@withLock obj("resources" to emptyList<String>(), "groups" to emptyList<String>())
+        if (!remote.configured) return@withLock obj("resources" to emptyList<String>(), "groups" to emptyList<String>(), "configured" to false)
         if (!force && cached != null && System.currentTimeMillis()-cachedAt < 10000) return@withLock decorate(cached!!)
         val snapshot = coroutineScope {
             val resources = async { remote.json("/resources").jsonArray }

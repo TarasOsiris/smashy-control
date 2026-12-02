@@ -64,7 +64,7 @@ suspend fun ApplicationCall.input(): JsonObject {
     return try { Json.parseToJsonElement(bytes.decodeToString()).jsonObject } catch (_: Exception) { throw IllegalArgumentException("Expected a JSON object.") }
 }
 
-fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotControl, origin: String, secureCookies: Boolean = true, secrets: List<String> = emptyList(),features:Features?=null,account:AccountSecurity=AccountSecurity(store,Vault(ByteArray(32).also{java.security.SecureRandom().nextBytes(it)})),vault:Vault?=null,screensDir:Path?=null) {
+fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotControl, origin: String, secureCookies: Boolean = true, secrets: List<String> = emptyList(),features:Features?=null,account:AccountSecurity=AccountSecurity(store,Vault(ByteArray(32).also{java.security.SecureRandom().nextBytes(it)})),vault:Vault?=null,screensDir:Path?=null,coolifyUrl:String?=null,manualImports:Boolean=false) {
     install(Compression) { gzip { minimumSize(1000) } }
     intercept(ApplicationCallPipeline.Plugins) {
         val path = call.request.path()
@@ -149,7 +149,8 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
             val user=store.sessionUser(token); val authenticated=user!=null
             val member=user?.let { (it["member"] as? JsonPrimitive)?.longOrNull != null } == true
             call.json(obj("authenticated" to authenticated,"setupRequired" to (store.owner() == null),"owner" to if(!authenticated) null else if(member) user!!.str("name") else store.owner(),
-                "role" to if(!authenticated) null else if(member) user!!.str("role") else "owner","csrf" to if(authenticated) digest("csrf:$token") else null))
+                "role" to if(!authenticated) null else if(member) user!!.str("role") else "owner","csrf" to if(authenticated) digest("csrf:$token") else null,
+                "coolifyUrl" to coolifyUrl?.takeIf { authenticated && (!member || user?.str("role") == "admin") }, "manualImports" to manualImports))
         }
         post("/api/invite/check") {
             // Invite tokens are 256-bit secrets, so this needs no throttle and reveals nothing without one.
@@ -349,7 +350,9 @@ fun main(args: Array<String>) {
     }
     val coolifyToken=env["COOLIFY_API_TOKEN"].orEmpty()
     val botToken=env["BOT_ADMIN_TOKEN"].orEmpty()
-    val coolify=Coolify(Remote(http,env["COOLIFY_API_URL"].orEmpty(),coolifyToken,"Coolify"),store,env["COOLIFY_DASHBOARD_URL"].orEmpty(),env["SELF_RESOURCE_UUID"].orEmpty(),env["BOT_RESOURCE_UUID"].orEmpty())
+    val coolifyUrl=safeLink(env["COOLIFY_DASHBOARD_URL"].orEmpty())
+    val coolifyRemote=Remote(http,env["COOLIFY_API_URL"].orEmpty(),coolifyToken,"Coolify")
+    val coolify=Coolify(coolifyRemote,store,coolifyUrl.orEmpty(),env["SELF_RESOURCE_UUID"].orEmpty(),env["BOT_RESOURCE_UUID"].orEmpty())
     val bot=TennisBot(Remote(http,env["BOT_ADMIN_URL"].orEmpty(),botToken,"Table tennis bot"))
     val alertToken=env["ALERT_TELEGRAM_BOT_TOKEN"]?.trim().orEmpty();val alertChat=env["ALERT_TELEGRAM_CHAT_ID"]?.trim().orEmpty()
     val notifier=if(alertToken.isNotEmpty()&&alertChat.isNotEmpty())TelegramNotifier(http,alertToken,alertChat)
@@ -359,11 +362,12 @@ fun main(args: Array<String>) {
     val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     scope.launch {while(isActive){try{features.reconcile()}catch(_:Exception){};delay(10000)}}
     scope.launch {while(isActive){try{features.sample()}catch(e:Exception){org.slf4j.LoggerFactory.getLogger("Maintenance").warn("Background maintenance failed ({})",e.javaClass.simpleName)};delay(60000)}}
-    val alerts=Alerts(store,AppLog(store),notifier,origin)
+    val manualImports=env["APP_IMPORT_MODE"] == "manual"
+    val alerts=Alerts(store,AppLog(store),notifier,origin,manualImports=manualImports)
     scope.launch {while(isActive){try{alerts.run()}catch(e:Exception){org.slf4j.LoggerFactory.getLogger("Alerts").warn("App alerts failed ({})",e.javaClass.simpleName)};delay(600000)}}
     scope.launch {while(isActive){try{if(backups.due())backups.create()}catch(e:Exception){org.slf4j.LoggerFactory.getLogger("Backups").warn("Scheduled backup failed ({})",e.javaClass.simpleName)};delay(60000)}}
     val server=embeddedServer(Netty,host="0.0.0.0",port=env["PORT"]?.toInt() ?: 8080) {
-        adminModule(store,coolify,bot,origin,origin.startsWith("https://"),listOf(coolifyToken,botToken),features,account,vault,screensDir)
+        adminModule(store,coolify,bot,origin,origin.startsWith("https://"),listOf(coolifyToken,botToken),features,account,vault,screensDir,coolifyUrl?.takeIf { coolifyRemote.configured },manualImports)
     }
     Runtime.getRuntime().addShutdownHook(Thread { scope.cancel();server.stop(1000,5000); http.close(); store.close() })
     server.start(wait=true)

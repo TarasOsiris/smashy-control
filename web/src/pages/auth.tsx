@@ -152,7 +152,16 @@ export function OwnerSetup({ token, onDone }: { token: string | null; onDone: (c
     const result = await api<{ codes?: string[] }>("/api/setup", { method: "POST", body: { token, username: d.get("username"), password: d.get("password") } })
     forgetToken("owner-setup"); onDone(result.codes ?? [])
   })
-  if (!token) return <Shell title="Owner setup required" description="Open the single-use owner setup link provided with your deployment to create your account."><span /></Shell>
+  if (!token) return (
+    <Shell title="Owner setup required" description="Open your single-use setup link to create the owner account.">
+      <div className="grid gap-3 text-sm text-muted-foreground">
+        <p>From the checkout where you started Docker Compose, run</p>
+        <code className="rounded-md bg-muted p-2.5 text-xs break-words text-foreground">docker compose exec -T app cat /data/owner-setup.url</code>
+        <p>Open the URL privately. It expires after 24 hours.</p>
+        <a className="underline underline-offset-4" href="https://github.com/TarasOsiris/smashy-control#owner-setup" target="_blank" rel="noopener noreferrer">Owner setup and expired links</a>
+      </div>
+    </Shell>
+  )
   return (
     <Shell title="Create your owner account" description="This setup link works once.">
       <form id="auth-form" method="post" className="grid gap-4" onSubmit={onSubmit}>

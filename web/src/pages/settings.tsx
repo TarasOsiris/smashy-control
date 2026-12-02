@@ -164,14 +164,15 @@ function EnrollmentKey({ enrollment }: { enrollment: Enrollment }) {
 
 function ConnectionsCard() {
   const projects = useProjects(), bot = useBot()
+  const { session } = useSession()
   const row = (label: string, ok: boolean, bad: string) => <div className="flex items-center justify-between text-sm"><span>{label}</span>{ok ? <Badge variant="secondary">Connected</Badge> : <Badge variant="destructive">{bad}</Badge>}</div>
   return (
     <Card>
       <CardHeader><CardTitle className="flex items-center gap-2"><Plug className="size-5" /> Connections</CardTitle></CardHeader>
       <CardContent className="grid gap-3">
-        {row("Coolify", !!projects.data && !projects.error, "Sync failed")}
+        {projects.data?.configured === false ? <div className="flex items-center justify-between text-sm"><span>Coolify</span><Badge variant="outline">Not configured</Badge></div> : row("Coolify", !!projects.data && !projects.error, "Sync failed")}
         {row("Table Tennis Bot", !!bot.data && !bot.error, "Unavailable")}
-        <Button asChild variant="outline" size="sm" className="justify-self-start"><a href="https://coolify.tleskiv.xyz" target="_blank" rel="noopener noreferrer">Open Coolify <ExternalLink /></a></Button>
+        {session.coolifyUrl && <Button asChild variant="outline" size="sm" className="justify-self-start"><a href={session.coolifyUrl} target="_blank" rel="noopener noreferrer">Open Coolify <ExternalLink /></a></Button>}
       </CardContent>
     </Card>
   )

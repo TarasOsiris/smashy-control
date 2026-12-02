@@ -160,14 +160,15 @@ def path_hints(files):
   elif low.endswith(('.swift','.xib','.storyboard','.plist','.xcstrings','.entitlements','.metal','.m','.h')) or '.xcodeproj/' in low:hints.add('apple')
   else:hints.add('other')
  return sorted(hints)
-def changes(state,now=None):
+def changes(state,now=None,container_cli=None):
  """Import default-branch commits of every repository linked to an app into its daily change log."""
+ container_cli=container_cli or cli
  now=time.time() if now is None else now
  if now-state.get('changes_at',0)<CHANGES_EVERY:return
  cursors=state.setdefault('changes_since',{});failed=[]
  cache={sha:value for sha,value in state.get('commit_hints',{}).items() if value[0]>now-14*86400};state['commit_hints']=cache
  fetches=0
- for repo in json.loads(cli('--app-repos'))['repos']:
+ for repo in json.loads(container_cli('--app-repos'))['repos']:
   if not re.fullmatch(r'[A-Za-z0-9_.-]{1,39}/[A-Za-z0-9_.-]{1,100}',repo):continue
   # Commits pushed late keep their original date, so look back past the previous run; the panel ignores known commits.
   since=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(cursors[repo]-CHANGES_OVERLAP if repo in cursors else now-CHANGES_BACKFILL))
@@ -181,7 +182,7 @@ def changes(state,now=None):
      try:cache[sha]=[now,path_hints(json.loads(gh('api','repos/'+repo+'/commits/'+sha,'--jq','[.files[].filename]')))]
      except (subprocess.CalledProcessError,subprocess.TimeoutExpired,ValueError):pass
     commit['hints']=cache.get(sha,[0,[]])[1]
-   cli('--changes-import',data=json.dumps({'repo':repo,'commits':commits}))
+   container_cli('--changes-import',data=json.dumps({'repo':repo,'commits':commits}))
    cursors[repo]=now
   except (subprocess.CalledProcessError,subprocess.TimeoutExpired,ValueError):failed.append(repo)
  state['changes_at']=now
@@ -321,12 +322,13 @@ def appcast_releases(url):
   link=next((l.strip() for l in (item.findtext(SPARKLE+'fullReleaseNotesLink'),item.findtext(SPARKLE+'releaseNotesLink'),attr.get('url')) if l and l.strip().startswith('https://')),'')
   items.append({'key':'direct:'+re.sub(r'[^A-Za-z0-9._-]','',build or version)[:80],'platform':'mac','store':'direct','track':channel,'version':version,'build':build,'status':'beta' if channel else 'published','at':at,'url':link,'notes':release_notes(item.findtext('description') or '')})
  return items
-def releases(state,now=None):
+def releases(state,now=None,container_cli=None):
  """Record App Store Connect, Google Play and appcast release state for every app with store IDs."""
+ container_cli=container_cli or cli
  now=time.time() if now is None else now
  if now-state.get('releases_at',0)<RELEASES_EVERY:return
  config=json.loads(STORES.read_text()) if STORES.exists() else {};failed=[];token=None
- for app in json.loads(cli('--app-stores'))['apps']:
+ for app in json.loads(container_cli('--app-stores'))['apps']:
   items=[]
   if (app.get('appcast') or '').startswith('https://'):
    try:items+=appcast_releases(app['appcast'])
@@ -338,7 +340,7 @@ def releases(state,now=None):
    try:
     token=token or play_token(config['play']);play=play_releases(token,app['playPackage']);date_play_releases(state,app,play,now);items+=play
    except (urllib.error.URLError,ValueError,KeyError,OSError):failed.append('Google Play '+app['playPackage'])
-  if items:cli('--releases-import',data=json.dumps({'app':app['id'],'releases':items}))
+  if items:container_cli('--releases-import',data=json.dumps({'app':app['id'],'releases':items}))
  state['releases_at']=now
  if failed:raise RuntimeError('Release import failed for '+', '.join(failed))
 ICONS_EVERY=86400
@@ -359,19 +361,20 @@ def icon_url(app):
   found=re.search(r'<meta property="og:image" content="(https://play-lh\.googleusercontent\.com/[^"]+)"',page)
   if found:return re.sub(r'=[^/=]*$','',found.group(1))+'=s160'
  return None
-def icons(state,now=None):
+def icons(state,now=None,container_cli=None):
  """Refresh every app's icon once a day."""
+ container_cli=container_cli or cli
  now=time.time() if now is None else now
  if now-state.get('icons_at',0)<ICONS_EVERY:return
  failed=[]
- for app in json.loads(cli('--app-stores'))['apps']:
+ for app in json.loads(container_cli('--app-stores'))['apps']:
   try:
    url=icon_url(app)
    if not url:continue
    data=download(url,150_000)
    kind='png' if data.startswith(b'\x89PNG') else 'jpeg' if data.startswith(b'\xff\xd8') else 'webp' if data[8:12]==b'WEBP' else None
    if not kind:raise ValueError('Not an image')
-   cli('--app-icon',data=json.dumps({'app':app['id'],'icon':'data:image/'+kind+';base64,'+base64.b64encode(data).decode()}))
+   container_cli('--app-icon',data=json.dumps({'app':app['id'],'icon':'data:image/'+kind+';base64,'+base64.b64encode(data).decode()}))
   except (urllib.error.URLError,ValueError,KeyError,OSError,subprocess.CalledProcessError):failed.append(str(app.get('id')))
  state['icons_at']=now
  if failed:raise RuntimeError('Icon refresh failed for apps '+', '.join(failed))
@@ -1301,7 +1304,36 @@ def backfill_command():
   state['portraits_at']=0
   temp=STATE/'state.tmp';temp.write_text(json.dumps(state));temp.chmod(0o600);temp.replace(path)
   print('Customer directory backfill complete: '+json.dumps(result),flush=True)
+
+def compose_sync_command():
+ """Sync app data for the Compose project in this checkout."""
+ def compose_cli(*args,data=None):
+  return run(['docker','compose','--project-directory',str(ROOT),'exec','-T','app','/app/bin/project-admin',*args],input=data,text=True)
+
+ directory=ROOT/'data'/'app-sync'
+ directory.mkdir(mode=0o700,parents=True,exist_ok=True)
+ with (directory/'lock').open('a') as lock:
+  try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+  except BlockingIOError:raise SystemExit('An app sync is already running.') from None
+  try:compose_cli('--app-repos')
+  except (OSError,subprocess.SubprocessError):
+   raise SystemExit('The Compose app is unavailable. Run docker compose up -d --wait and check Docker access.') from None
+  state_file=directory/'state.json'
+  state=json.loads(state_file.read_text()) if state_file.exists() else {}
+  failures=[]
+  for label,cadence,task in [('GitHub commits','changes_at',changes),('store releases','releases_at',releases),('store icons','icons_at',icons)]:
+   state.pop(cadence,None)
+   try:task(state,container_cli=compose_cli)
+   except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError):failures.append(label)
+  temp=state_file.with_suffix('.tmp')
+  temp.write_text(json.dumps(state));temp.chmod(0o600);temp.replace(state_file)
+ if failures:raise SystemExit('App sync could not refresh '+', '.join(failures)+'. Check linked sources and host credentials, then run it again.')
+ print('App sync complete. Refresh Apps in Smashy Control.')
+
 if __name__=='__main__':
+ if sys.argv[1:]==['sync-apps']:
+  compose_sync_command()
+  sys.exit(0)
  if not DEPLOY.get('service_uuid') or not DEPLOY.get('url'):
   raise SystemExit('Set service_uuid and url in deployment.json before running host maintenance.')
  if sys.argv[1:]==['ai-runner']:ai_runner()

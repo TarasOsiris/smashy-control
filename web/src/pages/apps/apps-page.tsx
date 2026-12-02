@@ -7,6 +7,7 @@ import { useSession } from "@/lib/session"
 import { cn } from "@/lib/utils"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
@@ -29,7 +30,8 @@ import { WebsiteTab } from "./website"
 import { useMemo } from "react"
 
 function StaleWarning({ data, error }: { data?: AppsData; error?: Error | null }) {
-  const late = staleImports(data?.imports)
+  const { session } = useSession()
+  const late = session.manualImports ? [] : staleImports(data?.imports)
   return (
     <>
       {error && data && <Alert variant="destructive" className="mb-4"><CircleAlert /><AlertDescription>Couldn’t refresh. Showing the last loaded log. {error.message}</AlertDescription></Alert>}
@@ -40,6 +42,21 @@ function StaleWarning({ data, error }: { data?: AppsData; error?: Error | null }
       )}
     </>
   )
+}
+
+function EmptyPortfolio() {
+  const { fullAccess } = useSession()
+  return <>
+    <PageHeader title="Apps" />
+    <Empty className="min-h-64 border">
+      <EmptyHeader>
+        <EmptyMedia variant="icon"><Package /></EmptyMedia>
+        <EmptyTitle>{fullAccess ? "Add your first app" : "No apps yet"}</EmptyTitle>
+        <EmptyDescription>{fullAccess ? "Start with a name and platform. Link a GitHub repository or store when you’re ready to import its history." : "Apps will appear here when an owner or administrator adds them."}</EmptyDescription>
+      </EmptyHeader>
+      {fullAccess && <EmptyContent><AppFormDialog trigger={<Button><Plus /> Add app</Button>} /></EmptyContent>}
+    </Empty>
+  </>
 }
 
 function useLogParams(keys: string[]) {
@@ -108,7 +125,7 @@ function LinkButton({ url, label, icon, text }: { url: string; label: string; ic
 }
 
 function AppDetail({ app, data }: { app: App; data: AppsData }) {
-  const { fullAccess } = useSession(), { params } = useRoute()
+  const { fullAccess, session } = useSession(), { params } = useRoute()
   const { platform, view, set } = useLogParams(app.platformKeys), ids = new Set([app.id]), analytics = useAnalytics().data
   // Everyone sees the log, versions and the testing queue; only the owner and admins see the app's customers.
   const asked = params.get("tab") ?? "log"
@@ -119,6 +136,8 @@ function AppDetail({ app, data }: { app: App; data: AppsData }) {
   const customers = useCustomers(app.id, fullAccess).data?.customers
   const paying = customers?.filter(isPaying).length
   const risk = useMemo(() => (customers?.length ? overview(customers) : undefined), [customers])
+  const hasSource = app.repos.length > 0 || app.ascId || app.playPackage || app.appcast
+  const hasHistory = data.changes.some((change) => change.appId === app.id) || data.releases.some((release) => release.appId === app.id)
   const actions = (
     <>
       {app.website && <LinkButton url={app.website} label="Website" icon={<Globe />} />}
@@ -138,6 +157,12 @@ function AppDetail({ app, data }: { app: App; data: AppsData }) {
   return (
     <>
       <PageHeader title={app.name} icon={<AppIcon app={app} className="size-11" />} actions={actions} />
+      {fullAccess && session.manualImports && hasSource && !hasHistory && (
+        <Alert className="mb-4"><FolderGit2 /><AlertDescription>
+          <span>Run <code>python3 scripts/maintenance.py sync-apps</code> on the Docker host to import commits and releases.</span>
+          <a className="underline underline-offset-4" href="https://github.com/TarasOsiris/smashy-control#import-app-data" target="_blank" rel="noopener noreferrer">App import setup</a>
+        </AlertDescription></Alert>
+      )}
       <KpiStrip app={app} data={data} analytics={analytics} ratings={ratings} extras={{ reviews: reviews?.reviews?.filter((r) => r.appId === app.id), risk, website }} />
       <Tabs value={tab} onValueChange={(t) => navigate(href("apps", { app: app.slug, tab: t === "log" ? undefined : t }))} className="gap-4">
         <TabsList variant="line" aria-label={`${app.name} sections`}>
@@ -172,7 +197,7 @@ export function AppsPage() {
   return (
     <>
       <StaleWarning data={query.data} error={query.error} />
-      {slug && !app ? <PageHeader title="App not found" actions={<Button asChild variant="outline"><a href="#apps">All apps</a></Button>} /> : app ? <AppDetail app={app} data={query.data} /> : <Dashboard data={query.data} />}
+      {slug && !app ? <PageHeader title="App not found" actions={<Button asChild variant="outline"><a href="#apps">All apps</a></Button>} /> : app ? <AppDetail app={app} data={query.data} /> : query.data.apps.length ? <Dashboard data={query.data} /> : <EmptyPortfolio />}
     </>
   )
 }

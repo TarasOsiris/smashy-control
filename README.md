@@ -1,10 +1,17 @@
 # Smashy Control
 
-Smashy Control is an open-source, self-hosted dashboard for app release tracking, customer and product analytics, and Coolify operations. The dashboard requires an account. It runs on Kotlin, Ktor, Java 21 and SQLite, with a React frontend served by the same process. Released under the [MIT License](LICENSE).
+Smashy Control is a self-hosted dashboard for people who ship apps and run services. See commits, releases, and testing notes across your apps, then connect the services you use for reviews, crash reports, revenue, and infrastructure monitoring. Your team signs in to your own instance.
+
+| Use it to | What you can do |
+| --- | --- |
+| Track what shipped | Read a timeline of GitHub commits and store releases, review testing notes, and mark changes as tested. |
+| Follow app health | Bring in reviews, usage, crash reports, purchases, and subscription activity from your connected services. |
+| Run infrastructure | Monitor Coolify resources, read logs, restart services, and review operations. Use the dedicated bot page if you run a compatible Table Tennis Bot. |
+| Manage access and backups | Invite teammates, enable authenticator-based sign-in, and download encrypted SQLite snapshots. |
 
 ## Quick start
 
-Install Docker with the Compose plugin, then run:
+You need Git, Docker, and the Docker Compose plugin. Clone the repository and start the dashboard:
 
 ```sh
 git clone https://github.com/TarasOsiris/smashy-control.git
@@ -12,297 +19,89 @@ cd smashy-control
 docker compose up -d --build --wait
 ```
 
-The first build downloads the dependencies and runs the frontend and backend tests. The dashboard listens at `http://localhost:8080`. Retrieve the one-time owner setup link into a private local file:
+The first build downloads dependencies and runs the frontend and backend tests. The dashboard listens at [http://localhost:8080](http://localhost:8080). Coolify, store accounts, and API keys are optional.
+
+### Owner setup
+
+From the checkout, retrieve the one-time setup link. Run this from a private terminal:
 
 ```sh
-umask 077
-docker compose exec -T app cat /data/owner-setup.url > owner-setup.url
+docker compose exec -T app cat /data/owner-setup.url
 ```
 
-Open the link from that file within 24 hours. Choose a username and a password of at least 14 characters, save the recovery codes and delete the local setup file. If the link expires, run `docker compose exec -T app /app/bin/project-admin --renew-setup` and retrieve it again.
+Open the full URL, create an owner account with a password of at least 14 characters, and save the recovery codes shown in Settings. The link works once and expires after 24 hours. You can issue a fresh link before creating the account:
 
-New installs start with an empty app portfolio. Add your first app under **Apps → Add app**. Coolify, the Table Tennis Bot, and Telegram alerts are optional. Copy [`.env.example`](.env.example) to `.env` to configure them or change the local port.
+```sh
+docker compose exec -T app /app/bin/project-admin --renew-setup
+docker compose exec -T app cat /data/owner-setup.url
+```
 
-## Deploy on a server
+### Add an app
 
-With Docker Compose, put an HTTPS reverse proxy on the same host and forward your dashboard domain to `127.0.0.1:8080`. Set `PUBLIC_URL` in `.env` to the exact HTTPS origin, without a path. This sets the owner and invite link origin and enables secure session cookies. Use the same port in `SMASHY_PORT` and the proxy upstream if you change it.
+Open **Apps → Add app**. Enter a name, choose at least one platform, and optionally link its GitHub repository. Expand **Stores, analytics and links** to add store IDs, a Sparkle appcast, or analytics settings. You can change these details later from the app page.
 
-In Coolify, add a Dockerfile application from this Git repository. Route the HTTPS domain to container port `8080`, set `PUBLIC_URL` to that origin and add persistent storage mounted at `/data` that is writable by UID and GID `10002`. Use `/healthz` for the health check. Retrieve the setup link from `/data/owner-setup.url` through the container terminal or the operator CLI.
+### Import app data
 
-| Environment variables | Purpose |
+For Docker Compose, run the on-demand import from the checkout with Python 3 on Linux, macOS, or WSL. To import commits, install the GitHub CLI and sign in with an account that can read the linked repositories:
+
+```sh
+gh auth login
+python3 scripts/maintenance.py sync-apps
+```
+
+Refresh **Apps** when the command finishes. The first GitHub import fetches the last three days of default-branch commits. The same command reads configured HTTPS appcasts, imports store releases when the host has store credentials, and fetches store icons. You can run it again whenever you want to refresh the data. For store credential setup, analytics, and scheduled imports, see the [operator guide](docs/operations.md#app-log-imports).
+
+## Run on a server
+
+### Docker Compose
+
+The default port is bound to host loopback. For remote access, use an HTTPS reverse proxy on the same host with `127.0.0.1:8080` as its upstream. Copy [`.env.example`](.env.example) to `.env` and set `PUBLIC_URL` to the browser-facing origin, such as `https://control.example.com`. The app uses this origin for setup and invite links and secure cookies.
+
+If port 8080 is taken, set `SMASHY_PORT` in `.env` and update the proxy upstream. For local HTTP, set `PUBLIC_URL` to match the new port as well, such as `http://localhost:8090`.
+
+### Coolify
+
+Create a Dockerfile application using this repository. Set the internal port to `8080`, route your HTTPS domain to it, and set `PUBLIC_URL` to the same origin. Mount persistent storage at `/data`, writable by UID and GID `10002`. The health endpoint is `/healthz`. Retrieve `/data/owner-setup.url` through the container terminal.
+
+### Optional connections
+
+| Settings | What they enable |
 | --- | --- |
-| `PUBLIC_URL` | Browser-facing origin, such as `https://control.example.com`. Defaults to `http://localhost:8080`. |
-| `SMASHY_PORT` | Host port in `compose.yaml`. Defaults to `8080`. Match this in `PUBLIC_URL` for local HTTP. |
-| `COOLIFY_API_URL`, `COOLIFY_API_TOKEN` | Enable Coolify resource monitoring and controls. Include `/api/v1` in the URL and use a dedicated token with `read`, `read:sensitive` and `deploy` permissions. |
-| `COOLIFY_DASHBOARD_URL`, `SELF_RESOURCE_UUID` | Add links to Coolify and protect the panel's own resource from stop and restart actions. Set the panel's resource UUID when connecting Coolify. |
-| `BOT_ADMIN_URL`, `BOT_ADMIN_TOKEN`, `BOT_RESOURCE_UUID` | Connect a compatible Table Tennis Bot and link its Coolify resource for logs. |
-| `ALERT_TELEGRAM_BOT_TOKEN`, `ALERT_TELEGRAM_CHAT_ID` | Send operational and app alerts to your Telegram chat. |
+| `COOLIFY_API_URL`, `COOLIFY_API_TOKEN` | Connect your Coolify resources. Include `/api/v1` in the API URL and use a dedicated token with `read`, `read:sensitive` and `deploy` permissions. |
+| `COOLIFY_DASHBOARD_URL`, `SELF_RESOURCE_UUID` | Link to your Coolify dashboard and protect the dashboard's own resource from stop and restart actions. Set the resource UUID when connecting Coolify. |
+| `BOT_ADMIN_URL`, `BOT_ADMIN_TOKEN`, `BOT_RESOURCE_UUID` | Connect the Table Tennis Bot's protected admin API and link it to its Coolify resource for logs. |
+| `ALERT_TELEGRAM_BOT_TOKEN`, `ALERT_TELEGRAM_CHAT_ID` | Send app and operations alerts to your Telegram chat. |
+| `APP_IMPORT_MODE` | Compose defaults to `manual`. Set `scheduled` only when the [operator timer](docs/operations.md#automatic-deployment-and-host-maintenance) is configured, so missing imports can be flagged. |
 
-The Compose `admin-data` volume holds the SQLite database, encryption key, screenshots and encrypted snapshots. Keep it when updating with `git pull --ff-only` followed by `docker compose up -d --build --wait`. Keep an independent copy of the recovery key. See [backups and offline restore](#encrypted-admin-backups-and-offline-restore) for details.
+Keep credentials in the host environment, in your deployment platform, or in an ignored local `.env` file.
 
-## Features
+## Update and back up
 
-- Purchase log: each day's payments, trials and subscription changes lead the day in a dedicated panel, ordered newest first, with event labels, aligned amounts and currencies, signed refunds, customer and store details, and expandable history. Platform and view filters apply to these panels.
-- Automatic Coolify project discovery, resource status, search across names/domains/notes, clearable group/status filters, sorting, list/grid views and pinned projects. Filtered views can be bookmarked or shared within the owner workspace; `/` or Ctrl/Cmd+K focuses project search.
-- Start, stop, restart, application redeploy and retained-image rollback, with explicit confirmation, duplicate request protection, persisted progress and history. Application deployments reconcile against Coolify job results; service restarts report observed health when Coolify provides no job result.
-- One-click container logs with text filtering, copying, Coolify redaction and an additional panel credential filter; metadata and logs are never returned directly from the raw Coolify API. Late log responses cannot overwrite a different project’s viewer.
-- Display names and private project notes persisted in SQLite, with save feedback and protection against closing unsaved drafts. Refreshing status keeps the project drawer and draft in place.
-- Project-specific modules: website, generic service and Table Tennis Bot, selected in the project drawer. Modules expose runtime health, error observations and operation history; the bot module opens its dedicated business administration page. The registry supports adding further project adapters without mounting their data.
-- Apps: a dashboard of every mobile and desktop app and its full log, separated by platform (iOS, Mac, Android, ...). Everything is imported automatically: each day shows every change (GitHub commits, typed as feature, fix, ASO, design, ... and tagged by platform, with author and AI co-author), grouped by app, with minor changes collapsed per type; any change can be marked, and changes show the screenshots agents attach to their commits. Production releases (App Store live, Play production) stand out, with how many people use the version, their share of the platform's users this week, each failure's rate next to the version before it (from PostHog), and its crash-free users and new issues (from Sentry); other App Store, TestFlight and Google Play events are merged per version and status. Days when a failure suddenly hit many more people than usual head their day with where it happened, and new crashes and errors that hit at least five people appear when Sentry first saw them. App pages show live, next and TestFlight builds per platform.
-- Apps overview (home page): "Needs attention" leads with what needs the owner across apps, worst first: crashes and errors new this week or escalating that hit at least five people, live versions under 98% crash-free, customers about to stop paying with the monthly revenue at stake (owner and admins), next versions the store waits on the owner for (preparing for submission three days or more with a test build ready, approved and waiting for release, rejected), a week without revenue after one with some, recurring revenue down 20% or more in 30 days, and one- and two-star reviews of the last 14 days without a reply. Below it, one row per app with its live versions, recurring revenue and revenue over seven days (with trend lines), subscriptions, weekly users, rating, its lowest crash-free rate, new Sentry issues, changes to test and (owner and admins) customers at risk, and the totals across apps; `/api/customers/summary` sends the browser those counts rather than every portrait.
-- App pages lead with headline figures (recurring revenue and subscriptions with 60-day trend lines when the purchases import carries them, the last seven days' revenue and new subscribers against the seven before, people active in the last seven days per platform with a 30-day trend, the App Store rating and the average of Google Play reviews (the Play API gives no store rating), crash-free users of each live version colored against 99.5% and 98%, new Sentry issues this week linking to them, and for the owner customers at risk linking to that filter). A change is a percentage only when the earlier figure is at least $100 (or 10 for counts); otherwise the plain difference shows, so $90 → $0 reads "−$90", not "−100%"; the weekly Telegram digest and Claude follow the same rule. The pages have Log, Versions, Testing and Reviews tabs for everyone (the Reviews tab counts one- and two-star reviews of the last 30 days). Versions lists each platform's versions newest first; the live one stands out (highlighted card, where it is live, since when and the build that shipped), newer ones are marked Next and older ones dimmed (a higher version with no store activity in the month before the live release appeared, like a build number once used as the version or an old rejected submission, counts as older and is listed last, unless it is still being prepared, reviewed or rolled out); the next version carries a release checklist (a test build, its changes checked, release notes in the store entry, and the store state with how long it has been in it); each shows where it stands in every store, its store history, release health and the commits made between the previous version's first build and its own (matched by commit time). Testing lists every change with something to check (a "How to test" guide with steps, or a change type people can try) made since each platform's production release, measured from the build that shipped (the newest TestFlight or direct-download build of the live version, or the first sighting of the Google Play production build), checked ones included with a progress count, grouped by the first build made after each commit, with platform and build filters, a Hide checked switch, the guide and a Mark checked toggle, and Mark all checked per build. Changes with a testing guide lead each build; in a build of more than six changes the ones without a guide fold away. A platform never released counts the last 90 days. Platform chips and filters carry the platform's icon.
-- Reviews: the latest App Store rating per platform (storefronts combined, with the current version's rating) and every App Store and Google Play review of the last six months, filterable by stars, with the country or language, the platform and app version where available, and whether a reply was posted. The owner and admins can have Codex draft a reply in the reviewer's language from the review, the app's recent fixes and features and its latest release notes (it mentions a fix only when one shipped and keeps to Google Play's 350 characters); they edit it, copy it and post it in App Store Connect or the Play Console, since the panel holds no store credentials. The host's AI runner writes drafts like customer analyses. Release health adds paywall-to-purchase conversion per version (people who started a trial or bought, of those who saw the paywall) next to the version before it, better or worse by the same test as failures. The Customers tab shows Apple Ads spend per campaign and keyword next to the trials, payers and revenue of the customers those ads brought, with cost per trial and per payer, once Apple Ads credentials are configured.
-- Customers (owner and admin members): each app page has a Customers tab with every RevenueCat customer, including people who only use free features, linked across RevenueCat, PostHog and Sentry by RevenueCat ID. The tab leads with paying customers, revenue, active subscribers, who used the app this week, who came from ads and who hit an error, with where customers came from, their countries and plans, then the way from first open to renewal over 90 days (PostHog: people, paywall views, trials or purchases; RevenueCat: new customers, trials, trial conversions, new paid subscriptions, renewals (counted on the server, since the log's customer event feed stops at 4,000 events); Apple Ads: spend, trials and payers it brought, what they paid and the return on ad spend); platform badges distinguish iOS, Android and Mac in customer rows, portraits, sessions and crashes; platform filters use the most recent observed OS (Mac Catalyst and iPadOS are grouped with Mac and iOS respectively), keep unknowns explicit, scope summaries and counts, and stay in copied URLs; the list filters by paying, non-paying (free users, unpaid trials, grants and lapsed subscribers), at risk (renewal turned off while access runs, a failing payment or a cancelled trial, soonest end first unless another order is picked, with what each plan is worth a month), trials and lapsed, each button counting the customers it holds; sorts by spend, last activity, use over 30 days, age, errors or when access renews or ends, either way round, from a menu, a reverse button or the Spent, Last 30 days and Last active column headings (customers without the figure stay last); finds customers by every word of a name, email, ID, country, plan or version, with the search narrowing every group's count and pointing to matches outside the chosen group; shows how many customers the view holds and what they spent, with Clear filters; and lists 50 customers at a time with Show more and Show all. Each customer's portrait shows their status and next renewal, what they paid, attribution (Apple Search Ads campaign, ad group and keyword), device, location and versions, a 30/90/180-day activity chart with payments and crashes marked, a journey of payments, app sessions (screens and actions in order, failures marked) and errors, what they do most, the Sentry issues they hit, and every app setting, RevenueCat attribute and PostHog property, with links to the customer in RevenueCat, PostHog and Sentry. Customer rows in the log open the portrait.
-- Bot statistics, seven-day usage, pending profile claims with approve/reject, feedback replies with review before sending, verified player links with unlink confirmation, popular players, readiness and downloadable bot SQLite backups.
-- Monitoring: minute-by-minute Coolify runtime health, website uptime of every public resource URL checked every two minutes (status, response time, TLS certificate expiry), seven days of host CPU/memory/disk history, deduplicated error-line observations, incidents and Telegram operator alerts, plus Telegram alerts for app events (new crashes, unusual failure days, store releases, stopped imports, refunds) and a weekly digest of every app.
-- Encrypted admin database snapshots, scheduled retention, isolated restore rehearsals, downloads and private GitHub off-server copies.
-- Automatic deployments of tested main-branch GitHub releases, source/checksum verification, local and HTTPS health checks, and automatic fallback to the previous image.
-- Navigation keeps the app log (home page, with each app and its store icon in the sidebar) separate from Coolify infrastructure (overview, projects, operations, monitoring, backups) and bot administration.
-- Claude connector: a remote MCP server at `/mcp` lets Claude (claude.ai, Desktop, mobile and Claude Code) read the app log, customers and server through 23 tools (and, only with the separate Actions permission, restart projects and answer bot users), after the owner or a member approves the connection in the panel (app-log members share only the app log). See [Claude (MCP)](#claude-mcp).
-- Light and dark themes: every color is a theme token in `app.css`; the page follows the system setting until the topbar switch picks System, Light or Dark. `theme.js` applies a saved choice before first paint (an external script, so the strict CSP stays intact).
-- Responsive mobile project cards, larger touch controls, keyboard-accessible navigation and dialogs, visible connection errors, and retained last-known data when a service cannot refresh. Stale claims cannot be decided until the bot reconnects.
-- Single owner account, PBKDF2 password hashing, hashed session tokens, 12-hour sessions, global verification throttling, strict origin checks, CSRF protection and an audit trail. Optional TOTP two-factor sign-in with replay protection, one-use recovery codes and password recovery. Password managers (1Password, iCloud Keychain, Chrome) fill every sign-in step on desktop and phones: standard `autocomplete` fields, the authenticator code on its own step (a filled six-digit code signs in at once, with the username kept for the password manager), invites that show the invited email as the username to save, authenticator setup by QR code, `otpauth://` link or copyable key, and `/.well-known/change-password` opening the password form.
+From the same Compose checkout, pull the current code and rebuild:
 
-Domains, environment variables, new resource configuration and management of the panel itself remain available through each resource's Coolify link. The panel's runtime token has `read`, `read:sensitive` and `deploy` permissions, without `write`, `delete` or `root`. No Docker socket or bot database is mounted.
+```sh
+git pull --ff-only
+docker compose up -d --build --wait
+```
 
-## Development and checks
+The `admin-data` volume holds apps, accounts, screenshots, the encryption key, and snapshots. Keep this volume across updates. Use `docker compose down` to stop the deployment while keeping its data. Adding `--volumes` deletes the data volume.
+
+Before an update, you can create and download an encrypted snapshot from **Backups**. Keep a separate copy of the recovery key from **Settings → Security**. See [backup and restore](docs/operations.md#encrypted-admin-backups-and-offline-restore) for retention, offline recovery, and private off-server copies.
+
+The [releases page](https://github.com/TarasOsiris/smashy-control/releases) lists tested container builds and their checksums for the operator deployment workflow.
+
+## Develop and contribute
+
+The server uses Kotlin, Ktor, Java 21 and SQLite. The React and TypeScript frontend is bundled into the server. With Node.js 24, Java 21, and Python 3 installed, run:
 
 ```sh
 npm --prefix web ci
-npm --prefix web test          # Vitest + Testing Library
-npm --prefix web run build     # typecheck, then bundle into src/main/resources/web
+npm --prefix web test
+npm --prefix web run build
+./gradlew test
 python3 -m unittest discover -s tests -p 'test_*.py'
-./gradlew test installDist
 ```
 
-The UI lives in `web/`: shadcn/ui components in `web/src/components/ui`, pages in `web/src/pages`, the app-log logic as pure functions in `web/src/lib/applog.ts`. Navigation uses hash routes (`#apps?app=…`, `#projects?open=…`), so single-use `#setup=` and `#invite=` links keep working and are removed from the address bar on load. The build writes fixed asset names under `/assets`, which Ktor serves with the strict CSP (`script-src 'self'; style-src 'self'`): libraries that inject `<style>` tags are avoided (toasts use Radix Toast rather than Sonner), and the scroll lock Radix dialogs would inject is applied from `body[data-scroll-locked]` in `index.css`. `src/main/resources/web/` is generated and ignored by Git; the Docker build produces it before the Kotlin tests.
+To run the server directly after building the UI, use `./gradlew run`. It uses `http://localhost:8080` and stores its database in `data/admin.db` by default.
 
-The UI tests (Vitest, jsdom, Testing Library) cover sign-in with a separate two-factor step (autocomplete hints, auto-submitted codes, recovery codes, going back), owner setup and member invite links (the invited email as username, expired invites), the change-password landing, the app log (platform and view filters, the day timeline with merged release steps and milestones, customer events with RevenueCat links and history, the Customers tab (overview, filters, search counts, sorting either way from the menu or column headings, paging, a portrait with activity chart, journey, plans, attribution, errors and links), release health and unusual days from PostHog, crash-free releases and new issues from Sentry, testing guides, commit screenshots and their viewer, marks with CSRF and request IDs, collapsed minor changes, stale-import warnings), app-log members seeing only the app log, admin members seeing everything but the owner account, view state (customer filters, project view, log tab and filter) kept in the URL, connecting Claude (consent with chosen scopes, sign-in first, loopback warning, expired requests, connections in Settings), the separate incident, app alert and weekly digest switches on Monitoring, project filters from the URL, confirmed project actions with idempotency keys, unsaved-notes protection, escaped bot feedback, confirmed claim decisions, authenticator setup, the command menu and the theme switch.
-
-Run `./gradlew run` after building the frontend. The local origin defaults to `http://localhost:8080` and `DATABASE_PATH` to `data/admin.db`. Pass optional integrations as environment variables. Use HTTPS for network deployments.
-
-## App log imports
-
-The panel never holds GitHub or store credentials. The host maintenance timer collects both and hands them to the container CLI:
-
-- **Commits** (every 10 minutes): default-branch commits of every repository linked to an app, via the operator `gh` login. The first import reaches back three days; later runs overlap three days so late pushes are caught, and known commits are ignored. Each commit's changed paths are reduced to platform hints (`androidApp`, `iosApp`, `commonMain`, Swift, `Mac` paths, ...) that the panel combines with the title and repository name to tag iOS, Mac and Android. Each commit is typed from its title (feature, fix, ASO, design, performance, localization, monetization, marketing, tooling, tests, docs, version, refactor, revert); types are derived when read, so classifier changes apply to past commits too.
-- **Releases** (every 15 minutes): App Store versions and the latest 50 TestFlight builds through the App Store Connect API, the current release on every Google Play track through a read-only edit that is always discarded, and direct-download Mac releases from an app's Sparkle appcast (publish date, version, build and release notes; Screenshot Bro's is seeded). Release notes also come from Google Play tracks and, for App Store versions still on their way (being prepared, in review or approved), from their "What's New" (US English first, then any English, then the first written; one request per such version); the panel keeps notes it has read when a later import didn't read them, and clears them when the store has none any more. A release seen for the first time and every later status change become log events. App Store and TestFlight events keep Apple's dates (App Store Connect has no release date, so a live version's release is dated from the public App Store lookup per platform, and later releases from when the timer sees them go live); Play gives no dates, so Play releases are dated when first seen.
-
-Store access is configured on the host in `~/.config/smashy-control/stores.json` (mode `0600`), which only points at the existing key files:
-
-```json
-{"asc":{"key_path":"~/.secrets/app-stores/AuthKey_XXXXXXXXXX.p8","key_id":"XXXXXXXXXX","issuer_id":"…"},
- "play":{"service_account_path":"~/.secrets/app-stores/google-play-service-account.json"}}
-```
-
-- **Purchases** (hourly): daily revenue, paid transactions, new paid subscriptions, trials, refunds and expired subscriptions (`churn`) from the RevenueCat Charts API, plus one daily snapshot of subscriptions set to cancel. Subscription metrics come from the same import: MRR (`mrr`), active paid subscriptions (`actives`) and active trials (`trials`) are each day's snapshot, so a week or month takes its last day's value, never a sum; trial conversions and completed trials (`trial_conversion_rate`) count the trials that started that day, so recent days fill in as their trials end; new customers (`customers_new`) are people first seen that day. `/api/purchases` returns them per day as `mrr`, `actives`, `activeTrials`, `trialConversions`, `completedTrials` and `newCustomers`, null for days imported before they existed. RevenueCat has no daily cancellation chart, so cancellations (auto-renew turned off) are estimated per day as the change in that snapshot plus that day's expirations, from the second snapshot day on. Figures come for every app with a key at `~/.secrets/project-admin/revenuecat-<app slug>.secret` (a v2 secret key scoped to that app's project). The first import reaches back 60 days; later runs refresh the last 14 so incomplete days settle. RevenueCat figures are cross-platform, so purchase rows appear under All platforms.
-- **Customers** (every 30 minutes): what happened to each RevenueCat customer. Audience previews list the customers who are active, trialing, in a billing retry or grace period, or expired (at most 50 per query, so a larger group is also read in other sort orders; new buyers are always among the most recently seen or first seen). Family Sharing ownership is retained in activity and customer plans; shared access has its own event labels and is not counted as an unpaid trial. For each, the customer's App Store and Play subscriptions and their transactions become events: trial started, new subscriber or converted trial, renewals, the subscription or trial ending (all dated by RevenueCat), and one-time purchases and refunds. Turning auto-renew off or back on and billing problems carry no date in RevenueCat, so the import dates them when it first notices them (shown as approximate); a project's first import records history without inventing those dates. The host remembers each subscription's last state in its state file, so only changed subscriptions are read again. Sandbox and promotional subscriptions are skipped. Each event links to the customer in the RevenueCat dashboard and opens that customer's known history.
-- **Analytics** (hourly): PostHog usage for every app with a PostHog project of the same name (Captions Bro is project "Captions Bro"), read with the personal API key at `~/.secrets/project-admin/posthog-personal-api-key.secret` through HogQL queries. For the last 90 days, per platform (`$os`) and app version (`$app_version`): the people using it, the people this week, and per failure event its count and the people it happened to. Failure events are the apps' `*_failed` and `*_timed_out` events (and `$exception`); `X_started` counts attempts of `X_failed`. Per day, each failure's events and people by platform and version, and the active people per platform. The first import reaches back 90 days; later runs refresh the last 3. Conversions use the same format: the paywall and purchase events the apps send are counted per version and per day like failures, and two derived events count people once however the app names its events: `$paywall`, the people who saw a paywall, and `$purchase`, the people who started a trial or bought (per version, and per day and platform under an empty version, next to `$active`). The event set, read from each project's PostHog events in November 2026:
-
-  | App | Saw the paywall (`$paywall`) | Started a trial or bought (`$purchase`) |
-  | --- | --- | --- |
-  | Captions Bro | `paywall_viewed` | `purchase_completed` (its `is_trial` property marks trial starts) |
-  | Screenshot Bro | `paywall_shown` | `purchase_completed` |
-  | Checklist Routines | `paywall_shown` | `paywall_purchased` |
-  | Tennis Tracker | `paywall_shown` | `pro_purchased` |
-
-  Table Tennis Tracker has no PostHog project of its name. A new app that sends one of these names is counted without changes; other names go in `PAYWALL_EVENTS` and `PURCHASE_EVENTS` in `scripts/maintenance.py`. Release health and unusual days only read failure events, so conversions never show as failures.
-- **Customer portraits** (hourly, after the customer import): reads the complete paginated RevenueCat customer directory, including users who have never started a trial or bought anything. Up to 40 newly discovered customers per app are checked each run, most recently seen first; only after their production subscriptions and purchases are read are they classified as free, in a trial, subscribed, lapsed or a one-time buyer. The Customers tab and `list_customers` report discovered and pending counts while this backfill runs. For an initial or interrupted import, run `python3 ~/.local/lib/smashy-control/scripts/maintenance.py customer-backfill`: this completes the full directory with production billing summaries, using ten workers with a shared six-request-per-second limit per RevenueCat project. It imports and checkpoints every 20 customers, resumes committed batches after interruption, and preserves existing PostHog and Sentry data. Name, email, aliases and activity details are enriched by subsequent hourly portrait imports; billing summaries are marked for that enrichment. Status and spend from the billing import take priority, and a free customer who converts is refreshed immediately. The existing 5,000-customer per-app limit is checked before anything is imported, so an oversized directory fails instead of pruning people using a partial list. For each imported customer, their RevenueCat details (last seen, platform and version, active entitlements, attributes such as Apple Search Ads attribution, other IDs, every production subscription and one-time purchase), eligible for refresh after 6 hours (up to 40 of the oldest per run), or read immediately when their billing status or spend changes, and cached on the host in `~/.local/state/smashy-control/portraits.json`; their PostHog activity over 180 days (activity and error enrichment rotates through at most 100 customers per app per run, oldest checked first and recently seen first on the initial pass; other customers keep their stored details, keeping the complete directory within the host maintenance timeout; queried in batches of 50 customers to keep event trails within query result limits; people are found by their RevenueCat ID as `distinct_id`, as Captions Bro identifies them, or by the `rc_user_id` person property, as Screenshot Bro records it; a customer on several devices is one person): first and last seen, events, active days, sessions, versions, device, person properties, events per day, their 40 most frequent events and their latest 400 events with each event's own properties; and the Sentry errors they hit in 90 days (events whose user ID or `rc_user_id` tag is the RevenueCat ID), per issue and day. The name, email and phone number an app gives RevenueCat (`$displayName`, `$email`, `$phoneNumber`) are kept so the Customers tab and Claude can say who a customer is; they never appear in the app log, which members see. Advertising and device IDs, push tokens, IP addresses, precise location (coordinates, postal codes) and any contact details in PostHog properties or events are dropped on the host; properties that every kind of event carries and opaque IDs are left out of the event trail. Apps that keep their own installation IDs (Screenshot Bro, Tennis Tracker, Table Tennis Tracker and Checklist Routines) link through the `rc_user_id` PostHog person property and Sentry tag; Captions Bro uses the RevenueCat ID as its analytics and Sentry user ID. Customer activity records whether its PostHog lookup has completed: billing-only profiles show pending enrichment, while a completed lookup without events says no events matched; billing-only updates preserve this check time. Only errors reported with one of these fields can be matched: older unlinked reports stay unmatched. Zero matching errors is shown as no matched errors in the last 90 days, rather than evidence that an app is missing the ID.
-- **Crashes** (hourly): Sentry figures for every app linked to Sentry projects in its Edit dialog (the seeded apps are linked to their projects once), read with a read-only internal integration token at `~/.secrets/project-admin/sentry-read.secret` (Read on Project, Issue & Event, Organization and Release in the `nineva-studios` organization). Per release over 90 days: sessions, people, crash-free users and sessions, and the issues it introduced; releases are named `package@version+build`, and several projects reporting the same version add up. Errors and crashes first seen in the last 90 days that hit at least two people, with the release they first appeared in (read once per issue). Issues found in a project's first three days predate Sentry rather than a release and are left out. A project's platform decides the log platform, so a project that receives both iPhone and Mac reports counts as its own platform.
-- **Reviews and ratings** (every 6 hours): App Store customer reviews through the App Store Connect API (the newest 1000: stars, title, text, territory and whether a developer response exists, with platform and app version matched through version-specific review lists; unmatched details display as unavailable) and Google Play reviews through the Play Developer API (stars, text, app version, reviewer language and whether a developer reply exists). Play lists only reviews with text written or edited in the last week, so the panel keeps every review as it was last seen; reviews upsert by store and review ID. Reviewer names are never imported. Ratings come from the public App Store lookup, which gives an average and count overall and for the current version per storefront: the import keeps one snapshot a day per app, platform (iPhone and iPad, Mac) and storefront (US, Ukraine, UK, Germany). Google Play offers no rating summary through its API. `GET /api/reviews?app=<id>` (members too) returns the last 180 days of reviews newest first, the rating snapshots of those days, and per app and platform a `summary` of the latest day with the storefronts' counts added up and averages weighted by them.
-- **Apple Ads** (every 6 hours, off until configured): spend from the Apple Ads Campaign Management API v5. The import runs once `~/.config/smashy-control/apple-ads.json` exists (mode `0600`; the import refuses a file others can read):
-
-  ```json
-  {"client_id":"SEARCHADS.…","team_id":"SEARCHADS.…","key_id":"…","private_key_path":"~/.secrets/apple-ads/private-key.pem","org_id":"…"}
-  ```
-
-  The host signs an ES256 client secret with the API user's private key (issuer the team ID, subject the client ID, audience `https://appleid.apple.com`), exchanges it at `https://appleid.apple.com/auth/oauth2/token` for a one-hour token (client credentials, scope `searchadsorg`) and reads, with `X-AP-Context: orgId=…`, the daily campaign report and, per campaign of a known app, its ad group and keyword reports (UTC days, 1000 rows a page): the last 30 days on the first import, then the last 7. A campaign belongs to the app whose App Store ID is its `adamId`. Per app and day the panel stores each campaign, ad group and keyword with its spend and currency, impressions, taps, tap-through installs (`installs`) and all installs (`totalInstalls`); each import replaces its window, so a keyword that stopped spending disappears rather than keeping old figures. `GET /api/ads?app=<id>` (owner only) returns the campaign days of the last 180 days and, per campaign, ad group and keyword, totals joined with the app's customers: RevenueCat's Apple Search Ads attributes (`$campaign`, `$adGroup`, `$keyword`, names) or the PostHog person properties `asa_campaign_id`, `asa_ad_group_id`, `asa_keyword_id` (IDs) attribute a customer, counted only when first seen since the first imported ad day. Trials are customers who started one, paying customers spent money, revenue adds up their RevenueCat spend (USD), and cost per trial and per paying customer divide the spend by them. There are no Apple Ads credentials yet: the token and report calls are tested against Apple's documented shapes with mocked HTTP, not against Apple.
-- **Website analytics (GA4)** (hourly): Google Analytics 4 traffic for each app's landing page via the GA4 Data API v1beta (`batchRunReports`). Reuses the Google Play service account from `~/.config/smashy-control/stores.json` by default, or reads a separate key from `~/.config/smashy-control/ga.json` (`{"service_account_path":"…"}`, mode `0600`). Apps can specify their numeric GA4 property ID in Edit app, or enable the GA4 Admin API so the host automatically matches GA4 web streams to each app's `website` hostname (saving the discovered property ID on import). Imports 7d / prior-7d / 30d / 90d deduplicated summaries, 90 days of daily traffic, and 30d/90d breakdowns of channels, source/medium, top pages, countries, devices and outbound clicks (including App Store, Google Play and direct download links). Available on each app's **Website** tab, KPI strip, the portfolio overview, the Customers funnel, and the `get_website_analytics` MCP tool. Run `python3 scripts/maintenance.py website-sync` to trigger an immediate sync.
-- **Icons** (daily): each app's icon from its public App Store listing (iTunes lookup), or its Google Play listing when there is no App Store ID, stored as a small data URI because the CSP allows only `data:` images.
-
-Each import records when it last reached the panel; the Apps page warns when commits (30 minutes), store releases (45 minutes), purchases, analytics, Sentry issues or customer portraits (3 hours) stop arriving.
-
-### App health from PostHog
-
-Rates count people, not events, so one person retrying a failing export twenty times counts once. A failure's rate on a version is the share of the people who started that action (`X_started`) who also hit `X_failed`, or the share of everyone on the version when the app records no attempts. Rates appear once 20 people are behind them, and a release is called better or worse than the version before it only when the change is large (three points and half again, or down by 40%) and a two-proportion z-test reaches 2 with at least three people affected. An unusual day needs at least five people hit by a failure, two and a half times the median of the 14 days before, and twice that period's share of active people, after a week of history. Days are UTC, like PostHog's. Both link to the matching query in PostHog.
-
-Sentry adds crash-free users to the release card next to the version before it (once 20 people are behind the rate, with the same better or worse rule on the people who crashed) and the number of new issues, linked to them in Sentry. Errors and crashes (unhandled, fatal or error level) that hit at least five people get a row at the time Sentry first saw them, with the release they appeared in, the people and events so far, and whether they are resolved or escalating.
-
-Without the store configuration file, store release imports are skipped. Signing uses the host's `python3-jwt` and `python3-cryptography`. Each app stores its App Store app ID (the number in its App Store link) and Google Play package; edit them in the app's Edit dialog. Container commands: `--app-repos`, `--changes-import` (JSON stdin), `--app-stores`, `--releases-import` (JSON stdin), `--app-icon` (JSON stdin), `--purchases-import` (JSON stdin), `--customers-import` (JSON stdin), `--analytics-import` (JSON stdin), `--sentry-import` (JSON stdin), `--portraits-import` (JSON stdin), `--reviews-import` (JSON stdin), `--ads-import` (JSON stdin).
-
-## Testing guides in commits
-
-Commits in the app repositories end with a `How to test:` section (`Where:` lines with the path to the screen per platform, an optional `Setup:`, numbered steps and `Expect:` lines, or `How to test: nothing to test — reason`). The app log shows it under the change as a testing guide, with the description above it. The convention is written into each app repository's `CLAUDE.md` so every machine and agent that commits there follows it.
-
-### Screenshots on commits
-
-After committing a change someone can see, an agent attaches what it looks like from the app repository, on this host or any machine set up for it:
-
-```sh
-smashy-screenshots -c "Paywall after tapping Upgrade" paywall.png settings.png
-```
-
-The repository comes from the checkout's GitHub `origin` and the commit from `HEAD` (`--repo owner/name` and `--commit SHA` override them); each `-c` caption belongs to the file after it. Attaching again replaces the commit's earlier screenshots unless `--append` is given; `--remove` deletes them. They may be attached before the commit is pushed and appear once the commit is imported. The log shows them as thumbnails under the change; each opens full size, with the arrow keys or buttons moving between them. Owners and members both see them.
-
-`smashy-screenshots --check` confirms the panel is reachable and the machine's token works, without sending anything.
-
-The script (`scripts/attach-screenshots.py`, linked as `~/.local/bin/smashy-screenshots` by `scripts/install-maintenance.sh`) checks each file is a PNG or JPEG of at most 16 MB and passes it to the container CLI on standard input (`--change-screen '{"repo","sha","caption","replace"}'`, `--change-screens-remove '{"repo","sha"}'`), like every other host import. The panel accepts only repositories linked to an app and at most eight images per commit, decodes each image (at most 50 megapixels) and re-encodes it as a JPEG of at most 1600 px plus a 360 px thumbnail, which drops metadata and anything that is not a plain image. Files live in `/data/screens` under random names, served only to signed-in accounts with private caching. They are **not** in the encrypted backups, and are deleted after 30 days (the server prunes hourly and never shows older ones; a restored database drops rows whose files are gone and files no row names).
-
-Other machines (the Macs the apps are built on) send the same images to the panel's API instead: `POST /agent/screens?repo=&sha=&caption=&replace=1` with the image as the body, `DELETE /agent/screens?repo=&sha=` and `GET /agent/screens/check`, each with `Authorization: Bearer <screenshot token>`. A screenshot token belongs to one machine, can only attach and remove commit screenshots, is stored as a SHA-256 hash and is audited as `screens:<machine>`; these routes take no session cookie, origin or CSRF token. The script uses the API when `~/.config/smashy-control/screens.json` (`{"url","token"}`, mode `0600`) exists, and sends its own user agent because Cloudflare refuses Python's. Set a machine up from this host with
-
-```sh
-scripts/install-screens-client.sh macbook-air
-```
-
-which creates the machine's token in the container (replacing an earlier one of that name), copies the script to `~/.local/lib/smashy-control/scripts` with the `~/.local/bin/smashy-screenshots` link, writes the token file over ssh without printing it, puts `~/.local/bin` on the PATH of non-interactive shells (`~/.zshenv`, `~/.profile`) and runs `--check`. Run it again after the script changes. Container commands: `--screens-token NAME` (prints a new token), `--screens-tokens` (names, created and last used) and `--screens-token-revoke NAME`.
-
-## Coolify operator scripts
-
-For the operator-managed setup with a prebuilt local image and existing Coolify and bot networks, copy [`deployment.example.json`](deployment.example.json) to `deployment.json` and fill in the service settings. Leave `service_uuid` empty for a new service.
-
-```sh
-docker build --build-arg GIT_COMMIT="$(git rev-parse HEAD)" -t project-admin:local .
-python3 scripts/deploy.py --start
-```
-
-The Docker build runs the UI and backend tests before producing the nonroot Java 21 image. `scripts/deploy.py` reads the operator's existing Coolify token from `~/.secrets/app-stores/coolify-api-token.txt` and the dedicated runtime credentials (Coolify, table tennis bot admin, alert bot token and chat) from `~/.secrets/project-admin/`. It never prints them. The service UUID and domain are recorded in `deployment.json` immediately after registration; subsequent runs update that exact service. The local image uses `pull_policy: never`.
-
-The service joins the existing `coolify` and table tennis bot networks. Coolify manages HTTPS routing to port 8080. A named volume holds `/data/admin.db`, its WAL files, `/data/vault.key`, encrypted snapshots and the owner setup link. Keep it across redeployments. SQLite uses WAL and a busy timeout. The built-in backup manager takes a consistent `VACUUM INTO` snapshot; do not copy just the live `.db` file while the server is writing.
-
-## Members
-
-Besides the single owner, invited members sign in with their email and one of two roles:
-
-- `admin`: everything the owner sees and does (apps, customers and their AI analyses, Apple Ads, Coolify projects and their actions and logs, the bot, operations, monitoring, backups, Claude connections), except the owner's own account: the owner's password, two-factor, recovery codes and the backup recovery key answer 403, and Settings shows only the connections. Their actions are audited as `member:<email>` instead of the owner.
-- `apps`: the Apps pages (log, releases, purchases, reviews) and marking changes. Every other API answers 403, and their customer rows link to RevenueCat instead of a portrait.
-
-The server enforces the role per request, and a role change applies to the member's next request, their open sessions and Claude connections included. Owner password, two-factor and recovery events sign out every session, members included.
-
-```sh
-docker exec project-admin-<service-uuid> /app/bin/project-admin --invite-member partner@example.com admin
-docker cp project-admin-<service-uuid>:/data/member-invite.url ~/.secrets/project-admin/member-invite.url
-docker exec project-admin-<service-uuid> /app/bin/project-admin --member-role partner@example.com admin
-```
-
-The role defaults to `apps`. The link is single-use and expires in 24 hours; the member chooses a password of at least 14 characters and signs in with their email. Inviting the same address again resets their password and signs them out; `--member-role EMAIL apps|admin` changes the role without either. `--members` lists members and `--remove-member EMAIL` removes one and ends their sessions.
-
-## Links
-
-Everything that decides what a page shows is in the address, so a copied link opens the same view: the page, app and tab, the log's platform and view, the Versions and Testing platform, the Reviews rating filter, the Customers filter, sort and search, the open customer and their activity range, the Apple Ads grouping, the project filters, list or grid view, the open project with its tab, container and log filter, and the bot tab. Changing a filter replaces the address rather than adding history; switching pages or tabs adds history.
-
-## Claude (MCP)
-
-`https://control.example.com/mcp` is a remote MCP server (Streamable HTTP, stateless JSON responses, protocol 2025-03-26 to 2025-11-25). Add it in Claude under Settings › Connectors › Add custom connector (no client ID or secret needed), or in Claude Code with:
-
-```sh
-claude mcp add --transport http smashy-control https://control.example.com/mcp
-```
-
-Claude opens the panel to sign in (with two-factor when on) and shows who is asking, where access goes and what it may read: **App log** (changes, store releases, revenue, customer events, release health, daily usage and unusual days, Sentry issues, the testing queue and versions), **Customers** (lists, portraits and who is at risk) and **Server and bot** (Coolify resources and logs, operations, monitoring, the bot overview). **Actions** (start, stop, restart and redeploy projects, reply to bot feedback, decide profile claims) is offered unchecked and must be ticked on purpose. App-log members can only share the app log; admins can share everything. Settings › Claude shows the URL, the Claude Code command and every connection, each of which can be ended at once.
-
-Tools: `list_apps`, `get_app_overview`, `get_changes`, `get_releases`, `get_revenue`, `get_customer_events`, `get_release_health`, `get_usage`, `list_issues`, `get_testing_queue`, `get_version`, `get_reviews`, `mark_change` (apps); `list_customers`, `get_customer`, `get_ad_performance` (customers); `list_projects`, `get_project_logs`, `get_operations`, `get_monitoring`, `get_bot_overview` (infra); `project_action`, `reply_to_bot_feedback`, `decide_bot_claim` (actions). Prompts: `weekly_review`, `release_check`, `customer_story`, `server_check`. Without Actions the only write is marking a change checked. Action tools are marked destructive so Claude asks before each call, and each one is recorded in the audit trail as `<account> via Claude` with the same idempotency record as the panel's own buttons; the panel itself cannot be controlled, and rollback stays a panel action. Release health applies the app log's rules (people not events, 20 people per rate, the same better/worse test). The tools read the data the way the panel does, through the same rules: `get_app_overview` is an app's page header (headline figures, what is live and since when, the next version, testing, unhappy reviews, new issues, customers at risk); `get_version` says whether a version is live, next or older; `list_customers` has the Customers tab's summary, breakdowns and filters; `get_customer` is the whole portrait, including sessions step by step, errors per day and links to the customer in RevenueCat, PostHog and Sentry. Access granted in the RevenueCat dashboard reads as free access, and RevenueCat's placeholder first-seen date (Aug 1, 2013) is ignored. Log reads are audited as `<account> via Claude` and redacted like the project drawer.
-
-The panel is its own OAuth 2.1 authorization server (`/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server`). Clients register themselves (RFC 7591, at most 30 an hour and 200 kept; unused ones go after a day), but codes only go to `https://claude.ai/api/mcp/auth_callback` (or claude.com) and loopback addresses on any port, so approving a stranger's request sends nothing anywhere else; the consent screen warns when access goes to this computer. PKCE S256 is required, tokens are issued only for the `/mcp` resource, and codes (5 minutes), access tokens (1 hour) and refresh tokens (30 days, rotated) are random and stored as SHA-256 hashes. Reusing a code or a rotated refresh token ends that connection. Password changes, two-factor changes, account recovery and restores end every connection; re-inviting or removing a member ends theirs. `/mcp` and the token, registration and revocation endpoints accept no cookies and skip the panel's origin check; the consent APIs use the normal session and CSRF checks.
-
-## AI analysis of a customer (Codex)
-
-A customer's page has **Analyze with AI**. Codex reads everything the page knows about them (plans and payments with their history, app activity and sessions step by step, errors, attribution, device) and writes an analysis laid out for scanning: a banner with whether they look likely to stay (colored by the verdict), a headline, why and their story; the three to five things that matter most, each marked as a problem, worth watching or a good sign; what you could do, each with a priority; themed detail cards (money, usage, problems, acquisition, device); and the missing data, folded away. Key numbers and phrases are in bold. Analyses written before this layout still show, with plain points. An analysis is kept until you refresh it: the page shows the newest one with the date and time it was generated and the Codex model that wrote it, notes when the customer used the app after it, and keeps it on screen while a refresh runs or if one fails. The latest three requests per customer are kept, and always the newest written analysis.
-
-Codex runs on this host with the ChatGPT login of the account that runs the panel's maintenance (`codex login`), so analyses use that plan's Codex limits. The panel builds the prompt and queues it; the `smashy-control-ai` user service (`maintenance.py ai-runner`, installed by `scripts/install-maintenance.sh`) collects it over the container's loopback with a host token (`--host-token`), runs `codex exec`, and sends the answer back. Codex gets no tools (shell, web search, apps, plugins, browser and computer use are off), ignores the user's Codex config and MCP servers, runs read-only and ephemeral, and must answer in a fixed JSON shape. Customer names, emails and phone numbers are left out of the prompt, which marks the customer's data as data, not instructions. Analyses are owner only, like the Customers tab, and each request is recorded in the audit trail. A job that runs past 15 minutes fails; at most ten wait at once.
-
-## First owner login
-
-On the first start, the server writes `/data/owner-setup.url` with permissions `0600`. It contains a single-use setup link that expires in 24 hours. Retrieve it without placing it in logs:
-
-```sh
-docker cp project-admin-<service-uuid>:/data/owner-setup.url ~/.secrets/project-admin/owner-setup.url
-chmod 600 ~/.secrets/project-admin/owner-setup.url
-```
-
-Open that file locally and follow the URL. Choose a username and a password of at least 14 characters. The token is removed from the address bar, sent only in the setup request, stored hashed and invalidated once the owner is created. Public visitors cannot claim the account without the token.
-
-If the setup link expires before an owner exists, issue a fresh one:
-
-```sh
-docker exec project-admin-<service-uuid> /app/bin/project-admin --renew-setup
-```
-
-Then retrieve the file again. This command refuses to reopen setup after an owner exists. Change an existing password in Settings; this revokes all prior sessions. Credentials and the setup URL must stay outside Git.
-
-## Integration and limits
-
-The bot exposes its optional `/internal/admin` API only when its separate `ADMIN_API_TOKEN` is configured. The panel forwards that token server-side. Profile decisions use the bot's existing transaction and user notification, and resolved claims cannot be decided twice. Feedback replies and verified-profile unlinks use the bot's protected API and existing notification logic. Replies require a preview confirmation. No real users are contacted by automated integration tests.
-
-The overview refreshes every 30 seconds while visible; project discovery is cached for up to ten seconds. The Refresh button in the top bar, on every page (and in the project drawer, which covers it), reloads what that page shows (a customer's portrait, an app's tab, the bot) and, with projects on screen, forces discovery, replacing a projects request already under way; other pages reload when next opened, failures are named while the rest still reloads, and offline it says nothing was refreshed. An accepted project action means Coolify accepted the request. Operations and the project History tab reconcile its eventual result. Application rollback selects a retained Coolify image; current runtime configuration still applies. Compose services have no application deployment/rollback history, so their lifecycle actions use observed runtime status. Requests with an uncertain outcome are recorded as such and should be checked before retrying. Only the panel's explicitly configured GitHub release deployment runs automatically; lifecycle actions on other projects require an owner request.
-
-
-## Automatic deployment and host maintenance
-
-`.github/workflows/deploy.yml` runs for pushes to `main` and manual dispatch. Its Docker build runs UI and Ktor tests, then packages a tagged image and SHA-256 checksum. It uploads both to a draft `build-<full commit SHA>` prerelease and publishes only when the assets are complete. CI uses the built-in `GITHUB_TOKEN` with repository contents permission; it contains no host or Coolify credentials.
-
-For the [Coolify operator setup](#coolify-operator-scripts), set `source_repo` to the GitHub repository that builds your images. To enable off-server backups, set `backup_repo` in `deployment.json` to a separate private GitHub repository with an initial commit. Install the operator timer after starting the panel:
-
-```sh
-scripts/install-maintenance.sh
-systemctl --user start smashy-control-maintenance.service
-systemctl --user status smashy-control-maintenance.timer
-journalctl --user -u smashy-control-maintenance.service -n 20
-```
-
-The installer copies the scripts and service metadata to `~/.local/lib/smashy-control`, independent of a checkout. Re-run it when host scripts change. The user timer runs every two minutes; user lingering must be enabled for operation after logout. It requires the existing authenticated `gh`, Docker access and the private operator Coolify token. None of these are exposed to the panel container.
-
-The host deployer checks trusted `main` for a matching published build, validates the image checksum, archive tag and source-revision label, retains `project-admin:previous`, restarts the existing Coolify service and verifies both container and public HTTPS health. Failed health checks restore the prior image; the failed revision is blocked from repeated deployment. Results, including the source revision, appear in Operations. To retry a blocked build after resolving its cause, remove only the matching `blocked` entry from `~/.local/state/smashy-control/maintenance.json` while the service is idle, or push a corrected commit. The deployer and restore command share an exclusive lock.
-
-The same timer records host `/proc` CPU and memory plus root-filesystem disk usage, checks every public resource URL (see Monitoring) and, when a private backup repository is configured, uploads encrypted snapshots and enforces off-server retention. `systemctl --user status` and the journal report timer or upload failures; the in-app upload timestamp confirms delivery. GitHub release assets keep ciphertext off this server but depend on continued access to the private repository.
-
-## Monitoring and alert limits
-
-The panel samples Coolify resource state every minute and retains seven days of samples. The displayed 24-hour runtime percentage is the fraction of observed samples that were running and not unhealthy. It is not website uptime: requests, DNS and public routes can fail while a container is running.
-
-Website uptime comes from the host timer. Every run (every two minutes) it lists Coolify resources with the operator token and checks the first public `https://` URL of each one that Coolify does not report stopped (an fqdn may list several; a compose service's are on its applications): a GET with a 10-second timeout, eight at a time, recording whether it answered below HTTP 400 (redirects count as up), the status, the response time (headers and up to 1 MB of body), the days until its TLS certificate expires (read without trusting it when verification fails, so an expired certificate shows how long ago) and why a check failed. `--uptime-import` keeps the checks for seven days. Three failed checks in a row open an incident `url:<resource uuid>`, resolved by the next success; a certificate with fewer than 14 days left opens one incident `cert:<resource uuid>`, resolved once it is renewed. Both alert like other incidents. `/api/monitoring` adds `uptime`: per resource its URL, last check, whether it answered, last status and error, certificate days left, and over 24 hours the checks, the share that succeeded (`successPct`) and the median response time of those (`medianMs`). The checks run on the same server as the sites, so a host or network outage silences them rather than raising an incident; an independent external uptime service still covers that.
-
-Three consecutive unhealthy/stopped samples open a resource incident. Three recent host samples at CPU >=95%, memory >=90% or disk >=90% open a capacity incident; recovery uses a five-percentage-point margin. The host collector normally runs every two minutes. Operator alerts go to the owner's own Telegram chat through the owner's personal bot (`ALERT_TELEGRAM_BOT_TOKEN` and `ALERT_TELEGRAM_CHAT_ID`, which `scripts/deploy.py` reads from `alert-telegram-bot-token.secret` and `alert-telegram-chat-id.secret`), never through the table tennis bot, once per incident with a 30-minute per-resource cooldown; toggle them in Monitoring. Without those two variables Telegram alerts are off and stay queued. No Telegram token enters the browser. Alerts depend on the panel and Telegram being available.
-
-Besides incidents, the panel checks for **app alerts** every 10 minutes and sends each one once to the same Telegram chat:
-
-- **Crashes**: a Sentry issue first seen in the last 48 hours that hit at least five people and is unhandled or at fatal or error level (the app log's bar), or an issue that turns escalating or regressed (again after it calmed down), with the app, title, platform and first release, people, events and the Sentry link.
-- **Unusual days**: a failure having an unusual day today or yesterday (UTC) by the app log's rule, with the people against the usual and where it mostly happened.
-- **Store releases**: an App Store version going live (`READY_FOR_SALE`, `READY_FOR_DISTRIBUTION`), approved and waiting for you to release it (`PENDING_DEVELOPER_RELEASE`) or rejected (`REJECTED`, `METADATA_REJECTED`, `INVALID_BINARY`); a TestFlight build ready to test (`VALID`) or failing processing (`FAILED`, `INVALID`); a Google Play production release that is `completed` or `halted`; a direct-download release `published`. Releases recorded by a store's first import (baseline, including those dated from their version bump) are history and never alert.
-- **Imports**: a host import that stops arriving (commits after 30 minutes, store releases after 45, purchases, analytics, Sentry and portraits after 3 hours), once per stop, and once when it is back.
-- **Refunds**: each RevenueCat refund, with its product, amount and country.
-
-Each alert has a stable key kept in `app_alerts`. The first run records everything already there without sending anything, and runs while app alerts are off do the same, so switching them on never replays the past. At most ten alerts go out per run; the rest, and any the bot could not take, follow ten minutes later.
-
-The **weekly digest** goes out on Mondays after 08:00 UTC (or at the first run after that), once per ISO week: one message per app with anything to report, split below Telegram's 4096 characters, comparing the last week (Monday to Sunday, UTC) with the week before: revenue, new paid subscriptions, trials and refunds, changes shipped by type, store releases with TestFlight builds and rejections, new crashes and errors that hit at least five people, and unusual days, with a link to the app's page (`PUBLIC_URL/#apps?app=<slug>`). A week whose Monday passed while the digest was off, or before the first run, is skipped.
-
-App alerts also include one- and two-star store reviews of the last week, each once. Monitoring has three independent switches, all on by default: **Incident alerts** (setting `monitor_alerts`), **App alerts** (`app_alerts`) and **Weekly digest** (`weekly_digest`). `POST /api/monitoring/settings` takes any of `alerts`, `appAlerts` and `weeklyDigest` as `on` or `off`.
-
-Every 15 minutes, the panel scans the latest 150 log lines from running resources for error/exception/fatal words. It stores only a resource-specific hash of each new line and counts observations; identical lines are deduplicated for seven days. These are indicators, not a complete exception tracker or request-error rate. Use project logs and an application error service for full diagnostics.
-
-## Encrypted admin backups and offline restore
-
-Backups default to one local snapshot every 24 hours and retention of 30 copies. The optional host timer uploads encrypted copies to an `encrypted-backups` release in the separate private backup repository. Settings allow 1–168 hours and 3–90 copies. The panel encrypts each consistent SQLite snapshot and decrypts it into an isolated temporary database for `PRAGMA integrity_check` and schema validation before retaining it. Backups exposes creation, upload status, encrypted download and repeatable restore checks. Rehearsals never replace the live database.
-
-`SCF1` files contain a 20-byte header (format magic and random file identifier), followed by ordered frames of up to 1 MiB plaintext. Each frame records a big-endian ciphertext length, a 12-byte random nonce and AES-256-GCM ciphertext/tag. The header and frame index are authenticated. A mandatory authenticated empty end frame rejects truncation; reordering, altered data and trailing bytes are rejected. Small secrets such as TOTP enrollment use the separate `SCV1` AES-GCM envelope. Neither format includes the key.
-
-A random 32-byte `/data/vault.key` is created with mode `0600` and persists on the named volume. It encrypts backups **and** authenticator secrets. Download the backup recovery key from Settings (current password and, when enabled, a fresh second factor are required). The JSON export's `key` is base64 of those 32 bytes. Keep an independent private copy in a password manager or offline storage, separately from the encrypted backups. The operator's raw private copy is `~/.secrets/project-admin/vault.key`; a same-host copy alone does not protect against host loss. **Losing every copy of the key makes the encrypted backups and stored authenticator secrets unrecoverable.** Never upload the key with backup assets or commit it.
-
-For an existing host, use the installed operator command with a filename from Backups or the release assets:
-
-```sh
-python3 ~/.local/lib/smashy-control/scripts/restore.py --name admin-TIMESTAMP-UUID.sqlite.aes
-```
-
-It downloads the encrypted asset, verifies decryption/integrity before stopping, stops the Coolify panel service, verifies no container still mounts the database volume, restores using the running image in an isolated container, preserves `admin-before-restore-TIMESTAMP.db`, starts the service, and checks local/public health. A remaining WAL causes restore to refuse the write. It revokes old sessions and pending enrollments. Rotate account recovery codes after sign-in: the restored database contains the codes and settings from its snapshot. Restoring production is intentionally an operator action, not a web button.
-
-For host-loss recovery, provision Java/image, a new volume and service configuration, restore the original raw 32-byte key as `/data/vault.key` (UID/GID 10002, mode `0600`), stage the ciphertext, then run the image offline with `--restore /data/restore-input.aes` and `DATABASE_PATH=/data/admin.db` **before** starting the service. Decode the Settings JSON's base64 `key` if that is your recovery copy. Recreate integration credentials privately. Do not generate a replacement key for an old encrypted snapshot.
-
-Operator CLI commands inside the container are `--backup`, `--backup-list`, `--backup-uploaded NAME`, `--verify-file PATH`, `--restore PATH`, `--metric` (JSON stdin), `--uptime-import` (JSON stdin) and `--release-result` (JSON stdin). `--restore` is offline only. The timer handles the latter bookkeeping commands.
-
-## Two-factor sign-in and owner recovery
-
-In Settings, enter your current password and choose **Set up authenticator**. Add the displayed key as TOTP (Smashy Control, six digits, 30 seconds), then enter a code and choose **Confirm enrollment** within ten minutes. **Two-factor sign-in activates only after this confirmation.** Confirmation revokes other sessions, issues a renewed current session and displays ten one-use recovery codes. Save them immediately; only hashes are retained. Enrollment secrets are encrypted, old TOTP steps cannot be replayed, and security verification shares the global login throttle (ten attempts per fifteen minutes). When the limit is reached, Settings shows a countdown and verification routes return HTTP 429 with `Retry-After`; attempts are not reset by refreshing or restarting the app. Setup buttons are locked while a request is in progress. Use **Start over** to replace a pending key, then update the saved One-Time Password field in 1Password before confirming.
-
-Sign-in asks for the second factor after a correct password. Password changes, disabling two-factor, replacing recovery codes and exporting the backup key require the current password and a fresh authenticator or unused recovery code when enabled. Existing owners can generate recovery codes in Settings even before enabling two-factor. First-time owner setup also issues codes.
-
-**Forgot your password?** on the sign-in page accepts the username, one unused recovery code and a new password. Recovery revokes all sessions, disables TOTP and invalidates the entire remaining recovery-code set. Sign in, generate a new set and re-enroll your authenticator as needed. Account recovery codes reset the account; the backup recovery key decrypts database files. Keep both safely and separately. No owner or authenticator is created automatically during deployment.
+See [Contributing](CONTRIBUTING.md) for changes and bug reports, and [Security](SECURITY.md) for private vulnerability reporting. Smashy Control is licensed under the [MIT License](LICENSE).

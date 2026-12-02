@@ -13,7 +13,7 @@ export type Resource = {
   uuid: string; name: string; status: string; bot: boolean; type: string; project: string; environment: string; url: string; description?: string
   containers: Container[]; canControl: boolean; dashboard: string | null; meta: { display_name: string; note: string; favorite: number }
 }
-export type Projects = { groups: { name: string; uuid: string }[]; resources: Resource[]; updatedAt: number }
+export type Projects = { groups: { name: string; uuid: string }[]; resources: Resource[]; updatedAt: number; configured?: boolean }
 export type Bot = {
   stats: Record<string, number>; players: number; ready: boolean; version: string; lastRefresh?: string; lastBackup?: string
   claims: { id: number; userLabel: string; playerName?: string; playerId?: string; created: number }[]

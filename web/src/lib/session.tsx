@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, type ReactNode } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { api, onSessionExpired, setCsrf } from "./api"
 
-export type Session = { authenticated: boolean; setupRequired: boolean; owner: string | null; role: "owner" | "admin" | "apps" | null; csrf: string | null }
+export type Session = { authenticated: boolean; setupRequired: boolean; owner: string | null; role: "owner" | "admin" | "apps" | null; csrf: string | null; coolifyUrl?: string | null; manualImports?: boolean }
 /** isOwner: the owner account itself (password, two-factor). fullAccess: the owner or an admin member, who see and do everything else. */
 type Ctx = { session: Session; isOwner: boolean; fullAccess: boolean; refresh: () => Promise<unknown>; signOut: () => Promise<void> }
 const SessionContext = createContext<Ctx | null>(null)

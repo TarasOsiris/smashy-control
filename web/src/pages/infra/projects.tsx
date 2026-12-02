@@ -4,6 +4,7 @@ import { ArrowRight, Bell, CircleAlert, CircleCheck, ExternalLink, Layers, Layou
 import { api } from "@/lib/api"
 import { number } from "@/lib/format"
 import { attention, display, domain, running, useBot, useProjects, type Projects, type Resource } from "@/lib/queries"
+import { useSession } from "@/lib/session"
 import { href, navigate, setParams, useParam, useRoute } from "@/lib/router"
 import { cn } from "@/lib/utils"
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -20,7 +21,11 @@ import { PageHeader } from "@/components/page-header"
 import { useToast } from "@/components/toaster"
 import { ProjectMark, ProjectSheet, StatusBadge } from "./project-sheet"
 
-const COOLIFY = "https://coolify.tleskiv.xyz/projects"
+function AddProject() {
+  const { session } = useSession()
+  if (!session.coolifyUrl) return null
+  return <Button asChild><a href={`${session.coolifyUrl.replace(/\/+$/, "")}/projects`} target="_blank" rel="noopener noreferrer"><Plus /> Add project</a></Button>
+}
 
 function usePin() {
   const client = useQueryClient(), toast = useToast()
@@ -92,7 +97,7 @@ export function Overview() {
   const all = projects.data.resources, needs = all.filter(attention), botResource = all.find((r) => r.bot), b = bot.data
   return (
     <>
-      <PageHeader title="Overview" actions={<Button asChild><a href={COOLIFY} target="_blank" rel="noopener noreferrer"><Plus /> Add project</a></Button>} />
+      <PageHeader title="Overview" actions={<AddProject />} />
       <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat icon={Layers} label="Projects" value={all.length} foot={`${projects.data.groups.length} Coolify groups`} href="#projects" />
         <Stat icon={CircleCheck} tone="text-emerald-600 dark:text-emerald-400" label="Running" value={all.filter(running).length} foot="In Coolify" href={href("projects", { status: "running" })} />
@@ -149,10 +154,16 @@ export function ProjectsPage() {
       })
   }, [projects.data, query, group, status, pinned, sort])
   if (!projects.data) return projects.error ? <Unavailable title="All projects" error={projects.error} /> : <Loading />
+  if (projects.data.configured === false) return <>
+    <PageHeader title="All projects" />
+    <Empty className="border"><EmptyHeader><EmptyTitle>Connect Coolify</EmptyTitle><EmptyDescription>
+      Set <code>COOLIFY_API_URL</code> and <code>COOLIFY_API_TOKEN</code> on the server to see your projects. <a href="https://github.com/TarasOsiris/smashy-control#optional-connections" target="_blank" rel="noopener noreferrer">Connection settings</a>
+    </EmptyDescription></EmptyHeader></Empty>
+  </>
   const active = !!query || group !== "all" || status !== "all" || pinned
   return (
     <>
-      <PageHeader title="All projects" actions={<Button asChild><a href={COOLIFY} target="_blank" rel="noopener noreferrer"><Plus /> Add project</a></Button>} />
+      <PageHeader title="All projects" actions={<AddProject />} />
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <div className="relative min-w-52 flex-1">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />

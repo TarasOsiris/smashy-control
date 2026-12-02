@@ -19,7 +19,7 @@ import kotlin.math.roundToLong
  * app_alerts remembers the keys, so an alert goes out once. The first run, and runs while app alerts are off, only
  * remember what they find, so turning alerts on never floods Telegram with the past.
  */
-class Alerts(private val db: Store, private val log: AppLog, private val notifier: Notifier, origin: String, private val clock: () -> Long = System::currentTimeMillis) {
+class Alerts(private val db: Store, private val log: AppLog, private val notifier: Notifier, origin: String, private val clock: () -> Long = System::currentTimeMillis, private val manualImports: Boolean = false) {
     /** One Telegram message; [key] stays the same across runs, so it is sent once. */
     class Alert(val key: String, val message: String)
     /** A source of alerts, given the time of the run. More (store reviews, uptime) are added to [detectors]. */
@@ -58,7 +58,7 @@ class Alerts(private val db: Store, private val log: AppLog, private val notifie
     private val logger = org.slf4j.LoggerFactory.getLogger("Alerts")
     val detectors = mutableListOf(
         Detector("issues") { issues(it) }, Detector("unusual days") { unusualDays(it) }, Detector("store releases") { releases(it) },
-        Detector("imports") { imports(it) }, Detector("refunds") { refunds(it) }, Detector("reviews") { lowReviews(it) },
+        Detector("imports") { if (manualImports) emptyList() else imports(it) }, Detector("refunds") { refunds(it) }, Detector("reviews") { lowReviews(it) },
     )
 
     init { db.execute("CREATE TABLE IF NOT EXISTS app_alerts(key TEXT PRIMARY KEY, at INTEGER NOT NULL, sent INTEGER NOT NULL DEFAULT 1)") }
