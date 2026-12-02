@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+[ -f deployment.json ] || { echo 'Configure deployment.json from deployment.example.json first.' >&2; exit 1; }
 INSTALL_DIR="$HOME/.local/lib/smashy-control"
 mkdir -p "$INSTALL_DIR/scripts" "$HOME/.config/systemd/user"
 chmod 700 "$INSTALL_DIR"
 cp scripts/maintenance.py scripts/restore.py scripts/attach-screenshots.py "$INSTALL_DIR/scripts/"
-cp deployment.json "$INSTALL_DIR/"
+install -m 600 deployment.json "$INSTALL_DIR/deployment.json"
 # Agents attach commit screenshots with `smashy-screenshots` from any app repository.
 mkdir -p "$HOME/.local/bin"
 ln -sf "$INSTALL_DIR/scripts/attach-screenshots.py" "$HOME/.local/bin/smashy-screenshots"

@@ -2,9 +2,10 @@
 """Operator-side release deployer, metrics collector, encrypted backup uploader and app log importer (GitHub commits, App Store Connect, Google Play, Sparkle appcasts, RevenueCat, PostHog, Sentry, store reviews and ratings, Apple Ads) and website uptime checker. No credentials enter the image."""
 import base64,concurrent.futures,datetime,fcntl,hashlib,http.client,itertools,json,os,pathlib,re,shutil,socket,ssl,subprocess,sys,tarfile,tempfile,threading,time,urllib.error,urllib.parse,urllib.request
 ROOT=pathlib.Path(__file__).resolve().parent.parent
-DEPLOY=json.loads((ROOT/'deployment.json').read_text())
-REPO='TarasOsiris/smashy-control'
-CONTAINER='project-admin-'+DEPLOY['service_uuid']
+DEPLOYMENT_FILE=ROOT/'deployment.json'
+DEPLOY=json.loads(DEPLOYMENT_FILE.read_text()) if DEPLOYMENT_FILE.is_file() else {}
+REPO=DEPLOY.get('source_repo','TarasOsiris/smashy-control')
+CONTAINER='project-admin-'+DEPLOY.get('service_uuid','')
 STATE=pathlib.Path.home()/'.local/state/smashy-control'
 STATE.mkdir(mode=0o700,parents=True,exist_ok=True)
 def run(args,**kwargs):return subprocess.run(args,check=True,capture_output=True,timeout=600,**kwargs).stdout
@@ -124,21 +125,25 @@ def deploy(state):
    record(head,'failed','Release failed health verification; previous image '+('restored' if recovered else 'also needs operator attention'))
    if not recovered:raise RuntimeError('Deployment and automatic rollback failed')
 def backups():
+ backup_repo=DEPLOY.get('backup_repo')
+ if not backup_repo:return
+ if backup_repo.lower()==REPO.lower() or gh('repo','view',backup_repo,'--json','visibility','--jq','.visibility').strip()!='PRIVATE':
+  raise RuntimeError('Backups require a separate private GitHub repository')
  value=json.loads(cli('--backup-list'));items=value['backups'];keep=int(value['keep'])
  if not items:return
- try:gh('release','view','encrypted-backups','--repo',REPO)
- except subprocess.CalledProcessError:gh('release','create','encrypted-backups','--repo',REPO,'--prerelease','--title','Encrypted database backups','--notes','AES-256-GCM snapshots. The recovery key is stored separately and is required to restore.')
+ try:gh('release','view','encrypted-backups','--repo',backup_repo)
+ except subprocess.CalledProcessError:gh('release','create','encrypted-backups','--repo',backup_repo,'--prerelease','--title','Encrypted database backups','--notes','AES-256-GCM snapshots. The recovery key is stored separately and is required to restore.')
  for item in items:
   if item['uploaded']:continue
   name=item['name']
   if not re.fullmatch(r'admin-\d+-[a-f0-9-]{36}\.sqlite\.aes',name):raise RuntimeError('Invalid backup filename')
   with tempfile.TemporaryDirectory(dir=STATE) as directory:
    target=pathlib.Path(directory)/name;run(['docker','cp',CONTAINER+':/data/backups/'+name,str(target)]);target.chmod(0o600)
-   gh('release','upload','encrypted-backups',str(target),'--repo',REPO,'--clobber')
+   gh('release','upload','encrypted-backups',str(target),'--repo',backup_repo,'--clobber')
   cli('--backup-uploaded',name)
- release=api('releases/tags/encrypted-backups')
+ release=json.loads(gh('api','repos/'+backup_repo+'/releases/tags/encrypted-backups'))
  owned=sorted([a for a in release['assets'] if re.fullmatch(r'admin-\d+-[a-f0-9-]{36}\.sqlite\.aes',a['name'])],key=lambda a:int(a['name'].split('-')[1]),reverse=True)
- for asset in owned[keep:]:gh('api','--method','DELETE','repos/'+REPO+'/releases/assets/'+str(asset['id']))
+ for asset in owned[keep:]:gh('api','--method','DELETE','repos/'+backup_repo+'/releases/assets/'+str(asset['id']))
 CHANGES_EVERY=600
 CHANGES_BACKFILL=3*86400
 CHANGES_OVERLAP=3*86400
@@ -1297,6 +1302,8 @@ def backfill_command():
   temp=STATE/'state.tmp';temp.write_text(json.dumps(state));temp.chmod(0o600);temp.replace(path)
   print('Customer directory backfill complete: '+json.dumps(result),flush=True)
 if __name__=='__main__':
+ if not DEPLOY.get('service_uuid') or not DEPLOY.get('url'):
+  raise SystemExit('Set service_uuid and url in deployment.json before running host maintenance.')
  if sys.argv[1:]==['ai-runner']:ai_runner()
  elif sys.argv[1:]==['customer-backfill']:backfill_command()
  elif sys.argv[1:]==['website-sync']:website_sync_command()

@@ -19,10 +19,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf 
     && mkdir /data && chown admin:admin /data
 WORKDIR /app
 ARG GIT_COMMIT=dev
-LABEL org.opencontainers.image.title="Smashy Control" org.opencontainers.image.revision=$GIT_COMMIT
+LABEL org.opencontainers.image.title="Smashy Control" org.opencontainers.image.revision=$GIT_COMMIT org.opencontainers.image.licenses="MIT"
 COPY --from=build --chown=admin:admin /workspace/build/install/project-admin/ ./
+COPY LICENSE ./LICENSE
 USER 10002:10002
 ENV DATABASE_PATH=/data/admin.db PORT=8080 JAVA_OPTS="-Xms32m -Xmx256m"
 EXPOSE 8080
-HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 CMD curl -fsS http://127.0.0.1:8080/healthz || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 CMD curl -fsS "http://127.0.0.1:${PORT}/healthz" || exit 1
 ENTRYPOINT ["/app/bin/project-admin"]

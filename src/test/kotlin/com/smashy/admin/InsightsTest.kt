@@ -27,7 +27,7 @@ class InsightsTest {
 
     @Test fun `reviews upsert by store and id and ratings keep a daily snapshot per storefront`() {
         Store(":memory:").use { db ->
-            val log = AppLog(db); val insights = Insights(db); val app = captions(log); val now = System.currentTimeMillis()
+            val log = AppLog(db, seedApps = true); val insights = Insights(db); val app = captions(log); val now = System.currentTimeMillis()
             db.setting("import_reviews_at", "1")
             val first = insights.importReviews(obj("app" to app, "reviews" to listOf(
                 review("app_store", "00000193-9512-c803", now - 86_400_000, 5, "title" to " Great ", "body" to "Love the captions", "territory" to "ukr", "platform" to "mac", "version" to "1.11", "responded" to false),
@@ -86,7 +86,7 @@ class InsightsTest {
             fun open() = db.rows("SELECT uuid, detail FROM incidents WHERE resolved=0").associate { it.str("uuid") to it.str("detail") }
             db.setting("import_uptime_at", "1")
             assertEquals(1, insights.importUptime(obj("checks" to listOf(check(true, ms = 100)))))
-            assertTrue(AppLog(db).importTimes().long("uptime") > System.currentTimeMillis() - 60_000)
+            assertTrue(AppLog(db, seedApps = true).importTimes().long("uptime") > System.currentTimeMillis() - 60_000)
             insights.importUptime(obj("checks" to listOf(check(false)))); insights.importUptime(obj("checks" to listOf(check(false, status = 0, error = "No answer within 10 s"))))
             assertTrue(open().isEmpty())
             insights.importUptime(obj("checks" to listOf(check(false))))
@@ -123,7 +123,7 @@ class InsightsTest {
 
     @Test fun `apple ads replace their report window and are joined with the customers they brought`() {
         Store(":memory:").use { db ->
-            val log = AppLog(db); val insights = Insights(db); val app = captions(log); val now = System.currentTimeMillis()
+            val log = AppLog(db, seedApps = true); val insights = Insights(db); val app = captions(log); val now = System.currentTimeMillis()
             val day1 = java.time.LocalDate.now(java.time.ZoneOffset.UTC).minusDays(3).toString(); val day2 = java.time.LocalDate.now(java.time.ZoneOffset.UTC).minusDays(2).toString()
             db.setting("import_ads_at", "1")
             assertEquals(8, insights.importAds(obj("app" to app, "from" to day1, "to" to day2, "rows" to listOf(
@@ -193,10 +193,10 @@ class InsightsTest {
 
     @Test fun `members read reviews as part of the app log but not ads`() = testApplication {
         Store(":memory:").use { db ->
+            val app = captions(AppLog(db, seedApps = true))
             val t = randomToken(); db.prepareSetup(t); check(db.setup(t, "owner", ownerPassword))
             application { adminModule(db, Projects(), Bot(), "https://admin.test") }
             val (member, owner) = member(db)
-            val app = captions(AppLog(db))
             Insights(db).importReviews(obj("app" to app, "reviews" to listOf(review("app_store", "r1", System.currentTimeMillis(), 4, "body" to "Nice"))))
             for (cookie in listOf(member, owner)) {
                 val response = client.get("/api/reviews?app=$app") { header(HttpHeaders.Cookie, cookie) }
@@ -213,10 +213,10 @@ class InsightsTest {
 
     @Test fun `website analytics upsert per app, save discovered property id and stay readable to members`() = testApplication {
         Store(":memory:").use { db ->
+            val log = AppLog(db, seedApps = true); val insights = Insights(db); val app = captions(log)
             val t = randomToken(); db.prepareSetup(t); check(db.setup(t, "owner", ownerPassword))
             application { adminModule(db, Projects(), Bot(), "https://admin.test") }
             val (member, owner) = member(db)
-            val log = AppLog(db); val insights = Insights(db); val app = captions(log)
             val payload = obj(
                 "app" to app, "propertyId" to "456789012",
                 "summary" to obj(

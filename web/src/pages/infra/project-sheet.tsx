@@ -189,7 +189,7 @@ export function ProjectSheet({ r, tab, onTab, onClose }: { r: Resource | undefin
               </SheetDescription>
               <div className="flex flex-wrap gap-2">
                 {r.url && <Button asChild variant="outline" size="sm"><a href={r.url} target="_blank" rel="noopener noreferrer">Open site <ExternalLink /></a></Button>}
-                <Button asChild variant="outline" size="sm"><a href={r.dashboard} target="_blank" rel="noopener noreferrer">Open in Coolify <ExternalLink /></a></Button>
+                {r.dashboard && <Button asChild variant="outline" size="sm"><a href={r.dashboard} target="_blank" rel="noopener noreferrer">Open in Coolify <ExternalLink /></a></Button>}
                 {r.bot && <Button asChild size="sm"><a href="#tennis">Manage bot</a></Button>}
                 {/* The panel covers the top bar, so it carries its own Refresh. */}
                 <RefreshButton />

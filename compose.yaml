@@ -1,0 +1,27 @@
+services:
+  app:
+    build: .
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${SMASHY_PORT:-8080}:8080"
+    environment:
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
+      COOLIFY_API_URL: ${COOLIFY_API_URL:-}
+      COOLIFY_API_TOKEN: ${COOLIFY_API_TOKEN:-}
+      COOLIFY_DASHBOARD_URL: ${COOLIFY_DASHBOARD_URL:-}
+      SELF_RESOURCE_UUID: ${SELF_RESOURCE_UUID:-}
+      BOT_ADMIN_URL: ${BOT_ADMIN_URL:-}
+      BOT_ADMIN_TOKEN: ${BOT_ADMIN_TOKEN:-}
+      BOT_RESOURCE_UUID: ${BOT_RESOURCE_UUID:-}
+      ALERT_TELEGRAM_BOT_TOKEN: ${ALERT_TELEGRAM_BOT_TOKEN:-}
+      ALERT_TELEGRAM_CHAT_ID: ${ALERT_TELEGRAM_CHAT_ID:-}
+    volumes:
+      - admin-data:/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  admin-data:

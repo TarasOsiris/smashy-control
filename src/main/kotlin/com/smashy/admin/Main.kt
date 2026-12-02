@@ -213,9 +213,9 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
         get("/api/bot/logs") {
             val resources = runCatching { projects.projects().getValue("resources").jsonArray.map { it.jsonObject } }.getOrDefault(emptyList())
             val botResource = resources.firstOrNull { it["bot"] == JsonPrimitive(true) }
-            val botUuid = botResource?.str("uuid").orEmpty().ifEmpty { System.getenv("BOT_RESOURCE_UUID") ?: "jhm1k4lidqg7uwd1jue1twzb" }
+            val botUuid = botResource?.str("uuid").orEmpty().ifEmpty { System.getenv("BOT_RESOURCE_UUID").orEmpty() }
             val lines = call.request.queryParameters["lines"]?.toIntOrNull()?.coerceIn(50, 500) ?: 400
-            val logs = runCatching { redactLogs(projects.logs(botUuid, "", lines), secrets) }.getOrElse { "" }
+            val logs = if (botUuid.isBlank()) "" else runCatching { redactLogs(projects.logs(botUuid, "", lines), secrets) }.getOrElse { "" }
             if (logs.isNotEmpty()) store.audit(call.actor(store), botUuid, "logs", "read")
             val mon = features?.monitoring()
             val health = mon?.get("health")?.jsonArray?.map { it.jsonObject }?.firstOrNull { it.str("uuid") == botUuid }
@@ -249,7 +249,7 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
         get("/assets/{file}") {
             // The Vite build in /web/assets: fixed names, served only for safe names and known types.
             val name=call.parameters["file"].orEmpty()
-            val type=when(name.substringAfterLast('.',"")) { "js" -> ContentType.Application.JavaScript; "css" -> ContentType.Text.CSS; "woff2" -> ContentType("font","woff2"); "svg" -> ContentType.Image.SVG; "png" -> ContentType.Image.PNG; else -> null }
+            val type=when(name.substringAfterLast('.',"")) { "js" -> ContentType.Application.JavaScript; "css" -> ContentType.Text.CSS; "woff2" -> ContentType("font","woff2"); "svg" -> ContentType.Image.SVG; "png" -> ContentType.Image.PNG; "txt" -> ContentType.Text.Plain; else -> null }
             val bytes=if(type!=null && name.matches(Regex("[A-Za-z0-9._-]{1,120}")) && !name.startsWith(".")) javaClass.getResourceAsStream("/web/assets/$name")?.use { it.readBytes() } else null
             if(bytes==null) call.respondText("Not found",status=HttpStatusCode.NotFound) else call.respondBytes(bytes,type!!)
         }
@@ -259,7 +259,11 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
 fun main(args: Array<String>) {
     val env=System.getenv()
     val origin=env["PUBLIC_URL"]?.trimEnd('/') ?: "http://localhost:8080"
-    require(java.net.URI(origin).rawPath.orEmpty().isEmpty()) { "PUBLIC_URL must be an origin without a path." }
+    val publicUri = java.net.URI(origin)
+    require(publicUri.scheme in setOf("http", "https") && !publicUri.host.isNullOrBlank() &&
+        publicUri.userInfo == null && publicUri.rawPath.orEmpty().isEmpty() && publicUri.query == null && publicUri.fragment == null) {
+        "PUBLIC_URL must be an HTTP or HTTPS origin without a path, query, or fragment."
+    }
     val path=env["DATABASE_PATH"] ?: "data/admin.db"
     val vault=Vault.load(Path.of(path).toAbsolutePath().parent.resolve("vault.key"))
     // Commit screenshots live beside the database but outside it, so backups leave them out.
@@ -343,14 +347,14 @@ fun main(args: Array<String>) {
         followRedirects=false
         install(HttpTimeout) { requestTimeoutMillis=30000; connectTimeoutMillis=5000; socketTimeoutMillis=25000 }
     }
-    val coolifyToken=requireNotNull(env["COOLIFY_API_TOKEN"]) { "COOLIFY_API_TOKEN is required" }
-    val botToken=requireNotNull(env["BOT_ADMIN_TOKEN"]) { "BOT_ADMIN_TOKEN is required" }
-    val coolify=Coolify(Remote(http,env["COOLIFY_API_URL"] ?: "http://coolify:8080/api/v1",coolifyToken,"Coolify"),store,env["COOLIFY_DASHBOARD_URL"] ?: "https://coolify.tleskiv.xyz",env["SELF_RESOURCE_UUID"].orEmpty(),env["BOT_RESOURCE_UUID"]?:"jhm1k4lidqg7uwd1jue1twzb")
-    val bot=TennisBot(Remote(http,env["BOT_ADMIN_URL"] ?: "http://ranking-bot-jhm1k4lidqg7uwd1jue1twzb:8080",botToken,"Table tennis bot"))
+    val coolifyToken=env["COOLIFY_API_TOKEN"].orEmpty()
+    val botToken=env["BOT_ADMIN_TOKEN"].orEmpty()
+    val coolify=Coolify(Remote(http,env["COOLIFY_API_URL"].orEmpty(),coolifyToken,"Coolify"),store,env["COOLIFY_DASHBOARD_URL"].orEmpty(),env["SELF_RESOURCE_UUID"].orEmpty(),env["BOT_RESOURCE_UUID"].orEmpty())
+    val bot=TennisBot(Remote(http,env["BOT_ADMIN_URL"].orEmpty(),botToken,"Table tennis bot"))
     val alertToken=env["ALERT_TELEGRAM_BOT_TOKEN"]?.trim().orEmpty();val alertChat=env["ALERT_TELEGRAM_CHAT_ID"]?.trim().orEmpty()
     val notifier=if(alertToken.isNotEmpty()&&alertChat.isNotEmpty())TelegramNotifier(http,alertToken,alertChat)
         else Notifier.Off.also{org.slf4j.LoggerFactory.getLogger("Alerts").warn("ALERT_TELEGRAM_BOT_TOKEN or ALERT_TELEGRAM_CHAT_ID is missing; Telegram alerts are off")}
-    val features=Features(store,coolify,bot,backups,notifier=notifier)
+    val features=Features(store,coolify,bot,backups,notifier=notifier,monitoringUrl="$origin/#monitoring")
     val account=AccountSecurity(store,vault)
     val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     scope.launch {while(isActive){try{features.reconcile()}catch(_:Exception){};delay(10000)}}

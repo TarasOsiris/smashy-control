@@ -4,7 +4,14 @@
 build
 data
 .env
+.env.*
+deployment.json
+owner-setup.url
+member-invite.url
+*.db*
+*.sqlite*
 *.secret
+*.key
 **/node_modules
 __pycache__
 src/main/resources/web

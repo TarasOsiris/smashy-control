@@ -54,6 +54,7 @@ class MembersTest {
 
     @Test fun `members only reach the app log and can only mark changes`() = testApplication {
         Store(":memory:").use { db ->
+            val log = AppLog(db, seedApps = true)
             val t = randomToken(); db.prepareSetup(t); check(db.setup(t, "owner", ownerPassword))
             val p = Projects()
             application { adminModule(db, p, Bot(), "https://admin.test") }
@@ -84,11 +85,11 @@ class MembersTest {
                 assertEquals(HttpStatusCode.Forbidden, client.post(path) { write(cookie, csrf); setBody("{}") }.status, path)
             assertEquals(0, p.calls)
 
-            AppLog(db).import(obj("repo" to "TarasOsiris/caption-bro", "commits" to listOf(obj("sha" to "a".repeat(40), "message" to "Widget refresh", "date" to "2026-11-13T09:30:00Z", "parents" to 1))))
-            val id = AppLog(db).changes(1, 10).single().long("id"); AppLog(db).edit(id, obj("platforms" to listOf("mac")))
+            log.import(obj("repo" to "TarasOsiris/caption-bro", "commits" to listOf(obj("sha" to "a".repeat(40), "message" to "Widget refresh", "date" to "2026-11-13T09:30:00Z", "parents" to 1))))
+            val id = log.changes(1, 10).single().long("id"); log.edit(id, obj("platforms" to listOf("mac")))
             val marked = client.post("/api/changes/$id") { write(cookie, csrf); setBody(obj("marked" to true, "platforms" to emptyList<String>()).toString()) }
             assertEquals(HttpStatusCode.OK, marked.status, marked.bodyAsText())
-            val change = AppLog(db).change(id); assertEquals(JsonPrimitive(true), change["marked"]); assertEquals("mac", change.str("platforms"))
+            val change = log.change(id); assertEquals(JsonPrimitive(true), change["marked"]); assertEquals("mac", change.str("platforms"))
 
             assertEquals(HttpStatusCode.OK, client.post("/api/logout") { write(cookie, csrf) }.status)
             assertEquals(HttpStatusCode.Unauthorized, client.get("/api/apps") { header(HttpHeaders.Cookie, cookie) }.status)

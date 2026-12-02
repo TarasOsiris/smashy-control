@@ -123,7 +123,7 @@ class McpTest {
     @Test fun `the owner connects Claude and reads the panel through tools`() = testApplication {
         Store(":memory:").use { db ->
             owner(db); val http = start(db)
-            val log = AppLog(db); val today = LocalDate.now(ZoneOffset.UTC)
+            val log = AppLog(db, seedApps = true); val today = LocalDate.now(ZoneOffset.UTC)
             log.import(obj("repo" to "TarasOsiris/caption-bro", "commits" to listOf(obj("sha" to "a".repeat(40), "message" to "Fix export on Android\n\nHow to test:\nExpect: it works\n\nCo-Authored-By: Claude <noreply@anthropic.com>",
                 "date" to "${today}T09:00:00Z", "author" to "Taras"))))
             val captions = log.apps().first { it.str("slug") == "captions-bro" }.long("id")
@@ -298,7 +298,7 @@ class McpTest {
 
     @Test fun `testing queue, versions and customers at risk read like the panel`() = runBlocking {
         Store(":memory:").use { db ->
-            val log = AppLog(db); val app = log.apps().first { it.str("slug") == "captions-bro" }.long("id"); val now = System.currentTimeMillis(); val hour = 3_600_000L
+            val log = AppLog(db, seedApps = true); val app = log.apps().first { it.str("slug") == "captions-bro" }.long("id"); val now = System.currentTimeMillis(); val hour = 3_600_000L
             fun at(ms: Long) = java.time.Instant.ofEpochMilli(ms).toString()
             val guide = "Fixes the export.\n\nHow to test:\nWhere: iOS › Editor\n1. Export a video.\nExpect: It finishes."
             log.import(obj("repo" to "TarasOsiris/caption-bro", "commits" to listOf(
@@ -445,7 +445,7 @@ class McpTest {
 
     @Test fun `release health and unusual days follow the app log's rules`() = runBlocking {
         Store(":memory:").use { db ->
-            val log = AppLog(db); val app = log.apps().first { it.str("slug") == "captions-bro" }.long("id")
+            val log = AppLog(db, seedApps = true); val app = log.apps().first { it.str("slug") == "captions-bro" }.long("id")
             val now = System.currentTimeMillis(); val today = LocalDate.now(ZoneOffset.UTC)
             fun version(v: String, users: Int, week: Int, events: Map<String, List<Int>>) =
                 obj("platform" to "ios", "version" to v, "firstSeen" to now - 20 * 86_400_000L, "lastSeen" to now, "users" to users, "weekUsers" to week, "events" to JsonObject(events.mapValues { JsonArray(it.value.map(::JsonPrimitive)) }))

@@ -12,7 +12,10 @@ import kotlinx.serialization.json.*
 class UpstreamFailure(val service: String, val status: Int = 502) : RuntimeException("$service is unavailable (HTTP $status).")
 
 class Remote(private val http: HttpClient, val base: String, private val token: String, private val label: String) {
+    val configured = base.isNotBlank() && token.isNotBlank()
+
     suspend fun response(path: String, method: HttpMethod = HttpMethod.Get, body: JsonObject? = null): HttpResponse {
+        if (!configured) throw UpstreamFailure(label, 503)
         val response = http.request(base.trimEnd('/') + path) {
             this.method = method
             bearerAuth(token); accept(ContentType.Application.Json)
@@ -37,11 +40,12 @@ interface ProjectControl {
     suspend fun deployment(uuid:String):JsonObject=obj("status" to "unknown")
 }
 
-class Coolify(private val remote: Remote, private val store: Store, private val dashboard: String, private val selfUuid: String,private val botUuid:String="jhm1k4lidqg7uwd1jue1twzb") : ProjectControl {
+class Coolify(private val remote: Remote, private val store: Store, private val dashboard: String, private val selfUuid: String, private val botUuid: String = "") : ProjectControl {
     private val mutex = Mutex()
     private var cached: JsonObject? = null
     private var cachedAt = 0L
     override suspend fun projects(force: Boolean): JsonObject = mutex.withLock {
+        if (!remote.configured) return@withLock obj("resources" to emptyList<String>(), "groups" to emptyList<String>())
         if (!force && cached != null && System.currentTimeMillis()-cachedAt < 10000) return@withLock decorate(cached!!)
         val snapshot = coroutineScope {
             val resources = async { remote.json("/resources").jsonArray }
@@ -63,7 +67,7 @@ class Coolify(private val remote: Remote, private val store: Store, private val 
                 val dashboardPath = "/project/${env.str("projectUuid")}/environment/${env.str("environmentUuid")}/$type/$uuid"
                 obj("uuid" to uuid,"name" to r.str("name"),"type" to type,"status" to r.str("status","unknown"),
                     "url" to domain,"description" to r.str("description"),"project" to env.str("project","Ungrouped"),
-                    "environment" to env.str("environment","unknown"),"dashboard" to dashboard.trimEnd('/')+dashboardPath,
+                    "environment" to env.str("environment","unknown"),"dashboard" to dashboard.takeIf { it.isNotBlank() }?.let { it.trimEnd('/')+dashboardPath },
                     "canControl" to (uuid != selfUuid),"bot" to (uuid == botUuid),
                     "containers" to containers.map { val c=it.jsonObject; obj("uuid" to c.str("uuid"),"name" to c.str("name"),"status" to c.str("status")) })
             }.sortedWith(compareByDescending<JsonObject> { it["bot"] == JsonPrimitive(true) }.thenBy { it.str("name").lowercase() })

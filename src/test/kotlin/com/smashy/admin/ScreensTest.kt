@@ -23,7 +23,7 @@ class ScreensTest {
 
     private fun <T> withScreens(block: (Store, AppLog, ChangeScreens, Path) -> T): T {
         val dir = Files.createTempDirectory("screens")
-        try { Store(":memory:").use { db -> val log = AppLog(db); return block(db, log, ChangeScreens(db, dir.resolve("screens"), log::repos), dir.resolve("screens")) } }
+        try { Store(":memory:").use { db -> val log = AppLog(db, seedApps = true); return block(db, log, ChangeScreens(db, dir.resolve("screens"), log::repos), dir.resolve("screens")) } }
         finally { dir.toFile().deleteRecursively() }
     }
 
@@ -88,7 +88,7 @@ class ScreensTest {
             Store(":memory:").use { db ->
                 val t = randomToken(); db.prepareSetup(t); check(db.setup(t, "owner", "owner password for test only"))
                 application { adminModule(db, MembersTestProjects(), MembersTestBot(), "https://admin.test", screensDir = dir) }
-                val log = AppLog(db); val screens = ChangeScreens(db, dir, log::repos)
+                val log = AppLog(db, seedApps = true); val screens = ChangeScreens(db, dir, log::repos)
                 log.import(obj("repo" to repo, "commits" to listOf(obj("sha" to sha, "message" to "Paywall", "date" to "2026-11-13T09:30:00Z", "parents" to 1))))
                 screens.attach(repo, sha, "Paywall", true, image(300, 600))
                 val invite = db.inviteMember("partner@example.com", "apps"); val member = db.acceptInvite(invite, "partner password for tests")!!
@@ -116,7 +116,7 @@ class ScreensTest {
             Store(":memory:").use { db ->
                 val t = randomToken(); db.prepareSetup(t); check(db.setup(t, "owner", "owner password for test only"))
                 application { adminModule(db, MembersTestProjects(), MembersTestBot(), "https://admin.test", screensDir = dir) }
-                val log = AppLog(db); val tokens = ScreenTokens(db)
+                val log = AppLog(db, seedApps = true); val tokens = ScreenTokens(db)
                 log.import(obj("repo" to repo, "commits" to listOf(obj("sha" to sha, "message" to "Paywall", "date" to "2026-11-13T09:30:00Z", "parents" to 1))))
                 val stale = tokens.create("macbook-air"); val token = tokens.create("macbook-air")
                 assertFailsWith<IllegalArgumentException> { tokens.create("bad name; rm") }

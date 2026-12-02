@@ -11,12 +11,18 @@ def main():
         raise SystemExit('Invalid backup name')
     root=pathlib.Path(__file__).resolve().parent.parent
     state=json.loads((root/'deployment.json').read_text())
+    backup_repo=state.get('backup_repo')
+    if not backup_repo or backup_repo.lower()==state.get('source_repo','TarasOsiris/smashy-control').lower():
+        raise SystemExit('Set backup_repo to a separate private GitHub repository in deployment.json.')
     container='project-admin-'+state['service_uuid']
     lock_dir=pathlib.Path.home()/'.local/state/smashy-control'
     lock_dir.mkdir(mode=0o700,parents=True,exist_ok=True)
 
     def run(args,**kw):
         return subprocess.run(args,capture_output=True,check=True,timeout=300,**kw).stdout
+
+    if run(['gh','repo','view',backup_repo,'--json','visibility','--jq','.visibility'],text=True).strip()!='PRIVATE':
+        raise SystemExit('The backup repository must be private.')
 
     def control(action):
         token=(pathlib.Path.home()/'.secrets/app-stores/coolify-api-token.txt').read_text().strip()
@@ -37,7 +43,7 @@ def main():
         volume=next(m['Name'] for m in info['Mounts'] if m['Destination']=='/data')
         image=info['Image']
         with tempfile.TemporaryDirectory() as temp:
-            run(['gh','release','download','encrypted-backups','--repo','TarasOsiris/smashy-control','--pattern',a.name,'--dir',temp])
+            run(['gh','release','download','encrypted-backups','--repo',backup_repo,'--pattern',a.name,'--dir',temp])
             target=pathlib.Path(temp)/a.name
             target.chmod(0o600)
             with target.open('rb') as stream:

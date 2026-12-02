@@ -16,7 +16,7 @@ import kotlinx.serialization.json.*
  * Changes and releases are tagged by platform (iOS, Mac, Android, ...). Store, GitHub and PostHog data are
  * collected by the host timer and handed to the panel through its CLI; no store or analytics credentials enter the panel.
  */
-class AppLog(private val db: Store) {
+class AppLog(private val db: Store, seedApps: Boolean = false) {
     companion object {
         /** The customers an app's lists read: biggest spenders first, at most 5,000 (the Customers tab and the overview count the same ones). */
         private const val CUSTOMER_ORDER = "ORDER BY spent DESC, customer LIMIT 5000"
@@ -183,7 +183,7 @@ class AppLog(private val db: Store) {
         if (db.setting("appcast_seeded") == null) { db.execute("UPDATE apps SET appcast='https://screenshotbro.app/appcast.xml' WHERE slug='screenshot-bro' AND appcast=''"); db.setting("appcast_seeded", "1") }
         // Seed once: deleting a seeded app must not bring it back on the next start.
         if (db.setting("apps_seeded") == null) {
-            if (db.rows("SELECT COUNT(*) n FROM apps").single().long("n") == 0L) seeds.forEach(::create)
+            if (seedApps && db.rows("SELECT COUNT(*) n FROM apps").single().long("n") == 0L) seeds.forEach(::create)
             db.setting("apps_seeded", "1")
         }
         // Link the seeded apps to their Sentry projects once; the Edit dialog changes them after that.

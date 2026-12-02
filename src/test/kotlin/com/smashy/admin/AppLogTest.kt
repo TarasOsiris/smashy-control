@@ -14,7 +14,7 @@ class AppLogTest {
         val dir = Files.createTempDirectory("app-upcoming")
         try {
             Store(dir.resolve("admin.db").toString()).use { db ->
-                val log = AppLog(db); val app = log.apps().first().long("id")
+                val log = AppLog(db, seedApps = true); val app = log.apps().first().long("id")
                 val now = 1_800_000_000_000L; val day = 86_400_000L
                 fun add(id: String, at: Long, renewal: String = "will_renew", status: String = "active", store: String = "app_store", access: Boolean = true, ownership: String = "purchased") {
                     val rc = obj("subscriptions" to listOf(obj("product" to "Monthly", "status" to status, "autoRenew" to renewal,
@@ -46,7 +46,7 @@ class AppLogTest {
         val dir = Files.createTempDirectory("app-prices")
         try {
             Store(dir.resolve("admin.db").toString()).use { db ->
-                val log = AppLog(db); val app = log.apps().first().long("id"); val now = System.currentTimeMillis()
+                val log = AppLog(db, seedApps = true); val app = log.apps().first().long("id"); val now = System.currentTimeMillis()
                 fun add(id: String, status: String = "active", price: Double? = 12.99, country: String = "UA", renewal: String = "will_renew") {
                     val rc = obj("country" to "DE", "subscriptions" to listOf(obj("product" to "Monthly", "period" to "month", "status" to status,
                         "autoRenew" to renewal, "store" to "app_store", "access" to true, "periodEndsAt" to now + 10000,
@@ -85,7 +85,7 @@ class AppLogTest {
         val dir = Files.createTempDirectory("app-migrate"); val path = dir.resolve("admin.db").toString()
         try {
             Store(path).use { db -> db.execute("CREATE TABLE apps(id INTEGER PRIMARY KEY, slug TEXT NOT NULL UNIQUE, name TEXT NOT NULL, platforms TEXT NOT NULL DEFAULT '', repos TEXT NOT NULL DEFAULT '', website TEXT NOT NULL DEFAULT '', app_store TEXT NOT NULL DEFAULT '', play_store TEXT NOT NULL DEFAULT '', asc_id TEXT NOT NULL DEFAULT '', play_package TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL)") }
-            Store(path).use { db -> val log = AppLog(db); assertEquals(5, log.apps().size); assertEquals("", log.apps().first().str("icon")) }
+            Store(path).use { db -> val log = AppLog(db, seedApps = true); assertEquals(5, log.apps().size); assertEquals("", log.apps().first().str("icon")) }
         } finally { dir.toFile().deleteRecursively() }
     }
 
@@ -93,11 +93,11 @@ class AppLogTest {
         val dir = Files.createTempDirectory("app-marks"); val path = dir.resolve("admin.db").toString()
         try {
             Store(path).use { db ->
-                val log = AppLog(db); val id = log.apps().first().long("id")
+                val log = AppLog(db, seedApps = true); val id = log.apps().first().long("id")
                 listOf("needs", "passed", "failed").forEachIndexed { i, t -> db.execute("INSERT INTO app_changes(app_id,at,title,source,sha,testing) VALUES(?,?,?,'git',?,?)", id, 1L, t, "$i".repeat(40), t) }
                 db.execute("DELETE FROM settings WHERE key='app_marks'")
             }
-            Store(path).use { db -> assertEquals(mapOf("needs" to false, "passed" to true, "failed" to false), AppLog(db).changes(null, 10).associate { it.str("title") to (it["marked"] as JsonPrimitive).boolean }) }
+            Store(path).use { db -> assertEquals(mapOf("needs" to false, "passed" to true, "failed" to false), AppLog(db, seedApps = true).changes(null, 10).associate { it.str("title") to (it["marked"] as JsonPrimitive).boolean }) }
         } finally { dir.toFile().deleteRecursively() }
     }
 
@@ -105,18 +105,18 @@ class AppLogTest {
         val dir = Files.createTempDirectory("app-seed"); val path = dir.resolve("admin.db").toString()
         try {
             Store(path).use { db ->
-                val log = AppLog(db)
+                val log = AppLog(db, seedApps = true)
                 assertEquals(listOf("Captions Bro", "Checklist Routines", "Screenshot Bro", "Table Tennis Tracker", "Tennis Tracker"), log.apps().map { it.str("name") })
                 assertContains(log.repos(), "TarasOsiris/captions-bro-android")
                 log.delete(log.apps().first { it.str("name") == "Screenshot Bro" }.long("id"))
             }
-            Store(path).use { db -> assertEquals(4, AppLog(db).apps().size) }
+            Store(path).use { db -> assertEquals(4, AppLog(db, seedApps = true).apps().size) }
         } finally { dir.toFile().deleteRecursively() }
     }
 
     @Test fun `apps and changes are validated and testing status is tracked`() {
         Store(":memory:").use { db ->
-            val log = AppLog(db)
+            val log = AppLog(db, seedApps = true)
             val app = log.create(obj("name" to "Screenshot Bro", "platforms" to listOf("Windows"), "repos" to listOf("TarasOsiris/screenshot-bro-win")))
             assertEquals("screenshot-bro-2", app.str("slug"))
             assertFailsWith<IllegalArgumentException> { log.create(obj("name" to "No platform", "platforms" to emptyList<String>())) }
@@ -137,7 +137,7 @@ class AppLogTest {
 
     @Test fun `commit import classifies, skips merges and never duplicates`() {
         Store(":memory:").use { db ->
-            val log = AppLog(db)
+            val log = AppLog(db, seedApps = true)
             val captions = log.apps().first { it.str("name") == "Captions Bro" }.long("id")
             val batch = obj("repo" to "TarasOsiris/caption-bro", "commits" to listOf(
                 commit('a', "Add karaoke word highlighting\n\nWords light up as they are spoken.\n\nCo-Authored-By: Someone <x@y.z>"),
@@ -176,6 +176,7 @@ class AppLogTest {
     @Test fun `app log APIs require a session, origin and csrf`() = testApplication {
         val dir = Files.createTempDirectory("app-routes")
         Store(":memory:").use { db ->
+            val log = AppLog(db, seedApps = true)
             val token0 = randomToken(); db.prepareSetup(token0); check(db.setup(token0, "owner", "owner password for test only"))
             application { adminModule(db, object : ProjectControl {
                 override suspend fun projects(force: Boolean) = obj("resources" to emptyList<String>(), "groups" to emptyList<String>())
@@ -187,8 +188,8 @@ class AppLogTest {
             assertEquals(HttpStatusCode.Unauthorized, client.get("/api/apps").status)
             assertEquals(HttpStatusCode.Unauthorized, client.get("/api/changes").status)
             val token = db.newSession(); val cookie = "admin_session=$token"
-            AppLog(db).import(obj("repo" to "TarasOsiris/caption-bro", "commits" to listOf(commit('c', "Widget refresh"))))
-            val id = AppLog(db).changes(1, 10).single().long("id")
+            log.import(obj("repo" to "TarasOsiris/caption-bro", "commits" to listOf(commit('c', "Widget refresh"))))
+            val id = log.changes(1, 10).single().long("id")
             val body = obj("marked" to true).toString()
             assertEquals(HttpStatusCode.Forbidden, client.post("/api/changes/$id") { header(HttpHeaders.Cookie, cookie); header("Origin", "https://admin.test"); header("X-Admin-Request", "1"); setBody(body) }.status)
             val manual = client.post("/api/changes") {
@@ -217,7 +218,7 @@ class AppLogTest {
         assertEquals(emptyList(), AppLog.platformsFor("Website: refresh the hero", listOf("other"), "TarasOsiris/tttracker", listOf("ios", "android")))
         assertEquals(emptyList(), AppLog.platformsFor("Polish the Mac layout", listOf("apple"), "TarasOsiris/tttracker", listOf("ios", "android")).filter { it == "mac" })
         Store(":memory:").use { db ->
-            val log = AppLog(db)
+            val log = AppLog(db, seedApps = true)
             val captions = log.apps().first { it.str("name") == "Captions Bro" }
             assertEquals(listOf("ios", "mac", "android"), captions["platformKeys"]!!.jsonArray.map { it.jsonPrimitive.content })
             log.import(obj("repo" to "TarasOsiris/caption-bro", "commits" to listOf(commit('f', "Give the Mac timeline a travelling playhead").let { JsonObject(it + ("hints" to JsonArray(listOf(JsonPrimitive("apple"))))) })))
@@ -230,7 +231,7 @@ class AppLogTest {
 
     @Test fun `daily purchases are stored per app and refreshed`() {
         Store(":memory:").use { db ->
-            val log = AppLog(db); val captions = log.apps().first { it.str("name") == "Captions Bro" }.long("id")
+            val log = AppLog(db, seedApps = true); val captions = log.apps().first { it.str("name") == "Captions Bro" }.long("id")
             assertTrue(log.storeIds().any { it.str("slug") == "captions-bro" })
             fun day(revenue: Double, incomplete: Boolean) = obj("day" to "2026-11-13", "revenue" to revenue, "transactions" to 6, "subscriptions" to 2, "trials" to 1, "refunds" to 0, "incomplete" to incomplete)
             db.setting("import_purchases_at", "1")
@@ -256,12 +257,12 @@ class AppLogTest {
         try {
             // A database from before these metrics gains their columns, and its days read as not imported (null).
             Store(path).use { db ->
-                val log = AppLog(db); val captions = log.apps().first { it.str("name") == "Captions Bro" }.long("id")
+                val log = AppLog(db, seedApps = true); val captions = log.apps().first { it.str("name") == "Captions Bro" }.long("id")
                 listOf("mrr", "actives", "active_trials", "trial_conversions", "completed_trials", "new_customers").forEach { db.execute("ALTER TABLE app_purchases DROP COLUMN $it") }
                 db.execute("INSERT INTO app_purchases(app_id,day,currency,revenue,transactions,subscriptions,trials,refunds,incomplete,updated) VALUES(?,?,?,?,?,?,?,?,?,?)", captions, "2026-11-12", "USD", 4.0, 1, 0, 0, 0, 0, 1L)
             }
             Store(path).use { db ->
-                val log = AppLog(db); val captions = log.apps().first { it.str("name") == "Captions Bro" }.long("id")
+                val log = AppLog(db, seedApps = true); val captions = log.apps().first { it.str("name") == "Captions Bro" }.long("id")
                 assertEquals(JsonNull, log.purchases(captions).single()["mrr"])
                 log.importPurchases(obj("app" to captions, "currency" to "USD", "days" to listOf(obj("day" to "2026-11-13", "revenue" to 10, "mrr" to 141.24, "actives" to 47.0, "activeTrials" to 3.0, "trialConversions" to 1.0, "completedTrials" to 2.0, "newCustomers" to 78.0))))
                 val day = log.purchases(captions).first { it.str("day") == "2026-11-13" }
@@ -282,7 +283,7 @@ class AppLogTest {
 
     @Test fun `paywall and purchase people are stored with versions and never count as failures`() {
         Store(":memory:").use { db ->
-            val log = AppLog(db); val captions = log.apps().first { it.str("name") == "Captions Bro" }.long("id"); val now = System.currentTimeMillis()
+            val log = AppLog(db, seedApps = true); val captions = log.apps().first { it.str("name") == "Captions Bro" }.long("id"); val now = System.currentTimeMillis()
             fun version(v: String, users: Int, events: JsonObject) = obj("platform" to "ios", "version" to v, "firstSeen" to now - 9 * 86_400_000L, "lastSeen" to now, "users" to users, "weekUsers" to users, "events" to events)
             val pair = { n: Int, people: Int -> listOf(n, people) }
             log.importAnalytics(obj("app" to captions, "project" to 483956, "versions" to listOf(
@@ -299,7 +300,7 @@ class AppLogTest {
 
     @Test fun `family sharing ownership and corrected event kinds survive reimport`() {
         Store(":memory:").use { db ->
-            val log = AppLog(db); val app = log.apps().first().long("id"); val now = System.currentTimeMillis()
+            val log = AppLog(db, seedApps = true); val app = log.apps().first().long("id"); val now = System.currentTimeMillis()
             fun entry(kind: String, ownership: String = "") = obj("key" to "txn:shared:t1", "at" to now, "customer" to "family-member", "kind" to kind, "ownership" to ownership)
             fun load(e: JsonObject) = log.importCustomers(obj("app" to app, "project" to "projf6cc2c24", "events" to listOf(e)))
             load(entry("trial"))
@@ -315,7 +316,7 @@ class AppLogTest {
 
     @Test fun `customer events are keyed, validated and listed newest first`() {
         Store(":memory:").use { db ->
-            val log = AppLog(db); val captions = log.apps().first { it.str("name") == "Captions Bro" }.long("id")
+            val log = AppLog(db, seedApps = true); val captions = log.apps().first { it.str("name") == "Captions Bro" }.long("id")
             val now = System.currentTimeMillis()
             fun event(key: String, kind: String, at: Long, usd: Double = 0.0) = obj("key" to key, "kind" to kind, "at" to at, "customer" to "\$RCAnonymousID:abc", "product" to "Captions Bro Yearly", "period" to "year", "store" to "app_store", "country" to "us", "usd" to usd, "amount" to usd, "currency" to "usd")
             assertEquals(3, log.importCustomers(obj("app" to captions, "project" to "projf6cc2c24", "events" to listOf(
@@ -335,7 +336,7 @@ class AppLogTest {
 
     @Test fun `posthog usage is stored per version and per day`() {
         Store(":memory:").use { db ->
-            val log = AppLog(db); val captions = log.apps().first { it.str("name") == "Captions Bro" }.long("id")
+            val log = AppLog(db, seedApps = true); val captions = log.apps().first { it.str("name") == "Captions Bro" }.long("id")
             val now = System.currentTimeMillis(); val day = java.time.LocalDate.now(java.time.ZoneOffset.UTC).minusDays(2).toString()
             fun version(platform: String, version: String, users: Int, events: Map<String, List<Int>> = emptyMap(), first: Long = now - 86_400_000) =
                 obj("platform" to platform, "version" to version, "firstSeen" to first, "lastSeen" to now, "users" to users, "weekUsers" to users / 2, "events" to obj(*events.map { (k, v) -> k to v }.toTypedArray()))
@@ -370,7 +371,7 @@ class AppLogTest {
 
     @Test fun `sentry projects are linked per app and crash-free releases and issues are stored`() {
         Store(":memory:").use { db ->
-            val log = AppLog(db); val captions = log.app(log.apps().first { it.str("name") == "Captions Bro" }.long("id"))
+            val log = AppLog(db, seedApps = true); val captions = log.app(log.apps().first { it.str("name") == "Captions Bro" }.long("id"))
             val id = captions.long("id"); val now = System.currentTimeMillis()
             assertEquals(listOf("captions-bro", "captions-bro-android"), captions["sentryProjects"]!!.jsonArray.map { it.jsonPrimitive.content })
             assertEquals(listOf("todo-ios", "todo-android"), log.storeIds().first { it.str("slug") == "checklist-routines" }["sentry"]!!.jsonArray.map { it.jsonPrimitive.content })
@@ -401,7 +402,7 @@ class AppLogTest {
 
     @Test fun `customer portraits are stored per customer, trimmed for the list and replaced by later imports`() {
         Store(":memory:").use { db ->
-            val log = AppLog(db); val id = log.apps().first { it.str("name") == "Captions Bro" }.long("id")
+            val log = AppLog(db, seedApps = true); val id = log.apps().first { it.str("name") == "Captions Bro" }.long("id")
             val now = System.currentTimeMillis()
             val a = "\$RCAnonymousID:aaa"; val b = "\$RCAnonymousID:bbb"
             fun person(id: String, status: String, spent: Any, rc: JsonObject? = obj("country" to "US", "attributes" to obj("\$mediaSource" to "Apple Search Ads")), posthog: JsonObject? = null) =
@@ -460,7 +461,7 @@ class AppLogTest {
 
     @Test fun `customer activity distinguishes pending enrichment from a completed unmatched check`() {
         Store(":memory:").use { db ->
-            val log = AppLog(db); val app = log.apps().first().long("id")
+            val log = AppLog(db, seedApps = true); val app = log.apps().first().long("id")
             fun import(extra: JsonObject = obj()) = log.importPortraits(obj("app" to app, "project" to "proj1234567", "customers" to listOf(JsonObject(obj("id" to "pending", "status" to "free", "spent" to 0) + extra))))
             fun customer() = log.customer(app, "pending")["customer"]!!.jsonObject
             import()
@@ -472,14 +473,14 @@ class AppLogTest {
             assertEquals(checked, customer().long("posthogChecked"), "billing-only updates preserve the completed check")
             import(obj("posthog" to obj("events" to 1)))
             db.execute("ALTER TABLE app_customers DROP COLUMN posthog_checked")
-            val migrated = AppLog(db).customer(app, "pending")["customer"]!!.jsonObject
+            val migrated = AppLog(db, seedApps = true).customer(app, "pending")["customer"]!!.jsonObject
             assertTrue(migrated.long("posthogChecked") > 0, "existing imported activity is recognized during migration")
         }
     }
 
     @Test fun `direct downloads from an appcast are production releases with notes`() {
         Store(":memory:").use { db ->
-            val log = AppLog(db); val screenshot = log.apps().first { it.str("name") == "Screenshot Bro" }
+            val log = AppLog(db, seedApps = true); val screenshot = log.apps().first { it.str("name") == "Screenshot Bro" }
             assertEquals("https://screenshotbro.app/appcast.xml", screenshot.str("appcast"))
             assertEquals("https://screenshotbro.app/appcast.xml", log.storeIds().first { it.str("slug") == "screenshot-bro" }.str("appcast"))
             val id = screenshot.long("id")
@@ -493,7 +494,7 @@ class AppLogTest {
 
     @Test fun `store releases keep their history of status changes`() {
         Store(":memory:").use { db ->
-            val log = AppLog(db)
+            val log = AppLog(db, seedApps = true)
             val captions = log.apps().first { it.str("name") == "Captions Bro" }.long("id")
             assertTrue(log.storeIds().any { it.str("ascId") == "6770987720" && it.str("playPackage") == "com.smashyapps.captionsbro" })
             val jpeg = "data:image/jpeg;base64," + java.util.Base64.getEncoder().encodeToString(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 1, 2))

@@ -11,7 +11,7 @@ import { useSession } from "./session"
 export type Container = { uuid: string; name: string }
 export type Resource = {
   uuid: string; name: string; status: string; bot: boolean; type: string; project: string; environment: string; url: string; description?: string
-  containers: Container[]; canControl: boolean; dashboard: string; meta: { display_name: string; note: string; favorite: number }
+  containers: Container[]; canControl: boolean; dashboard: string | null; meta: { display_name: string; note: string; favorite: number }
 }
 export type Projects = { groups: { name: string; uuid: string }[]; resources: Resource[]; updatedAt: number }
 export type Bot = {

@@ -3,7 +3,13 @@
 build/
 data/
 .env
+.env.*
+!.env.example
+deployment.json
+owner-setup.url
+member-invite.url
 *.db*
+*.sqlite*
 *.secret
 *.key
 node_modules/

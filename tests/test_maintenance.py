@@ -18,6 +18,22 @@ maintenance=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(maintenance)
 
 
+class BackupRepositoryTest(unittest.TestCase):
+    def test_public_or_source_repositories_are_rejected_before_reading_snapshots(self):
+        for destination in (maintenance.REPO.upper(), 'example/public-repo'):
+            with self.subTest(destination=destination), patch.object(maintenance, 'DEPLOY', {'backup_repo': destination}), patch.object(maintenance, 'gh', return_value='PUBLIC\n'), patch.object(maintenance, 'cli') as cli:
+                with self.assertRaisesRegex(RuntimeError, 'separate private'):
+                    maintenance.backups()
+                cli.assert_not_called()
+
+    def test_private_repository_is_used_for_offsite_backups(self):
+        destination = 'example/private-backups'
+        with patch.object(maintenance, 'DEPLOY', {'backup_repo': destination}), patch.object(maintenance, 'gh', side_effect=['PRIVATE\n', '{}', '{"assets": []}']) as gh, patch.object(maintenance, 'cli', return_value='{"backups": [{"uploaded": 1}], "keep": 30}'):
+            maintenance.backups()
+        gh.assert_any_call('release', 'view', 'encrypted-backups', '--repo', destination)
+        gh.assert_any_call('api', f'repos/{destination}/releases/tags/encrypted-backups')
+
+
 class ReleaseDeploymentTest(unittest.TestCase):
     head='a'*40
 

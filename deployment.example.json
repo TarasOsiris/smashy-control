@@ -1,0 +1,14 @@
+{
+  "service_uuid": "",
+  "project_uuid": "",
+  "server_uuid": "",
+  "url": "https://control.example.com",
+  "coolify_api_url": "http://coolify:8080/api/v1",
+  "coolify_dashboard_url": "https://coolify.example.com",
+  "coolify_network": "coolify",
+  "bot_resource_uuid": "",
+  "bot_admin_url": "http://ranking-bot:8080",
+  "bot_network": "",
+  "source_repo": "TarasOsiris/smashy-control",
+  "backup_repo": ""
+}

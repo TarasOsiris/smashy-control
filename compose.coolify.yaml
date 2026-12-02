@@ -6,15 +6,15 @@ services:
     init: true
     stop_grace_period: 20s
     environment:
-      PUBLIC_URL: https://admin.smashyapps.com
+      PUBLIC_URL: ${PUBLIC_URL}
       DATABASE_PATH: /data/admin.db
       PORT: "8080"
-      COOLIFY_API_URL: http://coolify:8080/api/v1
-      COOLIFY_DASHBOARD_URL: https://coolify.tleskiv.xyz
+      COOLIFY_API_URL: ${COOLIFY_API_URL}
+      COOLIFY_DASHBOARD_URL: ${COOLIFY_DASHBOARD_URL}
       COOLIFY_API_TOKEN: ${COOLIFY_API_TOKEN}
       SELF_RESOURCE_UUID: ${SELF_RESOURCE_UUID}
-      BOT_RESOURCE_UUID: ${BOT_RESOURCE_UUID:-jhm1k4lidqg7uwd1jue1twzb}
-      BOT_ADMIN_URL: http://ranking-bot-jhm1k4lidqg7uwd1jue1twzb:8080
+      BOT_RESOURCE_UUID: ${BOT_RESOURCE_UUID}
+      BOT_ADMIN_URL: ${BOT_ADMIN_URL}
       BOT_ADMIN_TOKEN: ${BOT_ADMIN_TOKEN}
       ALERT_TELEGRAM_BOT_TOKEN: ${ALERT_TELEGRAM_BOT_TOKEN}
       ALERT_TELEGRAM_CHAT_ID: ${ALERT_TELEGRAM_CHAT_ID}
@@ -42,7 +42,7 @@ volumes:
 networks:
   coolify:
     external: true
-    name: coolify
+    name: ${COOLIFY_NETWORK}
   tennis-bot:
     external: true
-    name: jhm1k4lidqg7uwd1jue1twzb
+    name: ${BOT_NETWORK}

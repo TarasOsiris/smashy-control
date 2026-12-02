@@ -1,6 +1,44 @@
 # Smashy Control
 
-A private owner dashboard for all resources in this Coolify team, with a dedicated Table Tennis Bot administration page. Kotlin 2.4.21, Ktor 3.6.1, Java 21 and SQLite. The frontend is a React app (Vite, TypeScript, Tailwind CSS v4, shadcn/ui on Radix, TanStack Query) built into the server's resources and served by Ktor; no external CDN or browser credentials.
+Smashy Control is an open-source, self-hosted dashboard for app release tracking, customer and product analytics, and Coolify operations. The dashboard requires an account. It runs on Kotlin, Ktor, Java 21 and SQLite, with a React frontend served by the same process. Released under the [MIT License](LICENSE).
+
+## Quick start
+
+Install Docker with the Compose plugin, then run:
+
+```sh
+git clone https://github.com/TarasOsiris/smashy-control.git
+cd smashy-control
+docker compose up -d --build --wait
+```
+
+The first build downloads the dependencies and runs the frontend and backend tests. The dashboard listens at `http://localhost:8080`. Retrieve the one-time owner setup link into a private local file:
+
+```sh
+umask 077
+docker compose exec -T app cat /data/owner-setup.url > owner-setup.url
+```
+
+Open the link from that file within 24 hours. Choose a username and a password of at least 14 characters, save the recovery codes and delete the local setup file. If the link expires, run `docker compose exec -T app /app/bin/project-admin --renew-setup` and retrieve it again.
+
+New installs start with an empty app portfolio. Add your first app under **Apps → Add app**. Coolify, the Table Tennis Bot, and Telegram alerts are optional. Copy [`.env.example`](.env.example) to `.env` to configure them or change the local port.
+
+## Deploy on a server
+
+With Docker Compose, put an HTTPS reverse proxy on the same host and forward your dashboard domain to `127.0.0.1:8080`. Set `PUBLIC_URL` in `.env` to the exact HTTPS origin, without a path. This sets the owner and invite link origin and enables secure session cookies. Use the same port in `SMASHY_PORT` and the proxy upstream if you change it.
+
+In Coolify, add a Dockerfile application from this Git repository. Route the HTTPS domain to container port `8080`, set `PUBLIC_URL` to that origin and add persistent storage mounted at `/data` that is writable by UID and GID `10002`. Use `/healthz` for the health check. Retrieve the setup link from `/data/owner-setup.url` through the container terminal or the operator CLI.
+
+| Environment variables | Purpose |
+| --- | --- |
+| `PUBLIC_URL` | Browser-facing origin, such as `https://control.example.com`. Defaults to `http://localhost:8080`. |
+| `SMASHY_PORT` | Host port in `compose.yaml`. Defaults to `8080`. Match this in `PUBLIC_URL` for local HTTP. |
+| `COOLIFY_API_URL`, `COOLIFY_API_TOKEN` | Enable Coolify resource monitoring and controls. Include `/api/v1` in the URL and use a dedicated token with `read`, `read:sensitive` and `deploy` permissions. |
+| `COOLIFY_DASHBOARD_URL`, `SELF_RESOURCE_UUID` | Add links to Coolify and protect the panel's own resource from stop and restart actions. Set the panel's resource UUID when connecting Coolify. |
+| `BOT_ADMIN_URL`, `BOT_ADMIN_TOKEN`, `BOT_RESOURCE_UUID` | Connect a compatible Table Tennis Bot and link its Coolify resource for logs. |
+| `ALERT_TELEGRAM_BOT_TOKEN`, `ALERT_TELEGRAM_CHAT_ID` | Send operational and app alerts to your Telegram chat. |
+
+The Compose `admin-data` volume holds the SQLite database, encryption key, screenshots and encrypted snapshots. Keep it when updating with `git pull --ff-only` followed by `docker compose up -d --build --wait`. Keep an independent copy of the recovery key. See [backups and offline restore](#encrypted-admin-backups-and-offline-restore) for details.
 
 ## Features
 
@@ -41,7 +79,7 @@ The UI lives in `web/`: shadcn/ui components in `web/src/components/ui`, pages i
 
 The UI tests (Vitest, jsdom, Testing Library) cover sign-in with a separate two-factor step (autocomplete hints, auto-submitted codes, recovery codes, going back), owner setup and member invite links (the invited email as username, expired invites), the change-password landing, the app log (platform and view filters, the day timeline with merged release steps and milestones, customer events with RevenueCat links and history, the Customers tab (overview, filters, search counts, sorting either way from the menu or column headings, paging, a portrait with activity chart, journey, plans, attribution, errors and links), release health and unusual days from PostHog, crash-free releases and new issues from Sentry, testing guides, commit screenshots and their viewer, marks with CSRF and request IDs, collapsed minor changes, stale-import warnings), app-log members seeing only the app log, admin members seeing everything but the owner account, view state (customer filters, project view, log tab and filter) kept in the URL, connecting Claude (consent with chosen scopes, sign-in first, loopback warning, expired requests, connections in Settings), the separate incident, app alert and weekly digest switches on Monitoring, project filters from the URL, confirmed project actions with idempotency keys, unsaved-notes protection, escaped bot feedback, confirmed claim decisions, authenticator setup, the command menu and the theme switch.
 
-Run the server with `PUBLIC_URL=http://localhost:8080`, `COOLIFY_API_URL`, `COOLIFY_API_TOKEN`, `COOLIFY_DASHBOARD_URL`, `BOT_ADMIN_URL`, `BOT_ADMIN_TOKEN`, `SELF_RESOURCE_UUID` and `BOT_RESOURCE_UUID` set privately in the environment. `DATABASE_PATH` defaults to `data/admin.db`. Use `./gradlew run` after setting these variables. For local development only, HTTP URLs produce non-Secure cookies; production requires HTTPS.
+Run `./gradlew run` after building the frontend. The local origin defaults to `http://localhost:8080` and `DATABASE_PATH` to `data/admin.db`. Pass optional integrations as environment variables. Use HTTPS for network deployments.
 
 ## App log imports
 
@@ -90,7 +128,7 @@ Rates count people, not events, so one person retrying a failing export twenty t
 
 Sentry adds crash-free users to the release card next to the version before it (once 20 people are behind the rate, with the same better or worse rule on the people who crashed) and the number of new issues, linked to them in Sentry. Errors and crashes (unhandled, fatal or error level) that hit at least five people get a row at the time Sentry first saw them, with the release they appeared in, the people and events so far, and whether they are resolved or escalating.
 
-Without that file, release import is skipped. Signing uses the host's `python3-jwt` and `python3-cryptography`. Each app stores its App Store app ID (the number in its App Store link) and Google Play package; edit them in the app's Edit dialog. Container commands: `--app-repos`, `--changes-import` (JSON stdin), `--app-stores`, `--releases-import` (JSON stdin), `--app-icon` (JSON stdin), `--purchases-import` (JSON stdin), `--customers-import` (JSON stdin), `--analytics-import` (JSON stdin), `--sentry-import` (JSON stdin), `--portraits-import` (JSON stdin), `--reviews-import` (JSON stdin), `--ads-import` (JSON stdin).
+Without the store configuration file, store release imports are skipped. Signing uses the host's `python3-jwt` and `python3-cryptography`. Each app stores its App Store app ID (the number in its App Store link) and Google Play package; edit them in the app's Edit dialog. Container commands: `--app-repos`, `--changes-import` (JSON stdin), `--app-stores`, `--releases-import` (JSON stdin), `--app-icon` (JSON stdin), `--purchases-import` (JSON stdin), `--customers-import` (JSON stdin), `--analytics-import` (JSON stdin), `--sentry-import` (JSON stdin), `--portraits-import` (JSON stdin), `--reviews-import` (JSON stdin), `--ads-import` (JSON stdin).
 
 ## Testing guides in commits
 
@@ -118,7 +156,9 @@ scripts/install-screens-client.sh macbook-air
 
 which creates the machine's token in the container (replacing an earlier one of that name), copies the script to `~/.local/lib/smashy-control/scripts` with the `~/.local/bin/smashy-screenshots` link, writes the token file over ssh without printing it, puts `~/.local/bin` on the PATH of non-interactive shells (`~/.zshenv`, `~/.profile`) and runs `--check`. Run it again after the script changes. Container commands: `--screens-token NAME` (prints a new token), `--screens-tokens` (names, created and last used) and `--screens-token-revoke NAME`.
 
-## Coolify on this host
+## Coolify operator scripts
+
+For the operator-managed setup with a prebuilt local image and existing Coolify and bot networks, copy [`deployment.example.json`](deployment.example.json) to `deployment.json` and fill in the service settings. Leave `service_uuid` empty for a new service.
 
 ```sh
 docker build --build-arg GIT_COMMIT="$(git rev-parse HEAD)" -t project-admin:local .
@@ -152,10 +192,10 @@ Everything that decides what a page shows is in the address, so a copied link op
 
 ## Claude (MCP)
 
-`https://admin.smashyapps.com/mcp` is a remote MCP server (Streamable HTTP, stateless JSON responses, protocol 2025-03-26 to 2025-11-25). Add it in Claude under Settings › Connectors › Add custom connector (no client ID or secret needed), or in Claude Code with:
+`https://control.example.com/mcp` is a remote MCP server (Streamable HTTP, stateless JSON responses, protocol 2025-03-26 to 2025-11-25). Add it in Claude under Settings › Connectors › Add custom connector (no client ID or secret needed), or in Claude Code with:
 
 ```sh
-claude mcp add --transport http smashy-control https://admin.smashyapps.com/mcp
+claude mcp add --transport http smashy-control https://control.example.com/mcp
 ```
 
 Claude opens the panel to sign in (with two-factor when on) and shows who is asking, where access goes and what it may read: **App log** (changes, store releases, revenue, customer events, release health, daily usage and unusual days, Sentry issues, the testing queue and versions), **Customers** (lists, portraits and who is at risk) and **Server and bot** (Coolify resources and logs, operations, monitoring, the bot overview). **Actions** (start, stop, restart and redeploy projects, reply to bot feedback, decide profile claims) is offered unchecked and must be ticked on purpose. App-log members can only share the app log; admins can share everything. Settings › Claude shows the URL, the Claude Code command and every connection, each of which can be ended at once.
@@ -200,7 +240,7 @@ The overview refreshes every 30 seconds while visible; project discovery is cach
 
 `.github/workflows/deploy.yml` runs for pushes to `main` and manual dispatch. Its Docker build runs UI and Ktor tests, then packages a tagged image and SHA-256 checksum. It uploads both to a draft `build-<full commit SHA>` prerelease and publishes only when the assets are complete. CI uses the built-in `GITHUB_TOKEN` with repository contents permission; it contains no host or Coolify credentials.
 
-After bootstrapping the new panel image using the manual deployment above, install the operator timer:
+For the [Coolify operator setup](#coolify-operator-scripts), set `source_repo` to the GitHub repository that builds your images. To enable off-server backups, set `backup_repo` in `deployment.json` to a separate private GitHub repository with an initial commit. Install the operator timer after starting the panel:
 
 ```sh
 scripts/install-maintenance.sh
@@ -213,7 +253,7 @@ The installer copies the scripts and service metadata to `~/.local/lib/smashy-co
 
 The host deployer checks trusted `main` for a matching published build, validates the image checksum, archive tag and source-revision label, retains `project-admin:previous`, restarts the existing Coolify service and verifies both container and public HTTPS health. Failed health checks restore the prior image; the failed revision is blocked from repeated deployment. Results, including the source revision, appear in Operations. To retry a blocked build after resolving its cause, remove only the matching `blocked` entry from `~/.local/state/smashy-control/maintenance.json` while the service is idle, or push a corrected commit. The deployer and restore command share an exclusive lock.
 
-The same timer records host `/proc` CPU and memory plus root-filesystem disk usage, checks every public resource URL (see Monitoring), uploads encrypted snapshots, and enforces off-server retention. `systemctl --user status` and the journal report timer or upload failures; the in-app upload timestamp confirms delivery. GitHub release assets keep ciphertext off this server but depend on continued access to the private repository.
+The same timer records host `/proc` CPU and memory plus root-filesystem disk usage, checks every public resource URL (see Monitoring) and, when a private backup repository is configured, uploads encrypted snapshots and enforces off-server retention. `systemctl --user status` and the journal report timer or upload failures; the in-app upload timestamp confirms delivery. GitHub release assets keep ciphertext off this server but depend on continued access to the private repository.
 
 ## Monitoring and alert limits
 
@@ -241,7 +281,7 @@ Every 15 minutes, the panel scans the latest 150 log lines from running resource
 
 ## Encrypted admin backups and offline restore
 
-Backups default to one snapshot every 24 hours and retention of 30 copies, locally and in the private `encrypted-backups` GitHub release. Settings allow 1–168 hours and 3–90 copies. The panel encrypts each consistent SQLite snapshot and decrypts it into an isolated temporary database for `PRAGMA integrity_check` and schema validation before retaining it. Backups exposes creation, upload status, encrypted download and repeatable restore checks. Rehearsals never replace the live database.
+Backups default to one local snapshot every 24 hours and retention of 30 copies. The optional host timer uploads encrypted copies to an `encrypted-backups` release in the separate private backup repository. Settings allow 1–168 hours and 3–90 copies. The panel encrypts each consistent SQLite snapshot and decrypts it into an isolated temporary database for `PRAGMA integrity_check` and schema validation before retaining it. Backups exposes creation, upload status, encrypted download and repeatable restore checks. Rehearsals never replace the live database.
 
 `SCF1` files contain a 20-byte header (format magic and random file identifier), followed by ordered frames of up to 1 MiB plaintext. Each frame records a big-endian ciphertext length, a 12-byte random nonce and AES-256-GCM ciphertext/tag. The header and frame index are authenticated. A mandatory authenticated empty end frame rejects truncation; reordering, altered data and trailing bytes are rejected. Small secrets such as TOTP enrollment use the separate `SCV1` AES-GCM envelope. Neither format includes the key.
 

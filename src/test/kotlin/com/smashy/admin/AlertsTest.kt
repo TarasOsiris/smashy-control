@@ -21,7 +21,7 @@ class AlertsTest {
         override suspend fun send(text: String) { check(!down) { "Telegram unavailable" }; sent += text }
     }
     private class Fixture(val db: Store) {
-        val log = AppLog(db); val bot = Bot(); var now = System.currentTimeMillis()
+        val log = AppLog(db, seedApps = true); val bot = Bot(); var now = System.currentTimeMillis()
         val alerts = Alerts(db, log, bot, "https://admin.test/", clock = { now })
         val app = log.apps().first { it.str("name") == "Captions Bro" }.long("id")
         fun run() = runBlocking { alerts.run() }
