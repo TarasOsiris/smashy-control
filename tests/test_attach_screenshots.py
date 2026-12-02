@@ -22,7 +22,10 @@ class AttachScreenshotsTest(unittest.TestCase):
         self.dir=tempfile.TemporaryDirectory();self.addCleanup(self.dir.cleanup)
         self.calls=[]
         # The panel host: no token file, so images go to the container.
-        config=patch.object(attach,'CONFIG',Path(self.dir.name)/'screens.json');config.start();self.addCleanup(config.stop)
+        root=Path(self.dir.name)
+        (root/'deployment.json').write_text(json.dumps({'service_uuid':'x'}))
+        for fixture in (patch.object(attach,'ROOT',root),patch.object(attach,'CONFIG',root/'screens.json')):
+            fixture.start();self.addCleanup(fixture.stop)
 
     def file(self,name,data=PNG):
         path=Path(self.dir.name)/name;path.write_bytes(data);return str(path)
@@ -39,7 +42,7 @@ class AttachScreenshotsTest(unittest.TestCase):
 
     def run_main(self,argv,**fake):
         out=io.StringIO()
-        with patch.object(attach.subprocess,'run',side_effect=self.fake_run(**fake)),patch.object(attach,'container',return_value='project-admin-x'):
+        with patch.object(attach.subprocess,'run',side_effect=self.fake_run(**fake)):
             attach.main(argv,out)
         return out.getvalue()
 
