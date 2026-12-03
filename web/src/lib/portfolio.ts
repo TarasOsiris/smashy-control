@@ -3,7 +3,7 @@
  * need the owner now (escalating crashes, low crash-free rates, customers about to lapse, stuck releases, revenue that
  * stopped, unanswered unhappy reviews).
  */
-import { PLATFORMS, type App, type AppsData } from "./applog"
+import { PLATFORMS, STORES, type App, type AppsData } from "./applog"
 import { money } from "./format"
 import { ISSUE_MIN_PEOPLE, MIN_PEOPLE, percentFine, plainVersion, type Analytics } from "./health"
 import type { RiskReason } from "./customers"
@@ -55,6 +55,8 @@ export type Attention = {
 }
 /** How far back unanswered one- and two-star reviews count. */
 export const UNANSWERED_DAYS = 14
+/** A one- or two-star review of the last [UNANSWERED_DAYS] days still without a reply. */
+export const unanswered = (r: Review, now = Date.now()) => r.rating <= 2 && !r.responded && r.at >= now - UNANSWERED_DAYS * DAY
 /** How much recurring revenue may fall in 30 days before it is called out. */
 export const MRR_DROP = 0.2
 
@@ -98,8 +100,12 @@ export function attention(data: AppsData, summaries: AppSummary[], analytics?: A
       out.push({ key: `revenue-${app.id}`, appId: app.id, kind: "revenue", tone: "warn", text: "No revenue in the last 7 days", detail: `${money(-revenue.delta, "USD")} the 7 days before`, href: href("apps", { app: app.slug, show: "purchases" }) })
     if (mrr?.change != null && mrr.change <= -MRR_DROP)
       out.push({ key: `mrr-${app.id}`, appId: app.id, kind: "revenue", tone: "warn", text: `Recurring revenue down ${Math.round(-mrr.change * 100)}% in 30 days`, detail: `${money(mrr.value ?? 0, "USD")} a month now`, href: href("apps", { app: app.slug, show: "purchases" }), measure: -mrr.change })
-    const unhappy = (reviews ?? []).filter((r) => r.appId === app.id && r.rating <= 2 && !r.responded && r.at >= now - UNANSWERED_DAYS * DAY)
-    if (unhappy.length) out.push({ key: `reviews-${app.id}`, appId: app.id, kind: "reviews", tone: "warn", text: `${unhappy.length} unhappy ${unhappy.length === 1 ? "review" : "reviews"} without a reply`, detail: `1–2 stars in the last ${UNANSWERED_DAYS} days`, href: href("apps", { app: app.slug, tab: "reviews", rating: "low" }), measure: unhappy.length })
+    const unhappy = (reviews ?? []).filter((r) => r.appId === app.id && unanswered(r, now))
+    // The Reviews tab shows one store at a time: link to the store with most of them and name the split when both have some.
+    const onPlay = unhappy.filter((r) => r.store === "play").length, onAppStore = unhappy.length - onPlay
+    if (unhappy.length) out.push({ key: `reviews-${app.id}`, appId: app.id, kind: "reviews", tone: "warn", text: `${unhappy.length} unhappy ${unhappy.length === 1 ? "review" : "reviews"} without a reply`,
+      detail: `1–2 stars in the last ${UNANSWERED_DAYS} days${onPlay && onAppStore ? ` · ${onAppStore} on ${STORES.app_store}, ${onPlay} on ${STORES.play}` : ""}`,
+      href: href("apps", { app: app.slug, tab: "reviews", store: onPlay > onAppStore ? "play" : undefined, rating: "low" }), measure: unhappy.length })
   }
   const order = new Map(summaries.map((s, i) => [s.app.id, i]))
   return out.sort((x, y) => Number(y.tone === "bad") - Number(x.tone === "bad") || (order.get(x.appId) ?? 0) - (order.get(y.appId) ?? 0))

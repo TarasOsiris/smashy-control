@@ -143,6 +143,10 @@ describe("apps overview", () => {
     expect(items.map((i) => i.key)).toEqual(expect.arrayContaining(["crash-1-crash-android-Android_0.1.18", "release-1-1.12-ios-Preparing_for_submission"]))
     expect(attention(d, summaries, analytics, reviews, now + D).find((i) => i.kind === "release")?.key).toBe("release-1-1.12-ios-Preparing_for_submission")
     expect(attention(data({}), appSummaries(data({}), [app], undefined, undefined, undefined, now), undefined, [], now)).toEqual([])
+    // Unhappy reviews in both stores: the link opens the store with most of them and the detail names the split.
+    const mixed = [...reviews, { appId: 1, store: "app_store", rating: 1, responded: false, at: now - D }, { appId: 1, store: "play", rating: 2, responded: false, at: now - D }] as Review[]
+    expect(attention(d, summaries, analytics, mixed, now).find((i) => i.kind === "reviews")).toMatchObject({ text: "3 unhappy reviews without a reply",
+      detail: "1–2 stars in the last 14 days · 1 on App Store, 2 on Google Play", href: "#apps?app=captions-bro&tab=reviews&store=play&rating=low" })
   })
 
   it("hides snoozed items until they end or get clearly worse", () => {
@@ -191,7 +195,7 @@ describe("apps home page", () => {
     expect(within(row).getByRole("link", { name: /Captions Bro/ })).toHaveAttribute("href", "#apps?app=captions-bro")
     expect(await screen.findByRole("columnheader", { name: "At risk" })).toBeInTheDocument()
     await waitFor(() => expect(document.querySelector('[data-kind="risk"]')).toHaveTextContent(/2 customers are about to stop paying.*\$7\.32 a month at stake · 1 turned off renewal, 1 payment failing/))
-    expect(document.querySelector('[data-kind="reviews"] a')).toHaveAttribute("href", "#apps?app=captions-bro&tab=reviews&rating=low")
+    expect(document.querySelector('[data-kind="reviews"] a')).toHaveAttribute("href", "#apps?app=captions-bro&tab=reviews&store=play&rating=low")
   })
 
   it("snoozes an item for a week and shows it again on request", async () => {
@@ -254,7 +258,7 @@ describe("review replies", () => {
       if (path.startsWith("/api/review/reply")) { if (init?.method === "POST") status = "running"; return view() }
       return base(path)
     })
-    await renderApp("#apps?app=captions-bro&tab=reviews")
+    await renderApp("#apps?app=captions-bro&tab=reviews&store=play")
     const user = userEvent.setup()
     const review = await waitFor(() => { const r = document.querySelector('[data-review="gp:unhappy"]'); expect(r).not.toBeNull(); return r as HTMLElement })
     await user.click(within(review).getByRole("button", { name: /Draft a reply/ }))
@@ -273,7 +277,7 @@ describe("review replies", () => {
 
   it("offers no drafts to members", async () => {
     mockApi(routes(member))
-    await renderApp("#apps?app=captions-bro&tab=reviews")
+    await renderApp("#apps?app=captions-bro&tab=reviews&store=play")
     await waitFor(() => expect(document.querySelector('[data-review="gp:unhappy"]')).not.toBeNull())
     expect(screen.queryByRole("button", { name: /Draft a reply/ })).toBeNull()
   })

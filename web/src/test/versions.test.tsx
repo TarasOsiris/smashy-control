@@ -171,14 +171,22 @@ describe("reviews, ads, uptime and conversion", () => {
     expect(document.querySelector('[data-review="unknown"]')).toHaveTextContent("Platform unavailable")
     expect(document.querySelector('[data-review="unknown"]')).toHaveTextContent("Version unavailable")
     expect(document.querySelector('[data-review="b"]')).toHaveTextContent(/macOS.*Ukraine.*Version 1.11/)
-    expect(document.querySelector('[data-review="c"]')).toHaveTextContent("Android")
-    await user.click(screen.getByRole("radio", { name: /1–2 ★ 2/ }))
-    const shown = [...document.querySelectorAll(".review-item")].map((r) => r.textContent)
-    expect(shown).toHaveLength(2)
+    // One store at a time: App Store first, with each store's review count and its unanswered 1–2 star reviews.
+    expect(document.querySelector('[data-review="c"]')).toBeNull()
+    const stores = screen.getByRole("radiogroup", { name: "Store" })
+    expect(within(stores).getByRole("radio", { name: "App Store: 3 reviews" })).toHaveTextContent("App Store3")
+    expect(within(stores).getByRole("radio", { name: "Google Play: 1 review, 1 unhappy without a reply" })).toHaveTextContent("Google Play1· 1 to answer")
+    await user.click(screen.getByRole("radio", { name: /1–2 ★ 1/ }))
+    let shown = [...document.querySelectorAll(".review-item")].map((r) => r.textContent)
     // App Store territories are three letters: UKR is Ukraine, not the United Kingdom.
-    expect(shown[0]).toMatch(/★☆☆☆☆.*Title b.*Replied.*Body b.*App Store.*🇺🇦 Ukraine/)
+    expect(shown).toHaveLength(1); expect(shown[0]).toMatch(/★☆☆☆☆.*Title b.*Replied.*Body b.*🇺🇦 Ukraine/)
+    await user.click(within(stores).getByRole("radio", { name: /Google Play/ }))
+    expect(location.hash).toContain("store=play")
+    expect(document.querySelector('[data-rating="ios"]')).toBeNull()
+    expect(document.querySelector('[data-rating="play"]')).toHaveTextContent(/2\.00.*average of 1 review$/)
+    shown = [...document.querySelectorAll(".review-item")].map((r) => r.textContent)
     // Google Play gives a language, not a country.
-    expect(shown[1]).toMatch(/★★☆☆☆.*Body c.*Google Play.*German.*Version 0\.1\.18/)
+    expect(shown).toHaveLength(1); expect(shown[0]).toMatch(/★★☆☆☆.*Body c.*Android.*German.*Version 0\.1\.18/)
   })
 
   it("puts Apple Ads spend next to the customers it brought, by campaign and keyword", async () => {

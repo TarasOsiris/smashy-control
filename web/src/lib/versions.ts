@@ -286,7 +286,7 @@ export function appKpis(data: AppsData, app: App, analytics?: Analytics, ratings
   const rated = ratings.filter((r) => r.average != null && (r.count ?? 0) > 0).sort((x, y) => (y.count ?? 0) - (x.count ?? 0))[0]
   if (rated) kpis.push({ key: "rating", label: `Rating, ${rated.label}`, value: rated.average, format: "rating", note: `${rated.count} ratings` })
   const play = app.platformKeys.includes("android") ? playReviewAverage(extras.reviews, app) : null
-  if (play) kpis.push({ key: "rating-play", label: "Google Play reviews", value: play.average, format: "rating", note: `average of ${plural(play.count, "review")}, 6 months`, tone: play.average < 3.5 ? "bad" : undefined, href: href("apps", { app: app.slug, tab: "reviews" }) })
+  if (play) kpis.push({ key: "rating-play", label: "Google Play reviews", value: play.average, format: "rating", note: `average of ${plural(play.count, "review")}, 6 months`, tone: play.average < 3.5 ? "bad" : undefined, href: href("apps", { app: app.slug, tab: "reviews", store: "play" }) })
   for (const p of app.platformKeys) {
     const live = liveVersion(data, app, p)
     const crash = live ? releaseHealth(analytics, app.id, [p], live.version)?.crash : null
