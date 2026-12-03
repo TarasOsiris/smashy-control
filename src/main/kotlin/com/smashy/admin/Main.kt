@@ -34,7 +34,7 @@ fun ApplicationCall.appsOnly() = attributes.contains(memberKey) && attributes.ge
 private val ownerAccount = Regex("/api/(password|security(/.*)?)")
 /** What a member ("apps" role) may call: the app log, and marking changes. Everything else is owner-only. */
 private val memberAllowed = listOf(
-    HttpMethod.Get to Regex("/api/(apps|changes|releases|purchases|analytics|reviews|website)"),
+    HttpMethod.Get to Regex("/api/(apps|changes|releases|purchases|analytics|reviews|website|aso)"),
     HttpMethod.Get to Regex("/api/screens/[a-f0-9]{32}(-t)?\\.jpg"),
     HttpMethod.Post to Regex("/api/changes/\\d+"),
     HttpMethod.Post to Regex("/api/logout"),
@@ -133,6 +133,7 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
         appLogRoutes(appLog,store,screens)
         screenUploadRoutes(screens,ScreenTokens(store),store,appLog::repos)
         insightRoutes(insights)
+        asoRoutes(Aso(store))
         oauthRoutes(oauth,store)
         mcpRoutes(mcp,oauth)
         analysisRoutes(analyses,appLog,store,insights)
@@ -306,6 +307,8 @@ fun main(args: Array<String>) {
     if(args.firstOrNull()=="--uptime-import"){println(obj("rows" to Insights(store).importUptime(Json.parseToJsonElement(readln()).jsonObject)));store.close();return}
     if(args.firstOrNull()=="--ads-import"){AppLog(store);println(obj("rows" to Insights(store).importAds(Json.parseToJsonElement(readln()).jsonObject)));store.close();return}
     if(args.firstOrNull()=="--website-import"){AppLog(store);println(obj("rows" to Insights(store).importWebsite(Json.parseToJsonElement(readln()).jsonObject)));store.close();return}
+    if(args.firstOrNull()=="--aso-runs"){println(Aso(store).runs());store.close();return}
+    if(args.firstOrNull()=="--aso-import"){AppLog(store);println(obj("rows" to Aso(store).importAso(Json.parseToJsonElement(readln()).jsonObject)));store.close();return}
     if(args.firstOrNull()=="--site-website-import"){println(obj("rows" to Insights(store).importSiteWebsite(Json.parseToJsonElement(readln()).jsonObject)));store.close();return}
     if(args.firstOrNull()=="--app-stores"){println(obj("apps" to AppLog(store).storeIds()));store.close();return}
     if(args.firstOrNull()=="--releases-import"){val events=AppLog(store).importReleases(Json.parseToJsonElement(readln()).jsonObject);println(obj("events" to events));store.close();return}

@@ -58,7 +58,6 @@ class Insights(private val db: Store) {
     }
 
     private fun stamp(kind: String) = db.setting("import_${kind}_at", System.currentTimeMillis().toString())
-    private fun requireApp(id: Long) { if (db.rows("SELECT id FROM apps WHERE id=?", id).isEmpty()) throw NoSuchElementException("App not found.") }
     private fun count(o: JsonObject, key: String) = ((o[key] as? JsonPrimitive)?.longOrNull ?: 0L).also { require(it in 0..1_000_000_000) { "Invalid $key." } }
     private fun stars(o: JsonObject, key: String) = (o[key] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull?.also { require(it.isFinite() && it in 0.0..5.0) { "Invalid $key." } }
 
@@ -68,7 +67,7 @@ class Insights(private val db: Store) {
      * Ratings keep one snapshot per platform, storefront and day.
      */
     fun importReviews(value: JsonObject): Int {
-        val appId = value.long("app"); requireApp(appId)
+        val appId = value.long("app"); db.requireApp(appId)
         val reviews = (value["reviews"] as? JsonArray).orEmpty().map { it.jsonObject }
         val ratings = (value["ratings"] as? JsonArray).orEmpty().map { it.jsonObject }
         require(reviews.size <= 5000 && ratings.size <= 200) { "Too many rows in one import." }
@@ -195,7 +194,7 @@ class Insights(private val db: Store) {
      * `installs` are tap-through installs and `totalInstalls` include view-through ones.
      */
     fun importAds(value: JsonObject): Int {
-        val appId = value.long("app"); requireApp(appId)
+        val appId = value.long("app"); db.requireApp(appId)
         val from = value.str("from"); val to = value.str("to")
         require(day.matches(from) && day.matches(to) && from <= to && java.time.LocalDate.parse(from).plusDays(92) >= java.time.LocalDate.parse(to)) { "Invalid report window." }
         val rows = (value["rows"] as? JsonArray).orEmpty().map { it.jsonObject }
@@ -234,7 +233,7 @@ class Insights(private val db: Store) {
      * their RevenueCat spend in USD; cost per trial and per paying customer divide the spend (in the ads currency) by them.
      */
     fun ads(app: Long): JsonObject {
-        requireApp(app)
+        db.requireApp(app)
         val rows = db.rows("SELECT day, level, campaign_id campaignId, campaign, ad_group_id adGroupId, ad_group adGroup, keyword_id keywordId, keyword, match_type matchType, spend, currency, impressions, taps, installs, total_installs totalInstalls FROM app_ads WHERE app_id=? ORDER BY day LIMIT 200000", app)
         val since = rows.minOfOrNull { it.str("day") }
         val start = since?.let { java.time.LocalDate.parse(it).atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli() } ?: 0L
@@ -343,7 +342,7 @@ class Insights(private val db: Store) {
      * over 90 days, and 30d/90d breakdowns of traffic sources, top pages, countries, devices and outbound link clicks.
      */
     fun importWebsite(value: JsonObject): Int {
-        val appId = value.long("app"); requireApp(appId)
+        val appId = value.long("app"); db.requireApp(appId)
         val w = validateWebsite(value)
         val now = System.currentTimeMillis()
         stamp("website")
@@ -395,7 +394,7 @@ class Insights(private val db: Store) {
 
     /** Full GA4 landing page analytics for one app (empty shape when nothing has been imported yet). */
     fun website(app: Long): JsonObject {
-        requireApp(app)
+        db.requireApp(app)
         val r = db.rows("SELECT app_id appId, property_id propertyId, updated, summary, days, sources, pages, countries, devices, clicks FROM app_website WHERE app_id=?", app).firstOrNull()
             ?: return emptyWebsite("appId" to app)
         return shapeWebsiteRow(r, "appId" to r.long("appId"))

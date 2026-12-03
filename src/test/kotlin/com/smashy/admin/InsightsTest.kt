@@ -211,6 +211,81 @@ class InsightsTest {
         }
     }
 
+    private fun asoRun(run: Long, date: String, verdict: String, reviews: Int, rank: Int?) = obj("runId" to run, "dataDate" to date, "verdict" to verdict,
+        "metrics" to listOf(obj("key" to "metric.reviews", "label" to "Ratings", "value" to reviews, "of" to null, "note" to null)),
+        "ranks" to obj("auto captions" to obj("us" to rank)))
+    private fun asoMarket(market: Long, platform: String, store: String, run: Long) = obj("market" to market, "platform" to platform, "storeId" to store, "country" to "us",
+        "name" to "Captions Bro", "runId" to run, "dataDate" to "2026-12-01", "finishedAt" to 1796091585, "schemaVersion" to 10,
+        "report" to obj("summary" to obj("verdict" to "fix_first", "headline" to "Ratings hold it back", "bullets" to listOf("Only 1 rating")),
+            "metrics" to listOf(obj("key" to "metric.reviews", "label" to "Ratings", "value" to 4)),
+            "keywords" to listOf(obj("keyword" to "auto captions", "ranks" to obj("us" to 37), "verdict" to "target", "reason" to "Fell from #29")),
+            "recommendations" to listOf(obj("priority" to 1, "action" to "Ask for ratings after export", "effort" to "S")),
+            "secret_extra" to "not kept"),
+        "history" to listOf(asoRun(run, "2026-12-01", "fix_first", 4, 37), asoRun(run - 100, "2026-11-24", "fix_first", 1, 29)))
+
+    @Test fun `pumf reports replace an app's markets, keep known report parts and stay readable to members`() = testApplication {
+        Store(":memory:").use { db ->
+            val log = AppLog(db, seedApps = true); val aso = Aso(db); val app = captions(log)
+            val t = randomToken(); db.prepareSetup(t); check(db.setup(t, "owner", ownerPassword))
+            application { adminModule(db, Projects(), Bot(), "https://admin.test") }
+            val (member, owner) = member(db)
+            val empty = client.get("/api/aso?app=$app") { header(HttpHeaders.Cookie, owner) }
+            assertEquals(0, Json.parseToJsonElement(empty.bodyAsText()).jsonObject["markets"]!!.jsonArray.size)
+            assertEquals(2, aso.importAso(obj("app" to app, "markets" to listOf(asoMarket(12, "mac", "6770987720", 482), asoMarket(9, "ios", "6770987720", 479)))))
+            assertTrue(log.importTimes().long("aso") > System.currentTimeMillis() - 60_000)
+            for (cookie in listOf(member, owner)) {
+                val detail = client.get("/api/aso?app=$app") { header(HttpHeaders.Cookie, cookie) }
+                assertEquals(HttpStatusCode.OK, detail.status, detail.bodyAsText())
+                val markets = Json.parseToJsonElement(detail.bodyAsText()).jsonObject["markets"]!!.jsonArray.map { it.jsonObject }
+                // iPhone before Mac; unknown report parts are dropped; history keeps its order and ranks.
+                assertEquals(listOf("ios", "mac"), markets.map { it.str("platform") })
+                val report = markets[0]["report"]!!.jsonObject
+                assertNull(report["secret_extra"]); assertEquals("fix_first", report["summary"]!!.jsonObject.str("verdict"))
+                assertEquals(1796091585000L, markets[0].long("finishedAt"))
+                val history = markets[0]["history"]!!.jsonArray.map { it.jsonObject }
+                assertEquals(listOf("2026-12-01", "2026-11-24"), history.map { it.str("dataDate") })
+                assertEquals(29L, history[1]["ranks"]!!.jsonObject["auto captions"]!!.jsonObject.long("us"))
+                val overview = client.get("/api/aso") { header(HttpHeaders.Cookie, cookie) }
+                val brief = Json.parseToJsonElement(overview.bodyAsText()).jsonObject["apps"]!!.jsonArray.single().jsonObject
+                assertEquals(app, brief.long("appId")); assertEquals(1L, brief["markets"]!!.jsonArray[0].jsonObject.long("recommendations"))
+            }
+            // A later import replaces the app's markets: the Mac market was removed in Pumf.
+            assertEquals(1, aso.importAso(obj("app" to app, "markets" to listOf(asoMarket(9, "ios", "6770987720", 480)))))
+            assertEquals(listOf(9L), aso.aso(app)["markets"]!!.jsonArray.map { it.jsonObject.long("market") })
+            assertEquals("9:480", aso.runs()["apps"]!!.jsonObject.str(app.toString()))
+            // Long keyword lists are cut to the panel's limits rather than refused.
+            val long = JsonObject(asoRun(1, "2026-12-01", "x", 1, 1) + ("ranks" to JsonObject((1..350).associate { "k".repeat(250) + it to obj("us" to it, "USA" to 1) })))
+            aso.importAso(obj("app" to app, "markets" to listOf(JsonObject(asoMarket(9, "ios", "6770987720", 480) + ("history" to JsonArray(listOf(long)))))))
+            val ranks = aso.aso(app)["markets"]!!.jsonArray[0].jsonObject["history"]!!.jsonArray[0].jsonObject["ranks"]!!.jsonObject
+            assertTrue(ranks.size <= 300 && ranks.keys.all { it.length <= 200 } && ranks.values.all { it.jsonObject.keys == setOf("us") })
+            // A missing market list is a broken import, never a removal.
+            assertFailsWith<IllegalArgumentException> { aso.importAso(obj("app" to app)) }
+            aso.importAso(obj("app" to app, "markets" to listOf(asoMarket(9, "ios", "6770987720", 480))))
+            // Rejected: bad store IDs, dates, numbers in history, unknown apps, and oversized reports.
+            assertFailsWith<IllegalArgumentException> { aso.importAso(obj("app" to app, "markets" to listOf(JsonObject(asoMarket(9, "ios", "id 1", 480))))) }
+            assertFailsWith<IllegalArgumentException> { aso.importAso(obj("app" to app, "markets" to listOf(JsonObject(asoMarket(9, "ios", "1", 480) + ("dataDate" to JsonPrimitive("yesterday")))))) }
+            assertFailsWith<IllegalArgumentException> { aso.importAso(obj("app" to app, "markets" to listOf(JsonObject(asoMarket(9, "ios", "1", 480) + ("report" to obj("keywords" to "x".repeat(500_000))))))) }
+            // Numbers given as text count, anything else becomes null; oversized optional parts are dropped, not refused.
+            val loose = JsonObject(asoRun(1, "2026-12-01", "x", 1, 1) + ("metrics" to JsonArray(listOf(obj("key" to "a", "value" to "4.5"), obj("key" to "b", "value" to "many")))))
+            aso.importAso(obj("app" to app, "markets" to listOf(JsonObject(asoMarket(9, "ios", "1", 480) + mapOf("history" to JsonArray(listOf(loose)),
+                "report" to obj("summary" to obj("verdict" to "grow"), "metrics" to listOf(obj("key" to "r", "value" to "5")), "strategies" to obj("x" to "s".repeat(500_000))))))))
+            val stored = aso.aso(app)["markets"]!!.jsonArray[0].jsonObject
+            assertEquals(listOf(4.5, null), stored["history"]!!.jsonArray[0].jsonObject["metrics"]!!.jsonArray.map { it.jsonObject["value"]!!.jsonPrimitive.doubleOrNull })
+            assertEquals(5.0, stored["report"]!!.jsonObject["metrics"]!!.jsonArray[0].jsonObject["value"]!!.jsonPrimitive.double)
+            assertNull(stored["report"]!!.jsonObject["strategies"]); assertNotNull(stored["report"]!!.jsonObject["summary"])
+            aso.importAso(obj("app" to app, "markets" to listOf(asoMarket(9, "ios", "6770987720", 480))))
+            assertFailsWith<NoSuchElementException> { aso.importAso(obj("app" to 9999, "markets" to emptyList<String>())) }
+            assertEquals(1, aso.aso(app)["markets"]!!.jsonArray.size)
+            val mcp = Mcp(log, db, Projects(), Bot(), null, emptyList())
+            val result = mcp.handle(obj("jsonrpc" to "2.0", "id" to 1, "method" to "tools/call", "params" to obj("name" to "get_aso_report", "arguments" to obj("app" to "captions-bro"))), Grant(1, null, OAuth.scopes.keys, "test"))["result"]!!.jsonObject
+            val market = Json.parseToJsonElement(result["content"]!!.jsonArray[0].jsonObject.str("text")).jsonObject["markets"]!!.jsonArray.single().jsonObject
+            assertEquals("2026-11-24", market.str("previousReport"))
+            assertEquals(1L, market["metrics"]!!.jsonArray.single().jsonObject.long("previous"))
+            assertEquals(29L, market["keywords"]!!.jsonArray.single().jsonObject["previousRanks"]!!.jsonObject.long("us"))
+            assertNull(market["niche"])
+        }
+    }
+
     @Test fun `website analytics upsert per app, save discovered property id and stay readable to members`() = testApplication {
         Store(":memory:").use { db ->
             val log = AppLog(db, seedApps = true); val insights = Insights(db); val app = captions(log)

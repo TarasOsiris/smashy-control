@@ -48,6 +48,7 @@ private val platformArg = "platform" to s("Only this platform.", AppLog.platform
  */
 class Mcp(private val log: AppLog, private val db: Store, private val projects: ProjectControl, private val bot: BotControl, private val features: Features?,
           private val secrets: List<String>, private val screens: ChangeScreens? = null, private val insights: Insights = Insights(db)) {
+    private val aso = Aso(db)
     companion object {
         val versions = listOf("2025-11-25", "2025-06-18", "2025-03-26")
         private const val maxOutput = 200_000
@@ -117,6 +118,8 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
             schema(appOptional, daysArg(30, 180), "max_rating" to i("Only reviews with at most this many stars, e.g. 2 for the unhappy ones.", 1, 5), "store" to s("Only this store.", listOf("app_store", "play")), "limit" to i("Most reviews to return, newest first.", 1, 500, 50))) { a, _ -> reviews(a) },
         McpTool("get_website_analytics", "Get landing page analytics", "apps", "Google Analytics 4 traffic for an app's landing page (or every app with GA4 connected): visitors, sessions, engagement rate, page views and duration over 7d (vs prior 7d), 30d and 90d, daily trend, top traffic sources, top pages, countries, devices and outbound store link clicks.",
             schema(appOptional, "range" to s("Breakdown window: 30d or 90d (default 30d).", listOf("30d", "90d")))) { a, _ -> websiteAnalytics(a) },
+        McpTool("get_aso_report", "Get ASO report", "apps", "The latest weekly Pumf.it App Review report for each market (an app in one store country) followed in Pumf: verdict, headline and key points, metrics (rating, ratings count, chart position, keywords ranked) next to the previous report, listing checks (good, warn, bad), prioritized recommendations with effort and what to watch, how the previous advice worked out, and the keyword table with each keyword's rank per country, its change since the previous report, verdict (target, keep, drop) and reason. With details: niche demand and competitors, paste-ready suggested title, subtitle and keyword field next to the live listing, alternative listing strategies, review complaint and praise themes of the app and its rivals, and phrases not used yet. Every app in brief when no app is given.",
+            schema(appOptional, platformArg, "details" to b("Include niche, suggested metadata, strategies, review themes and unused phrases. Ask per platform when an app has several markets.", false))) { a, _ -> asoReport(a) },
         McpTool("mark_change", "Mark a change checked", "apps", "Mark a change from get_changes as checked (tested), or clear the mark. This is the only thing these tools change.",
             schema("change_id" to i("The change's id from get_changes.", 1, Int.MAX_VALUE), "marked" to b("true to mark it checked, false to clear the mark.", true), required = listOf("change_id")), readOnly = false) { a, _ -> markChange(a) },
         McpTool("list_customers", "List customers", "customers", "One app's RevenueCat customers (including free users who never started a trial or bought anything) with the Customers tab's summary: paying customers and revenue, subscribed now (renewing), cancelled but still running, in a trial, free access, who used the app this week, who came from ads, who hit errors or crashed, customers at risk and the monthly revenue at stake, and breakdowns by source, country and plan. Each row: the name and email the app gave RevenueCat (when it did), state with its next date, total spent, current plan and renewal, country, platform, app version, device, first seen and last active, PostHog sessions and active days, Sentry issues and error events, attribution (Apple Search Ads campaign, ad group, keyword) and why they are at risk.",
@@ -409,6 +412,36 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
             "sources" to data.child("sources")?.list(range), "pages" to data.child("pages")?.list(range),
             "countries" to data.child("countries")?.list(range)?.map { c -> o("country" to countryName(c.str("country")), "code" to c.str("country"), "users" to c.long("users"), "sessions" to c.long("sessions")) },
             "devices" to data.child("devices")?.list(range), "outboundClicks" to data.child("clicks")?.list(range))
+    }
+
+    private fun asoReport(a: JsonObject): JsonElement {
+        val app = app(a.text("app")); val names = slugs()
+        val none = "No Pumf.it reports yet: the hourly host import needs a Pumf API token (see \"ASO reports\" in the operator guide) and reads apps followed in Pumf whose App Store ID or Google Play package matches the app's."
+        if (app == null) {
+            val rows = aso.overview().list("apps").map { r -> o("app" to names[r.long("appId")], "markets" to r.list("markets").map { m ->
+                o("platform" to m.str("platform"), "country" to m.str("country"), "dataDate" to m.str("dataDate"), "summary" to m.child("summary"), "metrics" to m["metrics"], "recommendations" to m["recommendations"])
+            }) }
+            return o("apps" to rows, "note" to if (rows.isEmpty()) none else null)
+        }
+        val platform = a.text("platform")
+        val markets = aso.aso(app.long("id")).list("markets").filter { platform == null || it.str("platform") == platform }
+        if (markets.isEmpty()) return o("app" to app.str("slug"), "note" to if (platform != null) "No Pumf.it market for this app on $platform." else none)
+        val details = a.flag("details", false)
+        return o("app" to app.str("slug"), "markets" to markets.map { m ->
+            val r = m.child("report") ?: JsonObject(emptyMap()); val history = m.list("history")
+            val previous = history.getOrNull(1)
+            val before = previous?.list("metrics")?.associate { it.str("key") to it["value"] }.orEmpty()
+            val ranksBefore = previous?.child("ranks")
+            o("platform" to m.str("platform"), "storeId" to m.str("storeId"), "country" to m.str("country"), "name" to m.str("name"), "dataDate" to m.str("dataDate"),
+                "previousReport" to previous?.str("dataDate"), "summary" to r["summary"],
+                "metrics" to r.list("metrics").map { x -> JsonObject(x + ("previous" to (before[x.str("key")] ?: JsonNull))) },
+                "checks" to r["checks"], "recommendations" to r["recommendations"], "previousAdviceResults" to r["results"], "dataWarnings" to r["data_warnings"],
+                "keywords" to r.list("keywords").map { k -> JsonObject(k + ("previousRanks" to (ranksBefore?.get(k.str("keyword")) ?: JsonNull))) },
+                "rankDropReasons" to r["drop_hypotheses"],
+                "niche" to r["niche"].takeIf { details }, "suggestedMetadata" to r["metadata"].takeIf { details }, "liveListing" to r["listing_now"].takeIf { details },
+                "strategies" to r["strategies"].takeIf { details }, "reviewThemes" to r["voices"].takeIf { details }, "unusedPhrases" to r["unused"].takeIf { details },
+                "droppedKeywords" to r["dropped"].takeIf { details }, "reportHistory" to history.map { h -> o("dataDate" to h.str("dataDate"), "verdict" to h.str("verdict")) })
+        })
     }
 
     private fun markChange(a: JsonObject): JsonElement {

@@ -28,6 +28,8 @@ internal fun round1(x: Double) = (x * 10).roundToLong() / 10.0
 internal fun pct(rate: Double?) = rate?.let { (it * 10000).roundToLong() / 100.0 }
 internal fun split(v: String) = v.split(',').map { it.trim() }.filter { it.isNotEmpty() }
 internal fun JsonObject.num(key: String): Double = (this[key] as? JsonPrimitive)?.doubleOrNull ?: 0.0
+/** Fails with "App not found." (HTTP 404) unless the app exists. */
+internal fun Store.requireApp(id: Long) { if (rows("SELECT id FROM apps WHERE id=?", id).isEmpty()) throw NoSuchElementException("App not found.") }
 internal fun JsonObject.child(key: String) = this[key] as? JsonObject
 internal fun JsonObject.list(key: String) = (this[key] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
 internal fun JsonObject.text(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() && it != "null" }

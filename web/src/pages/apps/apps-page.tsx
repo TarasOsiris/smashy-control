@@ -1,7 +1,7 @@
-import { CircleAlert, FlaskConical, FolderGit2, Globe, Package, Pencil, Plus, ScrollText, Star, Users } from "lucide-react"
+import { CircleAlert, FlaskConical, FolderGit2, Globe, Package, Pencil, Plus, ScrollText, Star, TrendingUp, Users } from "lucide-react"
 import { LOG_VIEWS, PLATFORM_ORDER, releaseLines, staleImports, timeline, type App, type AppsData, type LogView } from "@/lib/applog"
 import { relative } from "@/lib/format"
-import { useAnalytics, useAppsData, useCustomerSummary, useCustomers, useReviews, useWebsiteOverview } from "@/lib/queries"
+import { useAnalytics, useAppsData, useAsoOverview, useCustomerSummary, useCustomers, useReviews, useWebsiteOverview } from "@/lib/queries"
 import { href, navigate, useRoute } from "@/lib/router"
 import { useSession } from "@/lib/session"
 import { cn } from "@/lib/utils"
@@ -27,6 +27,7 @@ import { testingQueue } from "@/lib/versions"
 import { ratingsFor } from "@/lib/insights"
 import { ReviewsTab, useLowReviews } from "./reviews"
 import { WebsiteTab } from "./website"
+import { AsoTab } from "./aso"
 import { useMemo } from "react"
 
 function StaleWarning({ data, error }: { data?: AppsData; error?: Error | null }) {
@@ -129,9 +130,11 @@ function AppDetail({ app, data }: { app: App; data: AppsData }) {
   const { platform, view, set } = useLogParams(app.platformKeys), ids = new Set([app.id]), analytics = useAnalytics().data
   // Everyone sees the log, versions and the testing queue; only the owner and admins see the app's customers.
   const asked = params.get("tab") ?? "log"
-  const tab = asked === "versions" || asked === "testing" || asked === "reviews" || asked === "website" || (fullAccess && asked === "customers") ? asked : "log"
+  const tab = asked === "versions" || asked === "testing" || asked === "reviews" || asked === "website" || asked === "aso" || (fullAccess && asked === "customers") ? asked : "log"
   const reviews = useReviews(app.id).data
   const website = useWebsiteOverview().data?.apps?.find((w) => w.appId === app.id)
+  // Recommendations in the first market's latest Pumf.it report, for the ASO tab's label.
+  const advice = useAsoOverview().data?.apps?.find((a) => a.appId === app.id)?.markets?.[0]?.recommendations
   const waiting = testingQueue(data, app).filter((i) => !i.change.marked).length, low = useLowReviews(app), ratings = ratingsFor(reviews, app.id)
   const customers = useCustomers(app.id, fullAccess).data?.customers
   const paying = customers?.filter(isPaying).length
@@ -171,6 +174,7 @@ function AppDetail({ app, data }: { app: App; data: AppsData }) {
           <TabsTrigger value="testing"><FlaskConical />Testing{waiting > 0 && <span className="text-xs tabular-nums text-muted-foreground">{waiting}</span>}</TabsTrigger>
           <TabsTrigger value="reviews"><Star />Reviews{low > 0 && <span className="text-xs tabular-nums text-destructive" title="1–2 star reviews in the last 30 days">{low}</span>}</TabsTrigger>
           <TabsTrigger value="website"><Globe />Website</TabsTrigger>
+          <TabsTrigger value="aso"><TrendingUp />ASO{!!advice && <span className="text-xs tabular-nums text-muted-foreground" title="Recommendations in the latest Pumf.it report">{advice}</span>}</TabsTrigger>
           {fullAccess && <TabsTrigger value="customers"><Users />Customers{paying !== undefined && <span className="text-xs tabular-nums text-muted-foreground">{paying}</span>}</TabsTrigger>}
         </TabsList>
         <TabsContent value="log">{log}</TabsContent>
@@ -178,6 +182,7 @@ function AppDetail({ app, data }: { app: App; data: AppsData }) {
         <TabsContent value="testing"><TestingTab app={app} data={data} /></TabsContent>
         <TabsContent value="reviews"><ReviewsTab app={app} /></TabsContent>
         <TabsContent value="website"><WebsiteTab app={app} /></TabsContent>
+        <TabsContent value="aso"><AsoTab app={app} /></TabsContent>
         {fullAccess && <TabsContent value="customers"><CustomersTab app={app} /></TabsContent>}
       </Tabs>
     </>

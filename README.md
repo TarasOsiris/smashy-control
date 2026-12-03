@@ -71,6 +71,7 @@ Create a Dockerfile application using this repository. Set the internal port to 
 | `COOLIFY_DASHBOARD_URL`, `SELF_RESOURCE_UUID` | Link to your Coolify dashboard and protect the dashboard's own resource from stop and restart actions. Set the resource UUID when connecting Coolify. |
 | `BOT_ADMIN_URL`, `BOT_ADMIN_TOKEN`, `BOT_RESOURCE_UUID` | Connect the Table Tennis Bot's protected admin API and link it to its Coolify resource for logs. |
 | `ALERT_TELEGRAM_BOT_TOKEN`, `ALERT_TELEGRAM_CHAT_ID` | Send app and operations alerts to your Telegram chat. |
+| `~/.secrets/project-admin/pumf-api-token.secret` (host file) | Bring Pumf.it weekly ASO reports into each app's ASO tab. The host import reads the token; it never enters the container. See the [operator guide](docs/operations.md#app-log-imports). |
 | `APP_IMPORT_MODE` | Compose defaults to `manual`. Set `scheduled` only when the [operator timer](docs/operations.md#automatic-deployment-and-host-maintenance) is configured, so missing imports can be flagged. |
 
 Keep credentials in the host environment, in your deployment platform, or in an ignored local `.env` file.

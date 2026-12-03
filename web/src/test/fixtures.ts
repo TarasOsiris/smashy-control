@@ -146,6 +146,8 @@ export function routes(session: unknown = owner) {
     if (path.startsWith("/api/testing/triage") || path.startsWith("/api/release/notes")) return { status: "none", job: null, analysis: null, runnerOnline: true }
     if (path.startsWith("/api/reviews")) return reviews()
     if (path === "/api/website") return { apps: [] }
+    if (path === "/api/aso") return { apps: [] }
+    if (path.startsWith("/api/aso?")) return { appId: 1, markets: [] }
     if (path.startsWith("/api/website?")) return { appId: 1, propertyId: "", updated: 0, summary: {}, days: [], sources: {}, pages: {}, countries: {}, devices: {}, clicks: {} }
     if (path.startsWith("/api/customer?")) return customerDetail()
     if (path.startsWith("/api/projects?") || path === "/api/projects") return projects()

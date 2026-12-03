@@ -5,6 +5,7 @@ import type { AiJob, AnalysisResult, CustomerData, CustomersData, TriageResult }
 import type { Analytics } from "./health"
 import type { BotLogsData, BotWebsiteData } from "./bot"
 import type { AdsData, ReviewsData, WebsiteData, WebsiteOverview } from "./insights"
+import type { AsoData, AsoOverview } from "./aso"
 import type { CustomerSummary, Snooze } from "./portfolio"
 import { useSession } from "./session"
 
@@ -88,6 +89,15 @@ export function useWebsiteOverview() {
 /** Full GA4 landing page analytics for one app; updates hourly. */
 export function useWebsite(app: number, enabled = true) {
   return useQuery({ queryKey: ["website", app], enabled, refetchInterval: 600000, queryFn: () => api<WebsiteData>(`/api/website?app=${app}`) })
+}
+
+/** Every app's Pumf.it markets in brief (verdict, headline, metrics); reports change weekly, imports run hourly. */
+export function useAsoOverview() {
+  return useQuery({ queryKey: ["aso", "all"], refetchInterval: 1800000, queryFn: () => api<AsoOverview>("/api/aso") })
+}
+/** One app's Pumf.it reports: the latest per market, with each market's report history. */
+export function useAso(app: number, enabled = true) {
+  return useQuery({ queryKey: ["aso", app], enabled, refetchInterval: 1800000, queryFn: () => api<AsoData>(`/api/aso?app=${app}`) })
 }
 
 /** Set by Refresh for exactly the projects fetch it starts, which then skips the server's ten-second discovery cache. */

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Operator-side release deployer, metrics collector, encrypted backup uploader and app log importer (GitHub commits, App Store Connect, Google Play, Sparkle appcasts, RevenueCat, PostHog, Sentry, store reviews and ratings, Apple Ads) and website uptime checker. No credentials enter the image."""
+"""Operator-side release deployer, metrics collector, encrypted backup uploader and app log importer (GitHub commits, App Store Connect, Google Play, Sparkle appcasts, RevenueCat, PostHog, Sentry, store reviews and ratings, Apple Ads, Google Analytics, Pumf.it ASO reports) and website uptime checker. No credentials enter the image."""
 import base64,concurrent.futures,datetime,fcntl,hashlib,http.client,itertools,json,os,pathlib,re,shutil,socket,ssl,subprocess,sys,tarfile,tempfile,threading,time,urllib.error,urllib.parse,urllib.request
 ROOT=pathlib.Path(__file__).resolve().parent.parent
 DEPLOYMENT_FILE=ROOT/'deployment.json'
@@ -650,6 +650,103 @@ def website(state,now=None,force=False):
  state['website_at']=now
  if failed:raise RuntimeError('Website analytics import failed for '+', '.join(failed))
  return imported
+PUMF_API='https://pumf.it/api/v1'
+PUMF_TOKEN=pathlib.Path.home()/'.secrets/project-admin/pumf-api-token.secret'
+ASO_EVERY=3600
+# Report runs per market kept for trends (Pumf runs weekly), and the history entries cached across runs. The panel (Aso.kt)
+# owns the size limits: it cuts long histories and drops optional report parts rather than refusing an import.
+ASO_HISTORY=12
+ASO_CACHE=150
+ASO_POTENTIAL={'high':0,'medium':1,'low':2}
+class PumfThrottled(RuntimeError):"""Pumf answered 429 twice: stop Pumf work for this run and try again next hour."""
+def retry_after(error,default=10):
+ try:return min(60,max(1,int((error.headers or {}).get('Retry-After') or default)))
+ except (TypeError,ValueError):return default
+def pumf(token,path):
+ """A Pumf.it API call, paced to stay under its 60 requests a minute per token; waits out one 429 (Retry-After)."""
+ for attempt in range(2):
+  try:
+   result=http_json(PUMF_API+path,{'Authorization':'Bearer '+token},timeout=60);time.sleep(1);return result
+  except urllib.error.HTTPError as error:
+   if error.code!=429:raise
+   if attempt:raise PumfThrottled('Pumf.it rate limit') from None
+   time.sleep(retry_after(error))
+def aso_run(run,report):
+ """One report run for a market's trend: verdict, metrics and every keyword's rank per country."""
+ return {'runId':int(run['run_id']),'dataDate':run['data_date'],'verdict':str((report.get('summary') or {}).get('verdict') or ''),
+         'metrics':[m for m in report.get('metrics') or [] if isinstance(m,dict)],
+         'ranks':{str(k['keyword']):k['ranks'] for k in report.get('keywords') or [] if isinstance(k,dict) and k.get('keyword') and isinstance(k.get('ranks'),dict)}}
+def aso_theme(theme):
+ return {**{k:theme.get(k) for k in ('id','label','kind','count','share','avg_rating','trend','last')},'quotes':[{k:q.get(k) for k in ('text','rating','date')} for q in (theme.get('quotes') or []) if isinstance(q,dict) and isinstance(q.get('text'),str)][:2]}
+def aso_report(report):
+ """The latest report without its bulk: raw review texts, n-grams, keyword trend series and long-tail unused phrases."""
+ r={k:v for k,v in report.items() if k not in ('voices','unused','keyword_trends')}
+ voices=report.get('voices')
+ if isinstance(voices,dict):
+  r['voices']={'actions':[a for a in voices.get('actions') or [] if isinstance(a,dict) and isinstance(a.get('action'),str)],
+               'apps':[{**{k:a.get(k) for k in ('id','name','role','n','avg_rating')},'themes':[aso_theme(t) for t in (a.get('themes') or [])[:8] if isinstance(t,dict)]} for a in (voices.get('apps') or [])[:8] if isinstance(a,dict)]}
+ unused=report.get('unused')
+ if isinstance(unused,dict):
+  items=[i for i in unused.get('items') or [] if isinstance(i,dict) and isinstance(i.get('phrase'),str)]
+  r['unused']={'total':len(items),'items':[{'phrase':i['phrase'],'potential':i.get('potential'),'reason':i.get('reason'),'google_volume':(i.get('evidence') or {}).get('google_volume')} for i in sorted(items,key=lambda i:ASO_POTENTIAL.get(i.get('potential'),3))[:25]]}
+ kt=report.get('keyword_trends')
+ if isinstance(kt,dict) and isinstance(kt.get('items'),dict):r['keyword_trends']={'items':{k.lower():{'stats':v.get('stats')} for k,v in kt['items'].items() if isinstance(v,dict)}}
+ return r
+def aso_market_ok(m):
+ try:return isinstance(m,dict) and int(m['id'])>0 and int(m['last_run']['run_id'])>0 and bool(str(m.get('app_id') or ''))
+ except (KeyError,TypeError,ValueError):return False
+def aso_markets(markets,app):
+ """The Pumf markets of a panel app with a report: App Store apps (ios, mac) by App Store ID, Google Play apps by package."""
+ asc=str(app.get('ascId') or '');package=str(app.get('playPackage') or '')
+ return sorted((m for m in markets if str(m['app_id'])==(package if m.get('platform')=='android' else asc)),key=lambda m:int(m['id']))
+def aso_history(token,market,run,report,cache):
+ """The market's runs newest first, starting with the run just read; older runs come from the cache or are read once.
+ Runs without a report (still running or failed) are skipped and never cached."""
+ history=[aso_run(run,report)];cache[str(int(run['run_id']))]=history[0]
+ for item in pumf(token,f"/apps/{int(market['id'])}/reports?limit={ASO_HISTORY-1}&before={int(run['run_id'])}").get('reports') or []:
+  try:rid=str(int(item['run_id']))
+  except (KeyError,TypeError,ValueError):continue
+  if int(rid)>=int(run['run_id']) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}',str(item.get('data_date') or '')):continue
+  if rid not in cache:
+   try:older=pumf(token,'/reports/'+rid).get('report')
+   except urllib.error.HTTPError as error:
+    if error.code!=404:raise
+    continue
+   if not isinstance(older,dict) or not older:continue
+   cache[rid]=aso_run(item,older)
+  history.append(cache[rid])
+ return history[:ASO_HISTORY]
+def aso(state,now=None,force=False,container_cli=None):
+ """Import Pumf.it App Review reports hourly for every app followed in Pumf. An app is read again only when its markets or
+ their latest runs differ from what the panel holds, so a restored panel database catches up on the next run."""
+ now=time.time() if now is None else now
+ if not PUMF_TOKEN.exists() or (not force and now-state.get('aso_at',0)<ASO_EVERY):return 0
+ call=container_cli or cli
+ token=PUMF_TOKEN.read_text().strip()
+ listed=pumf(token,'/apps').get('apps')
+ if not isinstance(listed,list):raise ValueError('Pumf.it /apps returned no market list')
+ markets=[m for m in listed if aso_market_ok(m)]
+ held=json.loads(call('--aso-runs')).get('apps') or {}
+ cache=state.setdefault('aso_runs',{});failed=[];imported=0
+ for app in json.loads(call('--app-stores'))['apps']:
+  key=str(app['id']);mine=aso_markets(markets,app)
+  if ','.join(f"{int(m['id'])}:{int(m['last_run']['run_id'])}" for m in mine)==held.get(key,''):continue
+  try:
+   out=[]
+   for m in mine:
+    full=pumf(token,f"/reports/{int(m['last_run']['run_id'])}");run=full['run'];report=full.get('report')
+    if not isinstance(report,dict) or int(run.get('app') or m['id'])!=int(m['id']):raise ValueError('Pumf.it report does not match its market')
+    out.append({'market':int(m['id']),'platform':str(m.get('platform') or ''),'storeId':str(m['app_id']),'country':str(m.get('country') or ''),'name':str(m.get('name') or ''),
+                'runId':int(run['run_id']),'dataDate':run['data_date'],'finishedAt':int(run.get('finished_at') or 0),'schemaVersion':int(run.get('schema_version') or 0),
+                'report':aso_report(report),'history':aso_history(token,m,run,report,cache)})
+   call('--aso-import',data=json.dumps({'app':app['id'],'markets':out}))
+   imported+=1
+  except PumfThrottled:raise
+  except (urllib.error.URLError,ValueError,KeyError,TypeError,OSError,subprocess.CalledProcessError):failed.append(app.get('slug') or key)
+ for rid in sorted(cache,key=int)[:-ASO_CACHE]:del cache[rid]
+ state['aso_at']=now
+ if failed:raise RuntimeError('Pumf.it report import failed for '+', '.join(failed))
+ return imported
 PURCHASES_EVERY=3600
 RC_KEYS=pathlib.Path.home()/'.secrets/project-admin'
 # Chart → measure display name → field. MRR, actives and active trials are each day's snapshot, not a sum; trial conversions
@@ -1283,19 +1380,24 @@ def main():
   except BlockingIOError:return
   state_path=STATE/'maintenance.json';state=json.loads(state_path.read_text()) if state_path.exists() else {}
   errors=[]
-  for label,task in [('deployment',lambda:deploy(state)),('metrics',metrics),('uptime',uptime),('backup-upload',backups),('commit-import',lambda:changes(state)),('release-import',lambda:releases(state)),('icons',lambda:icons(state)),('purchases',lambda:purchases(state)),('customers',lambda:customers(state)),('analytics',lambda:analytics(state)),('sentry',lambda:sentry(state)),('portraits',lambda:portraits(state)),('reviews',lambda:reviews(state)),('apple-ads',lambda:ads(state)),('website',lambda:website(state))]:
+  for label,task in [('deployment',lambda:deploy(state)),('metrics',metrics),('uptime',uptime),('backup-upload',backups),('commit-import',lambda:changes(state)),('release-import',lambda:releases(state)),('icons',lambda:icons(state)),('purchases',lambda:purchases(state)),('customers',lambda:customers(state)),('analytics',lambda:analytics(state)),('sentry',lambda:sentry(state)),('portraits',lambda:portraits(state)),('reviews',lambda:reviews(state)),('apple-ads',lambda:ads(state)),('website',lambda:website(state)),('aso',lambda:aso(state))]:
    try:task()
    except Exception as error:errors.append(label+': '+type(error).__name__)
   temp=STATE/'state.tmp';temp.write_text(json.dumps(state));temp.replace(state_path)
   if errors:raise SystemExit('; '.join(errors)+' (credentials and upstream response bodies suppressed)')
   print('Release check, metrics collection, encrypted backup synchronization and app log import complete.')
-def website_sync_command():
+def locked_sync(label,task):
+ """Run one import now under the maintenance lock and save its state."""
  with (STATE/'lock').open('w') as lock:
   fcntl.flock(lock,fcntl.LOCK_EX)
   path=STATE/'maintenance.json';state=json.loads(path.read_text()) if path.exists() else {}
-  count=website(state,force=True)
+  count=task(state)
   temp=STATE/'state.tmp';temp.write_text(json.dumps(state));temp.chmod(0o600);temp.replace(path)
-  print('Website analytics sync complete: '+json.dumps({'apps':count}),flush=True)
+  print(label+' sync complete: '+json.dumps({'apps':count}),flush=True)
+def website_sync_command():locked_sync('Website analytics',lambda state:website(state,force=True))
+def aso_sync_command():
+ if not PUMF_TOKEN.exists():raise SystemExit('Save a Pumf.it API token to '+str(PUMF_TOKEN)+' first.')
+ locked_sync('Pumf.it report',lambda state:aso(state,force=True))
 def backfill_command():
  with (STATE/'lock').open('w') as lock:
   fcntl.flock(lock,fcntl.LOCK_EX)
@@ -1321,7 +1423,7 @@ def compose_sync_command():
   state_file=directory/'state.json'
   state=json.loads(state_file.read_text()) if state_file.exists() else {}
   failures=[]
-  for label,cadence,task in [('GitHub commits','changes_at',changes),('store releases','releases_at',releases),('store icons','icons_at',icons)]:
+  for label,cadence,task in [('GitHub commits','changes_at',changes),('store releases','releases_at',releases),('store icons','icons_at',icons),('Pumf.it reports','aso_at',aso)]:
    state.pop(cadence,None)
    try:task(state,container_cli=compose_cli)
    except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError):failures.append(label)
@@ -1339,4 +1441,5 @@ if __name__=='__main__':
  if sys.argv[1:]==['ai-runner']:ai_runner()
  elif sys.argv[1:]==['customer-backfill']:backfill_command()
  elif sys.argv[1:]==['website-sync']:website_sync_command()
+ elif sys.argv[1:]==['aso-sync']:aso_sync_command()
  else:main()
