@@ -1064,3 +1064,101 @@ class WebsiteAnalyticsTest(unittest.TestCase):
                 state={}
                 self.assertEqual(maintenance.website(state,now=1794550000),0)
                 self.assertEqual(state['website_at'],1794550000)
+
+
+class PumfReportTest(unittest.TestCase):
+    def report(self,verdict,rank,reviews):
+        return {'schema_version':10,'app':{'name':'Captions Bro','artwork':'https://example.com/a.png','languages':['EN']},'summary':{'verdict':verdict,'headline':'h'},
+                'metrics':[{'key':'metric.reviews','label':'Ratings','value':reviews,'of':None,'note':None},{'key':'metric.rating','label':'Rating','value':'4.5'}],
+                'keywords':[{'keyword':'auto captions','ranks':{'us':rank,'XX':3},'verdict':'target'}],
+                'voices':{'today':'2026-11-18','actions':[{'action':'Reply'}],'apps':[{'id':'1','name':'Rival','role':'rival','n':5,'reviews':[{'text':'raw'}],'ngrams':['x'],
+                          'themes':[{'id':'payments','label':'Price','kind':'pain','count':3,'quotes':[{'rid':'8','text':None}]+[{'rid':'9','text':'q1','rating':1,'date':'2026-01-01'}]*3}]}]},
+                'unused':{'items':[{'phrase':'low one','potential':'low','evidence':{'google_volume':10}},{'phrase':'big one','potential':'high','evidence':{'google_volume':880,'suggested':True}}]},
+                'trends':{'country':'us','status':'ok','related_rising':[{'query':'noise'}],'keywords':[{'keyword':'subtitles','series':[{'date':'2026-01-01','value':3}]}]},
+                'keyword_trends':{'country':'us','items':{'auto captions':{'stats':{'change_pct':103},'series':[{'date':'2026-01-01','value':v} for v in range(50)]}}}}
+
+    def setUp(self):
+        self.markets={'apps':[{'id':9,'platform':'ios','app_id':'6770987720','country':'us','name':'Captions Bro','last_run':{'run_id':479,'data_date':'2026-12-01'}},
+                              {'id':12,'platform':'mac','app_id':'6770987720','country':'us','name':'Captions Bro','last_run':None},
+                              {'id':14,'platform':'ios','app_id':'6770987720','country':'gb','last_run':{}},
+                              {'id':13,'platform':'android','app_id':'com.example.other','country':'us','last_run':{'run_id':5,'data_date':'2026-12-01'}}]}
+        self.reports={479:self.report('fix_first',37,4),365:self.report('keep_going',29,1)}
+        self.lists={(9,479):[{'run_id':365,'data_date':'2026-11-24'},{'run_id':300,'data_date':'2026-11-17'}]}
+        self.calls=[];self.imports=[];self.held={}
+    def http(self,url,headers,**kwargs):
+        self.assertEqual(headers['Authorization'],'Bearer pumf_test')
+        path=url[len(maintenance.PUMF_API):];self.calls.append(path)
+        if path=='/apps':return self.markets
+        m=re.fullmatch(r'/apps/(\d+)/reports\?limit=11&before=(\d+)',path)
+        if m:return {'reports':self.lists[(int(m[1]),int(m[2]))],'next_before':None}
+        m=re.fullmatch(r'/reports/(\d+)',path)
+        if m:
+            rid=int(m[1]);report=self.reports.get(rid)
+            return {'run':{'run_id':rid,'app':9,'data_date':'2026-12-01','finished_at':1796091585,'schema_version':10},'report':report}
+        raise AssertionError(path)
+    def cli(self,*args,data=None):
+        if args==('--app-stores',):return json.dumps({'apps':[{'id':1,'slug':'captions-bro','ascId':'6770987720','playPackage':'com.smashyapps.captionsbro'},{'id':2,'slug':'screenshot-bro','ascId':'','playPackage':''}]})
+        if args==('--aso-runs',):return json.dumps({'apps':self.held})
+        self.assertEqual(args,('--aso-import',));payload=json.loads(data);self.imports.append(payload)
+        self.held[str(payload['app'])]=','.join(f"{m['market']}:{m['runId']}" for m in payload['markets'])
+        if not self.held[str(payload['app'])]:del self.held[str(payload['app'])]
+        return '{"rows":1}'
+    def run_aso(self,state,now,**kwargs):
+        with tempfile.TemporaryDirectory() as directory:
+            token=Path(directory)/'pumf.secret';token.write_text('pumf_test\n')
+            with patch.object(maintenance,'PUMF_TOKEN',token),patch.object(maintenance,'http_json',side_effect=self.http),patch.object(maintenance,'cli',side_effect=self.cli),patch.object(maintenance.time,'sleep'):
+                return maintenance.aso(state,now=now,**kwargs)
+
+    def test_imports_changed_markets_with_trimmed_report_and_cached_history(self):
+        state={}
+        # A run still in progress (300, no report) is skipped and not cached; markets without a run are left out.
+        self.assertEqual(self.run_aso(state,1796100000),1)
+        market=self.imports.pop()['markets'][0]
+        self.assertEqual((market['market'],market['platform'],market['storeId'],market['runId'],market['finishedAt']),(9,'ios','6770987720',479,1796091585))
+        report=market['report']
+        rival=report['voices']['apps'][0]
+        self.assertNotIn('reviews',rival);self.assertNotIn('ngrams',rival);self.assertEqual(len(rival['themes'][0]['quotes']),2);self.assertNotIn('rid',rival['themes'][0]['quotes'][0])
+        self.assertEqual([u['phrase'] for u in report['unused']['items']],['big one','low one']);self.assertEqual(report['unused']['items'][0]['google_volume'],880)
+        self.assertEqual(report['keyword_trends']['items'],{'auto captions':{'stats':{'change_pct':103}}})
+        self.assertEqual([h['runId'] for h in market['history']],[479,365])
+        old=market['history'][1]
+        self.assertEqual((old['verdict'],old['ranks']['auto captions']['us'],old['metrics'][0]['value']),('keep_going',29,1))
+        self.assertEqual(sorted(state['aso_runs']),['365','479'])
+        # The panel already holds this run: the next hour reads only the market list.
+        self.calls.clear()
+        self.assertEqual(self.run_aso(state,1796100000+3600),0)
+        self.assertEqual(self.calls,['/apps']);self.assertEqual(self.imports,[])
+        # A restored panel database no longer holds the run: it is imported again.
+        self.held.clear()
+        self.assertEqual(self.run_aso(state,1796100000+7200),1);self.imports.pop()
+        # A new weekly run: history is read before it, so a run published meanwhile never appears as its own previous run.
+        self.markets['apps'][0]['last_run']={'run_id':560,'data_date':'2026-12-08'}
+        self.reports[560]=self.report('fix_first',30,6)
+        self.lists[(9,560)]=[{'run_id':561,'data_date':'2026-12-15'},{'run_id':479,'data_date':'2026-12-01'},{'run_id':365,'data_date':'2026-11-24'}]
+        self.calls.clear()
+        self.assertEqual(self.run_aso(state,1796100000+10800),1)
+        self.assertEqual(self.calls,['/apps','/reports/560','/apps/9/reports?limit=11&before=560'])
+        self.assertEqual([h['runId'] for h in self.imports.pop()['markets'][0]['history']],[560,479,365])
+        # The market was removed in Pumf: the app's markets are cleared once.
+        self.markets['apps']=[]
+        self.assertEqual(self.run_aso(state,1796100000+14400),1)
+        self.assertEqual(self.imports.pop()['markets'],[])
+        self.assertEqual(self.run_aso(state,1796100000+18000),0)
+
+    def test_a_broken_market_list_never_clears_reports(self):
+        self.markets={'apps':None}
+        with self.assertRaises(ValueError):self.run_aso({},1796100000)
+        self.assertEqual(self.imports,[])
+
+    def test_rate_limits_wait_once_then_stop_the_run(self):
+        import email.message,urllib.error
+        headers=email.message.Message();headers['Retry-After']='Wed, 03 Dec 2026 10:00:00 GMT'
+        throttled=urllib.error.HTTPError(maintenance.PUMF_API+'/apps',429,'Too Many Requests',headers,None)
+        with patch.object(maintenance,'http_json',side_effect=throttled),patch.object(maintenance.time,'sleep') as sleep:
+            with self.assertRaises(maintenance.PumfThrottled):maintenance.pumf('t','/apps')
+            sleep.assert_called_once_with(10)
+
+    def test_no_token_skips_the_import(self):
+        with patch.object(maintenance,'PUMF_TOKEN',Path('/nonexistent/pumf.secret')),patch.object(maintenance,'http_json') as http:
+            self.assertEqual(maintenance.aso({},now=1796100000),0)
+            http.assert_not_called()
