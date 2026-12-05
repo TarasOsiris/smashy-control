@@ -573,6 +573,15 @@ describe("apps", () => {
     expect(journey).toHaveTextContent(/Trial started/)
     await user.click(within(journey).getByRole("button", { name: /Used the app/ }))
     expect(document.querySelector(".session-steps")).toHaveTextContent(/Opened Editor.*Export started.*format: mp4.*Export failed.*×2.*reason: disk_full/)
+    const journeyToggle = within(portrait).getByRole("button", { name: "Journey" })
+    expect(journeyToggle).toHaveAttribute("aria-expanded", "true")
+    await user.click(journeyToggle)
+    expect(journeyToggle).toHaveAttribute("aria-expanded", "false")
+    expect(journey).not.toBeVisible()
+    expect(within(portrait).getByRole("button", { name: "Activity" })).toHaveAttribute("aria-expanded", "true")
+    await user.keyboard("{Enter}")
+    expect(journeyToggle).toHaveAttribute("aria-expanded", "true")
+    expect(document.querySelector(".session-steps")).toBeVisible()
     const crash = within(portrait).getByRole("heading", { name: "Errors and crashes" }).closest("section") as HTMLElement
     expect((within(crash).getByText("CAPTIONS-BRO-3").closest("a") as HTMLAnchorElement).href).toMatch(/^https:\/\/nineva-studios\.sentry\.io\/issues\/7574346377\/\?query=user\.id/)
     expect(within(portrait).getByRole("heading", { name: "What they do most" }).closest("section")).toHaveTextContent(/Export started12.*Export failed3/)
@@ -698,6 +707,22 @@ describe("AI analysis", () => {
     status = "done"; written = { id: 2, generated: Date.now(), model: "gpt-test", result: second }
     await waitFor(() => expect(document.querySelector(".analysis-result")).toHaveTextContent(/Back to exporting every day/), { timeout: 5000 })
     expect(document.querySelector(".analysis-stale")).toBeNull()
+    // Returning to the portrait starts with the saved analysis collapsed.
+    await user.click(screen.getByRole("link", { name: /All customers/ }))
+    const customer = await waitFor(() => {
+      const link = document.querySelector(`[data-customer="${SUBSCRIBER}"]`) as HTMLElement | null
+      expect(link).toBeInTheDocument()
+      return link!
+    })
+    await user.click(customer)
+    const toggle = await screen.findByRole("button", { name: "AI analysis" })
+    const saved = screen.getByText("Back to exporting every day.")
+    expect(toggle).toHaveAttribute("aria-expanded", "false")
+    expect(saved).not.toBeVisible()
+    expect(screen.getByRole("button", { name: "Refresh" })).toBeVisible()
+    await user.click(toggle)
+    expect(toggle).toHaveAttribute("aria-expanded", "true")
+    expect(saved).toBeVisible()
   }, 20000)
 })
 

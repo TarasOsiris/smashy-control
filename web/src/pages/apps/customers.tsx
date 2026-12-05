@@ -37,15 +37,37 @@ const days = (ms: number) => Math.max(1, Math.round(ms / DAY))
 const minuteNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 })
 const duration = (ms: number) => ms < 60000 ? "<1 min" : `${minuteNumber.format(ms / 60000)} min`
 
-function Section({ title, icon: Icon, description, action, children, className }: { title: string; icon?: LucideIcon; description?: ReactNode; action?: ReactNode; children: ReactNode; className?: string }) {
+function Section({ title, icon: Icon, description, action, children, className, open, onOpenChange }: {
+  title: string
+  icon?: LucideIcon
+  description?: ReactNode
+  action?: ReactNode
+  children: ReactNode
+  className?: string
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
+}) {
+  const [expanded, setExpanded] = useState(true)
+  const visible = open ?? expanded
   return (
-    <section className={cn("rounded-lg border bg-card", className)}>
-      <header className="flex flex-wrap items-start justify-between gap-2 border-b px-4 py-3">
-        <div className="min-w-0"><h2 className="flex items-center gap-1.5 text-sm font-semibold">{Icon && <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />}{title}</h2>{description && <p className="mt-0.5 text-xs text-muted-foreground">{description}</p>}</div>
-        {action}
-      </header>
-      <div className="px-4 py-3">{children}</div>
-    </section>
+    <Collapsible asChild open={visible} onOpenChange={onOpenChange ?? setExpanded}>
+      <section className={cn("rounded-lg border bg-card", className)}>
+        <header className="flex flex-wrap items-start justify-between gap-2 px-4 py-3">
+          <div className="min-w-0 flex-1 basis-48">
+            <h2 className="text-sm font-semibold">
+              <CollapsibleTrigger className="group flex w-full cursor-pointer items-center gap-1.5 rounded-sm text-left hover:text-muted-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+                {Icon && <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />}
+                {title}
+                <ChevronDown className="ml-auto size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180" aria-hidden />
+              </CollapsibleTrigger>
+            </h2>
+            {description && <p className="mt-0.5 text-xs text-muted-foreground">{description}</p>}
+          </div>
+          {action}
+        </header>
+        <CollapsibleContent forceMount hidden={!visible} className="border-t px-4 py-3">{children}</CollapsibleContent>
+      </section>
+    </Collapsible>
   )
 }
 
@@ -387,7 +409,7 @@ export function CustomersTab({ app }: { app: App }) {
   // At-risk customers read soonest-ending first unless another order is picked.
   const defaultSort: CustomerSort = filter === "risk" ? "ends" : "spent"
   const [sortValue, setSort] = useParam<string>("sort", defaultSort, SORT_VALUES), reversed = sortValue.startsWith("-"), sort = sortValue.replace(/^-/, "") as CustomerSort
-  if (selected) return <CustomerPortrait app={app} id={selected} />
+  if (selected) return <CustomerPortrait key={`${app.id}:${selected}`} app={app} id={selected} />
   if (!query.data) {
     if (query.error) return <Alert variant="destructive"><OctagonAlert /><AlertDescription>{query.error.message}</AlertDescription></Alert>
     return <div aria-busy="true" className="space-y-3"><div className="grid grid-cols-2 gap-2 lg:grid-cols-5">{[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-20 rounded-lg" />)}</div><Skeleton className="h-64 rounded-lg" /></div>
@@ -839,12 +861,19 @@ function AnalysisBody({ raw }: { raw: unknown }) {
  * Codex's summary of the customer, kept until refreshed: when it was generated, a refresh in progress (the last one stays on
  * screen meanwhile), a failed refresh, and a hint when they used the app after it was written.
  */
-function AiAnalysis({ a, c, onRun, busy }: { a: CustomerAnalysis; c: Customer; onRun: () => void; busy: boolean }) {
+function AiAnalysis({ a, c, onRun, busy, open, onOpenChange }: {
+  a: CustomerAnalysis
+  c: Customer
+  onRun: () => void
+  busy: boolean
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}) {
   const working = a.status === "queued" || a.status === "running", written = a.analysis?.result ? a.analysis : null
   if (!written && !working && a.status !== "failed") return null
   const generated = written?.generated ?? 0, job = a.job
   return (
-    <Section title="AI analysis" icon={Sparkles} className="ai-analysis mb-4"
+    <Section title="AI analysis" icon={Sparkles} className="ai-analysis mb-4" open={open} onOpenChange={onOpenChange}
       description={written ? <>Generated <time className="analysis-date font-medium text-foreground" dateTime={new Date(generated).toISOString()}>{dateTime(generated)}</time> ({relative(generated)}) by Codex{written.model ? ` ${written.model}` : ""}, without their name or contact details</> : undefined}
       action={written ? <Button variant="outline" size="sm" onClick={onRun} disabled={busy || working}>{working ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}{working ? "Refreshing…" : "Refresh"}</Button> : undefined}>
       {working && (
@@ -868,7 +897,9 @@ function AiAnalysis({ a, c, onRun, busy }: { a: CustomerAnalysis; c: Customer; o
 
 function CustomerPortrait({ app, id }: { app: App; id: string }) {
   const query = useCustomer(app.id, id), toast = useToast(), analysis = useCustomerAnalysis(app.id, id), client = useQueryClient(), [asking, setAsking] = useState(false)
+  const [analysisOpen, setAnalysisOpen] = useState(false)
   const analyze = async () => {
+    setAnalysisOpen(true)
     setAsking(true)
     try { client.setQueryData(["analysis", app.id, id], await api<CustomerAnalysis>(`/api/customer/analysis?app=${app.id}&id=${encodeURIComponent(id)}`, { method: "POST" })) }
     catch (e) { toast(e instanceof Error ? e.message : "Couldn’t start the analysis.", true) }
@@ -930,7 +961,7 @@ function CustomerPortrait({ app, id }: { app: App; id: string }) {
         <Stat icon={crashes ? OctagonAlert : Bug} tone={crashes ? "bad" : undefined} label="Errors" value={number(issues.length)} note={issues.length ? (crashes ? plural(crashes, "crash") : "no crashes") : links.sentry ? "none matched in 90 days" : "no Sentry project"} />
         <Stat icon={acquisition(c).ads ? Megaphone : acquisition(c).known ? Leaf : CircleHelp} label="Source" value={acquisition(c).source} note={acquisition(c).details[0]?.[1]} />
       </div>
-      {a && <AiAnalysis a={a} c={c} onRun={analyze} busy={asking} />}
+      {a && <AiAnalysis a={a} c={c} onRun={analyze} busy={asking} open={analysisOpen} onOpenChange={setAnalysisOpen} />}
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="min-w-0 space-y-4 lg:col-span-2">
           {p ? <ActivityChart c={c} events={events} /> : <NoActivity links={links} app={app} c={c} />}
