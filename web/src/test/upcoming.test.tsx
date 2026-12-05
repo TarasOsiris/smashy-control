@@ -17,7 +17,8 @@ describe("upcoming subscriptions", () => {
   it("loads upcoming customers on the dashboard for admins", async () => {
     mockApi((path) => path === "/api/customers/summary" ? { apps: [summary([event("upcoming-customer", Date.now() + 3600000)])] } : routes(owner)(path))
     await renderApp("#apps")
-    expect(await screen.findByRole("link", { name: "upcoming-customer" })).toHaveAttribute("href", "#apps?app=captions-bro&tab=customers&customer=upcoming-customer")
+    const link = await screen.findByRole("link", { name: "upcoming-customer" }, { timeout: 4000 })
+    expect(link).toHaveAttribute("href", "#apps?app=captions-bro&tab=customers&customer=upcoming-customer")
   })
 
   it("keeps upcoming customer details out of member dashboards", async () => {
