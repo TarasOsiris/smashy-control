@@ -18,7 +18,7 @@ Description=Smashy Control deployer, metrics collector, encrypted backup uploade
 Type=oneshot
 ExecStart=/usr/bin/python3 $INSTALL_DIR/scripts/maintenance.py
 Environment="PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
-TimeoutStartSec=15min
+TimeoutStartSec=40min
 UMask=0077
 SERVICE
 cat > "$HOME/.config/systemd/user/smashy-control-maintenance.timer" <<'TIMER'

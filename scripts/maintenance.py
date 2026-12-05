@@ -8,7 +8,7 @@ REPO=DEPLOY.get('source_repo','TarasOsiris/smashy-control')
 CONTAINER='project-admin-'+DEPLOY.get('service_uuid','')
 STATE=pathlib.Path.home()/'.local/state/smashy-control'
 STATE.mkdir(mode=0o700,parents=True,exist_ok=True)
-def run(args,**kwargs):return subprocess.run(args,check=True,capture_output=True,timeout=600,**kwargs).stdout
+def run(args,timeout=600,**kwargs):return subprocess.run(args,check=True,capture_output=True,timeout=timeout,**kwargs).stdout
 def gh(*args):return run(['gh',*args],text=True)
 def api(path):return json.loads(gh('api','repos/'+REPO+'/'+path))
 COOLIFY_API='http://localhost:8000/api/v1'
@@ -94,31 +94,32 @@ def uptime(now=None):
  resources=public_urls()
  with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:checks=list(pool.map(lambda r:{**r,**check_url(r['url'],now)},resources))
  if checks:cli('--uptime-import',data=json.dumps({'checks':checks}))
+def source(head,directory):
+ """Trusted main at `head`, as GitHub serves it (never a local checkout someone may have edited), unpacked in `directory`."""
+ archive=directory/'source.tar.gz'
+ with archive.open('wb') as out:subprocess.run(['gh','api','repos/'+REPO+'/tarball/'+head],stdout=out,check=True,timeout=600)
+ with tarfile.open(archive,'r:gz') as tar:tar.extractall(directory/'source',filter='data')
+ return next((directory/'source').iterdir())
 def deploy(state):
- head=api('commits/main')['sha'];tag='build-'+head
+ head=api('commits/main')['sha']
  if state.get('deployed')==head or state.get('blocked')==head:return
- releases=api('releases?per_page=100');release=next((r for r in releases if r['tag_name']==tag and not r['draft']),None)
- if not release:return
  with tempfile.TemporaryDirectory(dir=STATE) as directory:
-  gh('release','download',tag,'--repo',REPO,'--dir',directory,'--pattern','image.*')
-  directory=pathlib.Path(directory);archive=directory/'image.tar.gz'
-  expected=(directory/'image.sha256').read_text().split()[0]
-  with archive.open('rb') as stream:actual=hashlib.file_digest(stream,'sha256').hexdigest()
-  if actual!=expected:raise RuntimeError('Release image checksum does not match')
-  with tarfile.open(archive,'r:gz') as tar:
-   manifest=json.load(tar.extractfile('manifest.json'))
-   if len(manifest)!=1 or manifest[0].get('RepoTags')!=['project-admin:ci-'+head]:raise RuntimeError('Unexpected image tags in release')
-  previous=run(['docker','image','inspect','project-admin:local','--format','{{.Id}}'],text=True).strip()
-  run(['docker','load','-i',str(archive)])
+  # The image build runs the UI and Ktor tests; a revision that fails them is never retried.
+  try:run(['docker','build','--build-arg','GIT_COMMIT='+head,'-t','project-admin:ci-'+head,str(source(head,pathlib.Path(directory)))],timeout=1500)
+  except subprocess.CalledProcessError as error:
+   state['blocked']=head;tail=(error.stderr or b'').decode(errors='replace').strip().splitlines()[-3:]
+   print('Build of '+head[:12]+' failed: '+' | '.join(tail),file=sys.stderr,flush=True)
+   record(head,'failed','Build or tests failed on the host; the running version was kept');return
   image=json.loads(run(['docker','image','inspect','project-admin:ci-'+head],text=True))[0]
-  if (image['Config'].get('Labels') or {}).get('org.opencontainers.image.revision')!=head:raise RuntimeError('Image source revision does not match release')
+  if (image['Config'].get('Labels') or {}).get('org.opencontainers.image.revision')!=head:raise RuntimeError('Image source revision does not match main')
   if api('commits/main')['sha']!=head:return
+  previous=run(['docker','image','inspect','project-admin:local','--format','{{.Id}}'],text=True).strip()
   run(['docker','tag',previous,'project-admin:previous'])
   run(['docker','tag',image['Id'],'project-admin:local'])
   try:
    coolify('restart');passed=healthy(image['Id'])
   except Exception:passed=False
-  if passed:state['deployed']=head;record(head,'succeeded','Automatic release deployed; local and public health checks passed')
+  if passed:state['deployed']=head;record(head,'succeeded','Built on the host from main; local and public health checks passed')
   else:
    run(['docker','tag',previous,'project-admin:local']);coolify('restart')
    recovered=healthy(previous);state['blocked']=head

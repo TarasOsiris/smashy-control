@@ -1,4 +1,4 @@
-"""Exercise deployment decisions with fake release assets and no Docker/network access."""
+"""Exercise deployment decisions with fake builds and no Docker/network access."""
 import hashlib
 import importlib.util
 import io
@@ -37,43 +37,38 @@ class BackupRepositoryTest(unittest.TestCase):
 class ReleaseDeploymentTest(unittest.TestCase):
     head='a'*40
 
-    def run_deploy(self,health=(True,),corrupt=False,heads=None,state=None):
+    def run_deploy(self,health=(True,),build_fails=False,heads=None,state=None,label=None):
         state={} if state is None else state
         calls=[]
         revisions=iter(heads or [self.head,self.head])
 
         def api(path):
             if path=='commits/main':return {'sha':next(revisions)}
-            return [{'tag_name':'build-'+self.head,'draft':False}]
-
-        def gh(*args):
-            directory=Path(args[args.index('--dir')+1])
-            archive=directory/'image.tar.gz'
-            content=json.dumps([{'RepoTags':['project-admin:ci-'+self.head]}]).encode()
-            with tarfile.open(archive,'w:gz') as tar:
-                entry=tarfile.TarInfo('manifest.json');entry.size=len(content)
-                tar.addfile(entry,io.BytesIO(content))
-            checksum=hashlib.sha256(archive.read_bytes()).hexdigest()
-            (directory/'image.sha256').write_text(('0'*64 if corrupt else checksum)+'  image.tar.gz\n')
+            raise AssertionError(path)
 
         def run(args,**kwargs):
             calls.append(args)
+            if args[:2]==['docker','build']:
+                if build_fails:raise maintenance.subprocess.CalledProcessError(1,args,stderr=b'step 9\nKtor tests failed\n')
+                return b''
             if args[:3]==['docker','image','inspect']:
                 if '--format' in args:return 'sha256:previous\n'
-                return json.dumps([{'Id':'sha256:new','Config':{'Labels':{'org.opencontainers.image.revision':self.head}}}])
+                return json.dumps([{'Id':'sha256:new','Config':{'Labels':{'org.opencontainers.image.revision':label or self.head}}}])
             return b''
 
-        with tempfile.TemporaryDirectory() as directory,patch.object(maintenance,'STATE',Path(directory)),patch.object(maintenance,'api',side_effect=api),patch.object(maintenance,'gh',side_effect=gh),patch.object(maintenance,'run',side_effect=run),patch.object(maintenance,'coolify') as control,patch.object(maintenance,'healthy',side_effect=health),patch.object(maintenance,'record') as record:
-            if corrupt:
-                with self.assertRaisesRegex(RuntimeError,'checksum'):maintenance.deploy(state)
+        with tempfile.TemporaryDirectory() as directory,patch.object(maintenance,'STATE',Path(directory)),patch.object(maintenance,'api',side_effect=api),patch.object(maintenance,'source',return_value=Path(directory)/'src') as source,patch.object(maintenance,'run',side_effect=run),patch.object(maintenance,'coolify') as control,patch.object(maintenance,'healthy',side_effect=health),patch.object(maintenance,'record') as record:
+            if label:
+                with self.assertRaisesRegex(RuntimeError,'revision'):maintenance.deploy(state)
             else:maintenance.deploy(state)
+            if calls:self.assertEqual(source.call_args.args[0],self.head)
             return state,calls,control.call_count,record.call_args
 
-    def test_healthy_release_is_recorded(self):
+    def test_healthy_build_is_recorded(self):
         state,calls,restarts,record=self.run_deploy()
         self.assertEqual(state['deployed'],self.head)
         self.assertEqual(restarts,1)
         self.assertEqual(record.args[1],'succeeded')
+        self.assertIn(['docker','build','--build-arg','GIT_COMMIT='+self.head,'-t','project-admin:ci-'+self.head,calls[0][-1]],calls)
         self.assertIn(['docker','tag','sha256:previous','project-admin:previous'],calls)
 
     def test_failed_health_restores_previous_image_and_blocks_revision(self):
@@ -84,9 +79,17 @@ class ReleaseDeploymentTest(unittest.TestCase):
         self.assertIn(['docker','tag','sha256:previous','project-admin:local'],calls)
         self.assertEqual(record.args[1],'failed')
 
-    def test_checksum_failure_never_loads_or_retags_image(self):
-        state,calls,restarts,record=self.run_deploy(corrupt=True)
-        self.assertEqual((state,calls,restarts,record),({},[],0,None))
+    def test_failed_build_blocks_revision_and_keeps_the_running_image(self):
+        state,calls,restarts,record=self.run_deploy(build_fails=True)
+        self.assertEqual(state,{'blocked':self.head})
+        self.assertEqual(restarts,0)
+        self.assertFalse(any(args[:2]==['docker','tag'] for args in calls))
+        self.assertEqual(record.args[1],'failed')
+
+    def test_mislabelled_image_is_never_tagged(self):
+        state,calls,restarts,record=self.run_deploy(label='c'*40)
+        self.assertEqual((state,restarts,record),({},0,None))
+        self.assertFalse(any(args[:2]==['docker','tag'] for args in calls))
 
     def test_superseded_revision_never_restarts_service(self):
         state,calls,restarts,record=self.run_deploy(heads=[self.head,'b'*40])
@@ -96,6 +99,18 @@ class ReleaseDeploymentTest(unittest.TestCase):
     def test_blocked_revision_is_not_retried(self):
         state,calls,restarts,record=self.run_deploy(state={'blocked':self.head})
         self.assertEqual((calls,restarts,record),([],0,None))
+
+    def test_source_is_main_as_github_serves_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory=Path(directory);packed=io.BytesIO()
+            with tarfile.open(fileobj=packed,mode='w:gz') as tar:
+                content=b'FROM scratch\n';entry=tarfile.TarInfo('owner-repo-'+self.head[:7]+'/Dockerfile');entry.size=len(content)
+                tar.addfile(entry,io.BytesIO(content))
+            def fake(args,stdout,**kwargs):
+                self.assertEqual(args,['gh','api','repos/'+maintenance.REPO+'/tarball/'+self.head]);stdout.write(packed.getvalue())
+            with patch.object(maintenance.subprocess,'run',side_effect=fake):
+                root=maintenance.source(self.head,directory)
+            self.assertEqual((root/'Dockerfile').read_bytes(),b'FROM scratch\n')
 
 
 class CommitImportTest(unittest.TestCase):

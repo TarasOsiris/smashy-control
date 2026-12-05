@@ -89,7 +89,7 @@ The `admin-data` volume holds apps, accounts, screenshots, the encryption key, a
 
 Before an update, you can create and download an encrypted snapshot from **Backups**. Keep a separate copy of the recovery key from **Settings → Security**. See [backup and restore](docs/operations.md#encrypted-admin-backups-and-offline-restore) for retention, offline recovery, and private off-server copies.
 
-The [releases page](https://github.com/TarasOsiris/smashy-control/releases) lists tested container builds and their checksums for the operator deployment workflow.
+The operator deployment builds and tests each new `main` revision on the host; there is no CI.
 
 ## Develop and contribute
 
