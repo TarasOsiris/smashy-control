@@ -27,9 +27,9 @@ class OAuth(private val db: Store, val origin: String) {
         /** What a connection may reach. Members only ever get `apps`, the app log they see in the panel. */
         val scopes = linkedMapOf(
             "apps" to "App log: changes, releases, revenue, customer events, usage, release health and crashes",
-            "customers" to "Customer portraits: RevenueCat, PostHog and Sentry details of each customer",
+            "customers" to "Customer portraits: RevenueCat, PostHog and Sentry details and saved AI analyses",
             "infra" to "Coolify projects and logs, operations, monitoring and the table tennis bot",
-            "actions" to "Act for you: start, stop, restart and redeploy projects, reply to bot feedback and decide profile claims",
+            "actions" to "Act for you: request customer AI analyses, manage projects, reply to bot feedback and decide profile claims",
         )
         const val accessTtl = 3_600_000L
         private const val noExpiry = Long.MAX_VALUE

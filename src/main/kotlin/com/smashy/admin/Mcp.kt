@@ -21,7 +21,8 @@ import kotlin.math.sqrt
 class RpcError(val code: Int, override val message: String) : RuntimeException(message)
 
 /** A tool Claude can call: what it reads (`scope`), its JSON Schema, and whether it changes anything. */
-class McpTool(val name: String, val title: String, val scope: String, val description: String, val schema: JsonObject, val readOnly: Boolean = true, val destructive: Boolean = false, val run: suspend (JsonObject, Grant) -> JsonElement)
+class McpTool(val name: String, val title: String, val scope: String, val description: String, val schema: JsonObject, val readOnly: Boolean = true, val destructive: Boolean = false,
+              val additionalScope: String? = null, val run: suspend (JsonObject, Grant) -> JsonElement)
 class McpPrompt(val name: String, val title: String, val scope: String, val description: String, val arguments: List<Triple<String, String, Boolean>>, val text: (JsonObject) -> String)
 
 /** Log lines without the panel's credentials, Telegram bot tokens or bearer tokens. */
@@ -39,6 +40,7 @@ private fun b(description: String, default: Boolean) = obj("type" to "boolean", 
 private fun strings(description: String, enum: Collection<String>) = obj("type" to "array", "description" to description, "items" to obj("type" to "string", "enum" to enum.toList()))
 private val appOptional = "app" to s("App slug or name, such as captions-bro (list_apps names them). Leave out for every app.")
 private val appRequired = "app" to s("App slug or name, such as captions-bro (list_apps names them).")
+private val customerAnalysisInput = schema(appRequired, "customer" to s("RevenueCat customer ID."), required = listOf("app", "customer"))
 private fun daysArg(default: Int, max: Int) = "days" to i("How many days back, counting today (UTC).", 1, max, default)
 private val platformArg = "platform" to s("Only this platform.", AppLog.platformKeys)
 
@@ -49,6 +51,10 @@ private val platformArg = "platform" to s("Only this platform.", AppLog.platform
 class Mcp(private val log: AppLog, private val db: Store, private val projects: ProjectControl, private val bot: BotControl, private val features: Features?,
           private val secrets: List<String>, private val screens: ChangeScreens? = null, private val insights: Insights = Insights(db)) {
     private val aso = Aso(db)
+    internal val analyses by lazy {
+        Analyses(db, log::apps, mapOf("customer" to ::customerContext, "review" to { app, key -> reviewContext(log, insights, app, key) },
+            "notes" to ::notesContext, "triage" to { app, _ -> triageContext(app) }))
+    }
     companion object {
         val versions = listOf("2025-11-25", "2025-06-18", "2025-03-26")
         private const val maxOutput = 200_000
@@ -69,8 +75,9 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
             "Changes are default-branch GitHub commits; releases come from App Store Connect, TestFlight, Google Play and Sparkle appcasts; revenue and customers from RevenueCat; " +
             "usage and failures from PostHog; crashes from Sentry. Days are UTC and money is USD. Failure and crash-free rates count people, not events, and mean little " +
             "until 20 people are behind them; a release is only called better or worse than the one before when the change is large and statistically clear. " +
-            "Customer IDs are RevenueCat IDs; keep customer details private. Tools that act (project_action, reply_to_bot_feedback, decide_bot_claim) " +
-            "exist only when the owner granted the actions permission: say exactly what you will do and wait for the owner's go-ahead before calling one."
+            "Customer IDs are RevenueCat IDs; keep customer details private. get_customer_analysis reads the saved Codex analysis and request_customer_analysis queues a new one. " +
+            "Tools that act (request_customer_analysis, project_action, reply_to_bot_feedback, decide_bot_claim) " +
+            "require the actions permission: say exactly what you will do and wait for the account holder's go-ahead before calling one."
     }
 
     private fun apps() = log.apps()
@@ -120,7 +127,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
             schema(appOptional, "range" to s("Breakdown window: 30d or 90d (default 30d).", listOf("30d", "90d")))) { a, _ -> websiteAnalytics(a) },
         McpTool("get_aso_report", "Get ASO report", "apps", "The latest weekly Pumf.it App Review report for each market (an app in one store country) followed in Pumf: verdict, headline and key points, metrics (rating, ratings count, chart position, keywords ranked) next to the previous report, listing checks (good, warn, bad), prioritized recommendations with effort and what to watch, how the previous advice worked out, and the keyword table with each keyword's rank per country, its change since the previous report, verdict (target, keep, drop) and reason. With details: niche demand and competitors, paste-ready suggested title, subtitle and keyword field next to the live listing, alternative listing strategies, review complaint and praise themes of the app and its rivals, and phrases not used yet. Every app in brief when no app is given.",
             schema(appOptional, platformArg, "details" to b("Include niche, suggested metadata, strategies, review themes and unused phrases. Ask per platform when an app has several markets.", false))) { a, _ -> asoReport(a) },
-        McpTool("mark_change", "Mark a change checked", "apps", "Mark a change from get_changes as checked (tested), or clear the mark. This is the only thing these tools change.",
+        McpTool("mark_change", "Mark a change checked", "apps", "Mark a change from get_changes as checked (tested), or clear the mark.",
             schema("change_id" to i("The change's id from get_changes.", 1, Int.MAX_VALUE), "marked" to b("true to mark it checked, false to clear the mark.", true), required = listOf("change_id")), readOnly = false) { a, _ -> markChange(a) },
         McpTool("list_customers", "List customers", "customers", "One app's RevenueCat customers (including free users who never started a trial or bought anything) with the Customers tab's summary: paying customers and revenue, subscribed now (renewing), cancelled but still running, in a trial, free access, who used the app this week, who came from ads, who hit errors or crashed, customers at risk and the monthly revenue at stake, and breakdowns by source, country and plan. Each row: the name and email the app gave RevenueCat (when it did), state with its next date, total spent, current plan and renewal, country, platform, app version, device, first seen and last active, PostHog sessions and active days, Sentry issues and error events, attribution (Apple Search Ads campaign, ad group, keyword) and why they are at risk.",
             schema(appRequired, "filter" to s("Which customers. non_paying: everyone outside the paying filter, including free users, unpaid trials, grants and lapsed subscribers. subscribers: an active paid plan, renewing or not. lapsed: paid, then ended. trial_ended: never paid. free_access: granted in the RevenueCat dashboard. at_risk: renewal turned off while access runs, a failing payment, or a cancelled trial (soonest end first).", customerFilters),
@@ -130,6 +137,14 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         McpTool("get_customer", "Get customer portrait", "customers", "Everything the customer portrait shows: their name, email and phone when the app gave them to RevenueCat, state with its next date, an overview (location and time zone, device, system, app version and the one they started on, first seen, days with you, days in the app, sessions, errors and crashes, source, tracking permission), attribution, RevenueCat details (subscriptions and free-access grants, purchases, entitlements, attributes, aliases, experiment), their RevenueCat history (trials, payments, renewals, cancellations, refunds, with country and local amount), PostHog activity over 180 days (events per day, most frequent events, app settings and person properties), their latest sessions step by step (screens, actions, failures), their latest raw events, the Sentry issues they hit with errors per day, and links to RevenueCat, their PostHog events and their Sentry issues.",
             schema(appRequired, "customer" to s("RevenueCat customer ID."), "sessions" to i("How many of their latest sessions to show step by step.", 0, 100, 15),
                 "recent_events" to i("How many of their latest raw PostHog events to include.", 0, 400, 80), required = listOf("app", "customer"))) { a, _ -> customer(a) },
+        McpTool("get_customer_analysis", "Get customer AI analysis", "customers",
+            "Read the saved Codex analysis shown in the customer portrait, including its findings, suggested fixes, model and generation time. Also returns the latest job status (none, queued, running, done or failed). Use this to check for the result after requesting an analysis.",
+            customerAnalysisInput) { a, _ -> analyses.latest(requireApp(a).long("id"), analysisCustomer(a)) },
+        McpTool("request_customer_analysis", "Request customer AI analysis", "actions",
+            "Queue a Codex analysis of this customer using the same workflow as Analyze with AI in the panel. Requires Customers and Actions. Ask before starting. A queued or running request is reused. Call get_customer_analysis to check the result.",
+            customerAnalysisInput, readOnly = false, additionalScope = "customers") { a, g ->
+            analyses.requestCustomer(log, requireApp(a).long("id"), analysisCustomer(a), actor(g))
+        },
         McpTool("get_ad_performance", "Get Apple Ads performance", "customers", "Apple Search Ads spend of one app per campaign and keyword (impressions, taps, installs) next to the customers the ads brought (by their attribution): trials, paying customers, revenue, and cost per trial and per paying customer. Empty until Apple Ads credentials are configured on the host.",
             schema(appRequired, "keywords" to i("How many keywords to include, biggest spend first.", 0, 200, 30), required = listOf("app"))) { a, _ -> adPerformance(a) },
         McpTool("list_projects", "List server projects", "infra", "Every Coolify resource (applications, services, databases): status, domain, project and environment, the owner's display name and notes, containers, runtime share over 24 hours, error lines seen in its logs, and open incidents.",
@@ -175,7 +190,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         },
     )
 
-    fun visible(grant: Grant) = tools.filter { it.scope in grant.scopes }
+    fun visible(grant: Grant) = tools.filter { it.scope in grant.scopes && (it.additionalScope == null || it.additionalScope in grant.scopes) }
 
     /** One JSON-RPC request; notifications and responses never reach here. */
     suspend fun handle(message: JsonObject, grant: Grant): JsonObject {
@@ -767,6 +782,9 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
             },
             "about" to "Spent is what the stores charged so far, before fees. App activity covers 180 days and errors 90. Countries in the breakdown are where RevenueCat last saw them; a row's country prefers PostHog's location. Platform is where last seen, from the newer PostHog or RevenueCat observation; missing platform data stays unknown.")
     }
+
+    private fun analysisCustomer(a: JsonObject): String =
+        a.text("customer")?.takeIf { it.length <= 200 } ?: throw IllegalArgumentException("Give the RevenueCat customer ID.")
 
     private fun customer(a: JsonObject, steps: Int = 60): JsonElement {
         val app = requireApp(a); val id = a.text("customer") ?: throw IllegalArgumentException("Give the RevenueCat customer ID.")

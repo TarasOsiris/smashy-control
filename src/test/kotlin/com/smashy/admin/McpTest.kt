@@ -189,6 +189,56 @@ class McpTest {
         }
     }
 
+    @Test fun `customer analysis tools share the panel result and require the approved scopes`() = testApplication {
+        Store(":memory:").use { db ->
+            owner(db)
+            val log = AppLog(db, seedApps = true)
+            val app = log.apps().first { it.str("slug") == "captions-bro" }.long("id")
+            val customer = "\$RCAnonymousID:test-customer"
+            log.importPortraits(obj("app" to app, "project" to "proj1234567", "all" to listOf(customer),
+                "customers" to listOf(obj("id" to customer, "status" to "active", "spent" to 0))))
+            val http = start(db)
+            val session = http.signIn("owner", password)
+            val reader = http.connect(session, listOf("customers")).str("access_token")
+            val writer = http.connect(session, listOf("customers", "actions")).str("access_token")
+            val actionsOnly = http.connect(session, listOf("apps", "actions")).str("access_token")
+            val args = obj("app" to "captions-bro", "customer" to customer)
+
+            assertEquals("none", http.toolJson(reader, "get_customer_analysis", args).str("status"))
+            for (token in listOf(reader, actionsOnly)) {
+                val response = http.rpc(token, "tools/call", obj("name" to "request_customer_analysis", "arguments" to args)).json()
+                assertEquals(-32602, response["error"]!!.jsonObject.long("code"))
+            }
+            val hidden = http.rpc(actionsOnly, "tools/call", obj("name" to "get_customer_analysis", "arguments" to args)).json()
+            assertEquals(-32602, hidden["error"]!!.jsonObject.long("code"))
+
+            val queued = http.toolJson(writer, "request_customer_analysis", args)
+            assertEquals("queued", queued.str("status"))
+            assertEquals(queued, http.toolJson(writer, "request_customer_analysis", args))
+            assertEquals(queued, http.toolJson(reader, "get_customer_analysis", args))
+            val hostToken = db.setting("host_token")!!
+            val job = http.get("/internal/ai/next") { header("X-Host-Token", hostToken) }.json()
+            assertEquals(queued["job"]!!.jsonObject.long("id"), job.long("id"))
+            val answer = obj("headline" to "The customer tried an export.", "summary" to "Check the export flow.",
+                "outlook" to obj("verdict" to "too early to tell"), "sections" to emptyList<String>())
+            val finished = http.post("/internal/ai/finish") {
+                header("X-Host-Token", hostToken)
+                contentType(ContentType.Application.Json)
+                setBody(obj("id" to job.long("id"), "result" to answer, "model" to "gpt-test").toString())
+            }
+            assertEquals(HttpStatusCode.OK, finished.status)
+            val saved = http.toolJson(reader, "get_customer_analysis", args)
+            assertEquals(answer, saved["analysis"]!!.jsonObject["result"])
+            val panel = http.get("/api/customer/analysis") {
+                page(session)
+                parameter("app", app)
+                parameter("id", customer)
+            }.json()
+            assertEquals(panel, saved)
+            assertTrue(db.audits().any { it.str("action") == "ai-analysis" && it.str("actor") == "owner via Claude" })
+        }
+    }
+
     @Test fun `new and migrated connections can refresh after months of inactivity`() = testApplication {
         Store(":memory:").use { db ->
             owner(db)

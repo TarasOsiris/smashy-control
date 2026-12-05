@@ -60,7 +60,7 @@ export function AuthorizeClaude({ id, onDone }: { id: string; onDone: () => void
           ))}
         </fieldset>
         <p className="text-sm text-muted-foreground">Afterwards you go back to <strong className="text-foreground">{r.host}</strong>. {chosen.includes("actions")
-          ? "With Actions it can also restart, stop and redeploy projects and answer bot users; Claude asks you before each one."
+          ? "With Actions it can also request customer AI analyses, manage projects and answer bot users. Claude asks before taking an action."
           : "The only thing it can change is the checked mark on changes."}</p>
         {r.loopback && (
           <Alert><TriangleAlert /><AlertDescription>Access goes to a program on this computer ({r.host}), such as Claude Code. Allow it only if you just started connecting from there.</AlertDescription></Alert>

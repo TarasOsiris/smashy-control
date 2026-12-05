@@ -126,8 +126,7 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
     val insights=features?.insights?:Insights(store)
     val oauth=OAuth(store,origin)
     val mcp=Mcp(appLog,store,projects,bot,features,secrets,screens,insights)
-    val analyses=Analyses(store,appLog::apps,mapOf("customer" to mcp::customerContext, "review" to { app, key -> reviewContext(appLog,insights,app,key) },
-        "notes" to mcp::notesContext, "triage" to { app, _ -> mcp.triageContext(app) }))
+    val analyses=mcp.analyses
     routing {
         if(features!=null && vault!=null)featureRoutes(features,account,vault,secureCookies)
         appLogRoutes(appLog,store,screens)

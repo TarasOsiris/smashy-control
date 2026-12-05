@@ -158,6 +158,13 @@ class Analyses(private val db: Store, private val apps: () -> List<JsonObject>, 
         latest(app, customer, kind)
     }
 
+    fun requestCustomer(log: AppLog, app: Long, customer: String, actor: String): JsonObject {
+        log.customer(app, customer) // 404 for a customer the panel doesn't know
+        val job = request(app, customer)
+        db.audit(actor, "customer:$app:${customer.takeLast(12)}", "ai-analysis", "requested")
+        return job
+    }
+
     /** The next queued analysis, claimed for the runner, waiting up to `waitMs` for one. */
     suspend fun next(waitMs: Long): JsonObject? {
         val deadline = System.currentTimeMillis() + waitMs
@@ -355,13 +362,7 @@ fun Route.analysisRoutes(analyses: Analyses, log: AppLog, db: Store, insights: I
     }
 
     get("/api/customer/analysis") { call.json(analyses.latest(call.app(), call.customer())) }
-    post("/api/customer/analysis") {
-        val app = call.app(); val customer = call.customer()
-        log.customer(app, customer) // 404 for a customer the panel doesn't know
-        val job = analyses.request(app, customer)
-        db.audit(call.actor(db), "customer:$app:${customer.takeLast(12)}", "ai-analysis", "requested")
-        call.json(job)
-    }
+    post("/api/customer/analysis") { call.json(analyses.requestCustomer(log, call.app(), call.customer(), call.actor(db))) }
     // Reply drafts for store reviews (owner and admins): `id` is `<store>:<review id>`.
     fun ApplicationCall.review(): String = request.queryParameters["id"]?.takeIf { Regex("(app_store|play):\\S{1,200}").matches(it) } ?: throw IllegalArgumentException("Choose a review.")
     get("/api/review/reply") { call.json(analyses.latest(call.app(), call.review(), "review")) }
