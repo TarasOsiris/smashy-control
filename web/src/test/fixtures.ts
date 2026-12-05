@@ -96,6 +96,8 @@ export function subscriber(full: boolean) {
   const activity = { persons: ["9c8817f3-e912-5613-bc9f-424afd9980a9"], firstSeen: now - 40 * D, lastSeen: now - 2 * H, events: 120, days: 5, sessions: 7, versions: ["1.10", "1.11"], device: "iPhone15,4", os: "iOS", osVersion: "26.5", appVersion: "1.11", firstVersion: "1.10",
     daily: [[utcDay(0), 30, 2], [utcDay(3), 50, 3], [utcDay(30), 40, 2]] }
   const detail = {
+    sessionUsage: { totalMs: 1200000, count: 4, longestMs: 510000 },
+    sessionDurations: { s1: 150000 },
     top: [["Application Opened", 20, now], ["$screen", 50, now], ["export_started", 12, now], ["export_failed", 3, now]],
     recent: [[now - 2 * H - 60000, "$screen", "s1", "1.11", "Editor", {}], [now - 2 * H - 30000, "export_started", "s1", "1.11", "Export", { format: "mp4" }],
       [now - 2 * H - 20000, "export_failed", "s1", "1.11", "Export", { reason: "disk_full" }], [now - 2 * H, "export_failed", "s1", "1.11", "Export", { reason: "disk_full" }]],

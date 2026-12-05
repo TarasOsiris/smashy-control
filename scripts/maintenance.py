@@ -1085,6 +1085,8 @@ IDENTIFIERS=re.compile(r'(?i)^\$?(initial_)?('+TRACKING+r')$')
 PRIVATE=re.compile(r'(?i)^\$?(initial_)?('+CONTACT+'|'+TRACKING+r')$')
 # Bookkeeping events say nothing about what someone did; app opens and closes are already sessions.
 PH_NOISE=('$set','$identify','$create_alias','$groupidentify','$feature_flag_called','$feature_view','$feature_interaction','$pageleave','Application Opened','Application Backgrounded')
+PH_SESSION_BOUNDARIES=('$pageleave','Application Opened','Application Backgrounded')
+PH_TRAIL_LIMIT=400
 def sql_text(value):return "'"+str(value).replace('\\','\\\\').replace("'","\\'")+"'"
 def plain(value,limit=120):
  """A short display value of a JSON property value."""
@@ -1201,8 +1203,25 @@ def ph_people(key,project,owners):
  for c,event,n,last in q("SELECT "+who+", event, count() AS n, max(timestamp) "+scope+" GROUP BY customer, event ORDER BY n DESC LIMIT 40 BY customer LIMIT 50000"):
   if c in out and EVENT_NAME.fullmatch(event):out[c]['top'].append([event,n,epoch_ms(last)])
  noise=', '.join(sql_text(e) for e in PH_NOISE)
+ in_trail="event NOT IN ("+noise+")"
+ session_id=text('$session_id')
+ # Use all activity in the window to time sessions, including lifecycle events omitted from the trail.
+ # Keep only the newest timings that could overlap the bounded trail, ordered by the last visible action.
+ timing_noise=sql_list(set(PH_NOISE)-set(PH_SESSION_BOUNDARIES))
+ session_spans=("SELECT "+who+", "+session_id+" AS session_key, "
+  "dateDiff('millisecond', min(timestamp), max(timestamp)) AS duration_ms, "
+  "maxIf(timestamp, "+in_trail+") AS last_action, countIf("+in_trail+") AS trail_events "+scope+
+  " AND "+session_id+" != '' AND event NOT IN ("+timing_noise+") GROUP BY customer, session_key")
+ timings={}
+ for p in out.values():p['sessionUsage']={'totalMs':0,'count':0,'longestMs':0}
+ for c,total,count,longest,latest in q("SELECT customer, sum(duration_ms), countIf(duration_ms > 0), max(duration_ms), "
+   "arraySlice(arrayReverseSort(groupArrayIf(tuple(last_action, session_key, duration_ms), trail_events > 0)), 1, "+str(PH_TRAIL_LIMIT)+") "
+   "FROM ("+session_spans+") GROUP BY customer"):
+  if c in out:
+   out[c]['sessionUsage']={'totalMs':total,'count':count,'longestMs':longest}
+   timings[c]={session:duration for _,session,duration in latest}
  custom="toJSONString(arrayFilter(x -> NOT startsWith(x.1, '$'), JSONExtractKeysAndValuesRaw(properties)))"
- rows=q("SELECT "+who+", timestamp, event, "+text('$session_id')+", "+text('$app_version')+", "+text('$screen_name')+", "+custom+", "+text('$os')+" "+scope+" AND event NOT IN ("+noise+") ORDER BY timestamp DESC LIMIT 400 BY customer LIMIT 50000")
+ rows=q("SELECT "+who+", timestamp, event, "+session_id+", "+text('$app_version')+", "+text('$screen_name')+", "+custom+", "+text('$os')+" "+scope+" AND "+in_trail+" ORDER BY timestamp DESC LIMIT "+str(PH_TRAIL_LIMIT)+" BY customer LIMIT 50000")
  # Properties sent with most kinds of event (app version, build, distribution, ...) describe the app, not the action, and IDs
  # (session and request IDs) say nothing to a reader: both are left out.
  seen={};parsed=[]
@@ -1218,6 +1237,7 @@ def ph_people(key,project,owners):
   if c not in out or not EVENT_NAME.fullmatch(event):continue
   detail={k[:40]:plain(v,80) for k,v in pairs if k not in context and not PRIVATE.match(k) and v not in (None,'') and not OPAQUE_ID.fullmatch(plain(v,80))}
   out[c]['recent'].append([epoch_ms(at),event,session[:80],version[:40],screen[:80],dict(list(detail.items())[:8]),os_name[:30]])
+  if session in timings.get(c,{}):out[c].setdefault('sessionDurations',{})[session[:80]]=timings[c][session]
  return out
 def sentry_pages(key,path,pages=10):
  """Rows of a paginated Sentry list, following its Link header."""

@@ -567,7 +567,7 @@ describe("apps", () => {
     expect(within(portrait).getByRole("heading", { name: "Where they came from" }).closest("section")).toHaveTextContent(/Apple Search Ads.*Campaign.*Captions Bro US.*Keyword.*subtitles.*Tracking permission.*Not Determined/)
     expect(within(portrait).getByRole("heading", { name: "Plans and payments" }).closest("section")).toHaveTextContent(/\$39\.98 paid in 1 payment.*Yearly.*per year.*Active.*App Store/)
     const journey = document.querySelector(".journey") as HTMLElement
-    expect(journey).toHaveTextContent(/Used the app.*4 events.*1\.11.*2 failures.*Editor → Export.*Export started.*Export failed ×2/)
+    expect(journey).toHaveTextContent(/Used the app for 2\.5 min.*4 events.*1\.11.*2 failures.*Editor → Export.*Export started.*Export failed ×2/)
     expect(journey).toHaveTextContent(/WatchdogTermination.*Crash.*2 times/)
     expect(journey).toHaveTextContent(/Trial converted.*\$39\.98/)
     expect(journey).toHaveTextContent(/Trial started/)
@@ -579,6 +579,8 @@ describe("apps", () => {
     expect(within(portrait).getByRole("heading", { name: "What they do most" }).closest("section")).not.toHaveTextContent(/Application Opened/)
     expect(decodeURIComponent((screen.getByRole("link", { name: /^PostHog$/ }) as HTMLAnchorElement).href)).toContain("WHERE person_id IN ('9c8817f3-e912-5613-bc9f-424afd9980a9')")
     expect((screen.getAllByRole("link", { name: /^RevenueCat/ })[0] as HTMLAnchorElement).href).toBe("https://app.revenuecat.com/projects/f6cc2c24/customers/%24RCAnonymousID%3A004264b7a623430aab5ad041d7e2348a")
+    const activity = within(portrait).getByRole("heading", { name: "Activity" }).closest("section")!
+    expect(activity).toHaveTextContent(/Time in app20 min.*Average session5 min.*Longest session8\.5 min.*Last 180 days/)
     // The chart reads a day from the keyboard.
     const chart = document.querySelector(".activity-chart") as HTMLElement
     act(() => chart.focus())

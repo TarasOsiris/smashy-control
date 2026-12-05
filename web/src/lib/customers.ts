@@ -23,6 +23,7 @@ export type RecentEvent = [number, string, string, string, string, Record<string
 export type PosthogActivity = {
   persons?: string[]; firstSeen: number; lastSeen: number; events: number; days: number; sessions: number; versions?: string[]; device?: string; os?: string; osVersion?: string
   appVersion?: string; firstVersion?: string; daily?: DayActivity[]; top?: TopEvent[]; recent?: RecentEvent[]; properties?: Record<string, string>
+  sessionUsage?: { totalMs: number; count: number; longestMs: number }; sessionDurations?: Record<string, number>
 }
 export type CustomerIssue = { id: string; shortId: string; title: string; level: string; unhandled: boolean; platform: string; events: number; firstSeen: number; lastSeen: number; versions: string[] }
 export type SentryErrors = { issues: CustomerIssue[]; days?: [string, string, number][] }
@@ -260,7 +261,7 @@ export function eventLabel(event: string, screen = "") {
 }
 
 export type Step = { event: string; screen: string; count: number; at: number; last: number; detail: Record<string, string>; failure: boolean }
-export type Session = { id: string; start: number; end: number; version: string; platform?: string; events: RecentEvent[]; steps: Step[]; screens: string[]; failures: number }
+export type Session = { id: string; start: number; end: number; durationMs?: number; version: string; platform?: string; events: RecentEvent[]; steps: Step[]; screens: string[]; failures: number }
 /** Repeats of one event in a row become one step ("Tool used ×12"). */
 export function steps(events: RecentEvent[]): Step[] {
   const out: Step[] = []
@@ -275,9 +276,12 @@ export function steps(events: RecentEvent[]): Step[] {
  * Recent PostHog events as sessions, newest first. Events carry their session ID; those without one join the session they
  * fall in, or a session of their own when more than 30 minutes pass.
  */
-export function sessionsOf(recent: RecentEvent[] | undefined): Session[] {
+export function sessionsOf(recent: RecentEvent[] | undefined, durations: Record<string, number> = {}): Session[] {
   const sorted = [...(recent ?? [])].sort((a, b) => a[0] - b[0]), byId = new Map<string, Session>(), loose: Session[] = []
-  const open = (e: RecentEvent): Session => ({ id: e[2], start: e[0], end: e[0], version: e[3], events: [], steps: [], screens: [], failures: 0 })
+  const open = (e: RecentEvent): Session => ({
+    id: e[2], start: e[0], end: e[0], durationMs: Object.hasOwn(durations, e[2]) ? durations[e[2]] : undefined,
+    version: e[3], events: [], steps: [], screens: [], failures: 0,
+  })
   for (const e of sorted) {
     let s = e[2] ? byId.get(e[2]) : [...byId.values(), ...loose].find((x) => e[0] >= x.start && e[0] <= x.end + 30 * 60000)
     if (!s) { s = open(e); if (e[2]) byId.set(e[2], s); else loose.push(s) }
@@ -303,7 +307,7 @@ export type JourneyItem =
  */
 export function journey(c: Customer, events: CustomerEvent[]) {
   const items: JourneyItem[] = events.map((e) => ({ kind: "payment" as const, at: Number(e.at), event: e }))
-  for (const s of sessionsOf(c.posthog?.recent)) items.push({ kind: "session", at: s.start, session: s })
+  for (const s of sessionsOf(c.posthog?.recent, c.posthog?.sessionDurations)) items.push({ kind: "session", at: s.start, session: s })
   const issues = new Map((c.sentry?.issues ?? []).map((i) => [i.id, i]))
   const seen = new Map<string, JourneyItem & { kind: "error" }>()
   for (const [day, id, count] of c.sentry?.days ?? []) {

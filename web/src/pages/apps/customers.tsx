@@ -34,6 +34,8 @@ const DAY = 86400000
 /** Events that are bookkeeping rather than something a person did. */
 const QUIET = new Set(["$set", "$identify", "$create_alias", "$groupidentify", "$feature_flag_called", "Application Opened", "Application Backgrounded"])
 const days = (ms: number) => Math.max(1, Math.round(ms / DAY))
+const minuteNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 })
+const duration = (ms: number) => ms < 60000 ? "<1 min" : `${minuteNumber.format(ms / 60000)} min`
 
 function Section({ title, icon: Icon, description, action, children, className }: { title: string; icon?: LucideIcon; description?: ReactNode; action?: ReactNode; children: ReactNode; className?: string }) {
   return (
@@ -83,6 +85,7 @@ const RANGES = ["30", "90", "180"] as const
 function ActivityChart({ c, events }: { c: Customer; events: CustomerEvent[] }) {
   const [rangeParam, setRange] = useParam("range", "90", RANGES), range = Number(rangeParam), [at, setAt] = useState<number | null>(null)
   const series = activitySeries(c.posthog?.daily, range), max = Math.max(1, ...series.map((d) => d.events))
+  const usage = c.posthog?.sessionUsage
   const marks = new Map<string, Marks>()
   const mark = (day: string) => { if (!marks.has(day)) marks.set(day, { payments: [], errors: 0, crash: false }); return marks.get(day)! }
   for (const e of events) mark(utcDay(e.at)).payments.push(e)
@@ -94,6 +97,20 @@ function ActivityChart({ c, events }: { c: Customer; events: CustomerEvent[] }) 
   return (
     <Section title="Activity" icon={Activity} description={`${number(total)} events on ${plural(activeDays, "day")} in the last ${range} days`}
       action={<ToggleGroup type="single" variant="outline" size="sm" value={String(range)} onValueChange={(v) => { if (v) { setRange(v as typeof rangeParam); setAt(null) } }} aria-label="Range">{RANGES.map((r) => <ToggleGroupItem key={r} value={r}>{r}d</ToggleGroupItem>)}</ToggleGroup>}>
+      {usage?.count ? (
+        <div className="mb-4">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <Stat icon={Clock} label="Time in app" value={duration(usage.totalMs)} />
+            <Stat icon={Clock} label="Average session" value={duration(usage.totalMs / usage.count)} />
+            <Stat icon={Clock} label="Longest session" value={duration(usage.longestMs)} />
+          </div>
+          <p className="mt-1.5 text-xs text-muted-foreground">
+            Last 180 days · Time between the first and last event in each of {plural(usage.count, "timed session")}.
+          </p>
+        </div>
+      ) : (
+        <p className="mb-4 text-xs text-muted-foreground">{usage ? "No timed sessions in the last 180 days." : "Session timing will appear after this customer’s activity is refreshed."}</p>
+      )}
       <div className="activity-chart relative outline-none focus-visible:ring-2 focus-visible:ring-ring/50" tabIndex={0} role="group" aria-label={`Events per day, last ${range} days. Use the arrow keys to read a day.`}
         onKeyDown={(e) => { if (e.key === "ArrowLeft") { e.preventDefault(); move(-1) } else if (e.key === "ArrowRight") { e.preventDefault(); move(1) } }}
         onFocus={() => setAt((i) => i ?? series.length - 1)} onBlur={() => setAt(null)} onPointerLeave={() => setAt(null)}>
@@ -624,13 +641,14 @@ function Properties({ c }: { c: Customer }) {
 const DETAIL_LIMIT = 4
 function SessionItem({ s }: { s: Session }) {
   const [open, setOpen] = useState(false)
-  const minutes = Math.round((s.end - s.start) / 60000)
+  const durationMs = s.durationMs ?? s.end - s.start
   const highlights = s.steps.filter((x) => x.event !== "$screen").slice(0, 8)
   return (
     <div className="session min-w-0">
       <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="w-full text-left">
         <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-          <b className="font-medium">Used the app{minutes >= 1 ? ` for ${minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`}` : ""}</b>
+          <b className="font-medium">Used the app{durationMs > 0 ? ` for ${s.durationMs === undefined && durationMs >= 60000 ? "about " : ""}${duration(durationMs)}` : ""}</b>
+          {durationMs <= 0 && <span className="text-xs text-muted-foreground">Duration unavailable</span>}
           <span className="text-xs text-muted-foreground">{plural(s.events.length, "event")}{s.version && ` · ${s.version}`}</span>
           {s.platform && <CustomerPlatformBadge platform={normalizePlatform(s.platform)} />}
           {s.failures > 0 && <span className="inline-flex items-center gap-1 text-xs text-destructive"><TriangleAlert className="size-3.5" />{plural(s.failures, "failure")}</span>}

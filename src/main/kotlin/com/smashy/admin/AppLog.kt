@@ -649,7 +649,7 @@ class AppLog(private val db: Store, seedApps: Boolean = false) {
         // The list needs no event trail, top events or daily errors, and of the person properties only the Apple Search Ads
         // attribution (asa_*) and OS fallback; a single portrait has everything.
         "posthog" to parsed(row, "posthog")?.let { p ->
-            if (full) p else JsonObject(p.filterKeys { it !in setOf("recent", "properties", "top") } + ("properties" to JsonObject((p["properties"] as? JsonObject).orEmpty().filterKeys { it.startsWith("asa_") || it == "\$os" })))
+            if (full) p else JsonObject(p.filterKeys { it !in setOf("recent", "properties", "top", "sessionDurations", "sessionUsage") } + ("properties" to JsonObject((p["properties"] as? JsonObject).orEmpty().filterKeys { it.startsWith("asa_") || it == "\$os" })))
         },
         "sentry" to parsed(row, "sentry")?.let { if (full) it else JsonObject(it.filterKeys { k -> k != "days" }) },
     )

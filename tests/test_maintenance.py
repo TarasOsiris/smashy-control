@@ -489,6 +489,11 @@ class PortraitImportTest(unittest.TestCase):
         if 'FROM persons WHERE id IN' in sql:return [['9c8817f3-e912-5613-bc9f-424afd9980a9',json.dumps({'is_pro':True,'$email':'x@y.z','$geoip_latitude':50.4,'$geoip_city_name':'Kyiv','$initial_geoip_postal_code':'01001','first_name':'Some','caption_locale':'uk-UA'})]]
         if 'AS day' in sql:return [[c,'2026-11-13',50,4]]
         if 'LIMIT 40 BY customer' in sql:return [[c,'export_failed',3,'2026-11-13T10:00:00Z'],[c,'bad event!',1,'2026-11-13T10:00:00Z']]
+        if 'sum(duration_ms)' in sql:
+            self.assertIn("dateDiff('millisecond', min(timestamp), max(timestamp))",sql)
+            self.assertIn("AND ifNull(toString(properties.$session_id), '') != ''",sql)
+            self.assertNotIn('Application Backgrounded',sql.split('WHERE person_id')[1])
+            return [[c,600000,3,300000,[['2026-11-13T10:00:04Z','s1',300000],['2026-11-12T14:00:00Z','older',100000]]]]
         if 'LIMIT 400 BY customer' in sql:
             self.assertIn("'Application Opened'",sql)
             props=lambda **kw:json.dumps([[k,json.dumps(v)] for k,v in {'app_build':'27',**kw}.items()])
@@ -532,6 +537,8 @@ class PortraitImportTest(unittest.TestCase):
         self.assertEqual([x['product'] for x in rc['subscriptions']],['Captions Bro Yearly']);self.assertEqual(rc['subscriptions'][0]['usd'],19.99);self.assertEqual(rc['subscriptions'][0]['priceUsd'],24.99)
         ph=a['posthog']
         self.assertEqual(ph['recent'][0][6],'iOS')
+        self.assertEqual(ph['sessionUsage'],{'totalMs':600000,'count':3,'longestMs':300000})
+        self.assertEqual(ph['sessionDurations'],{'s1':300000})
         # The PostHog person is found through the customer's other RevenueCat ID.
         self.assertEqual(ph['persons'],['9c8817f3-e912-5613-bc9f-424afd9980a9'])
         self.assertEqual((ph['events'],ph['days'],ph['sessions'],ph['device'],ph['firstVersion'],ph['firstSeen']),(50,3,4,'iPhone15,4','1.10',1793527200000))
