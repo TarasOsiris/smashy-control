@@ -63,7 +63,8 @@ internal object Portrait {
     fun renewing(c: JsonObject) = c.str("status") == "active" && plan(c)?.str("autoRenew") != "will_not_renew"
     fun paying(c: JsonObject) = c.num("spent") > 0 && c.str("status") != "expired"
     fun lastActive(c: JsonObject) = maxOf(c.child("posthog")?.long("lastSeen") ?: 0, c.child("revenuecat")?.long("lastSeen") ?: 0)
-    fun firstSeen(c: JsonObject) = listOf(seenAt(c.child("posthog")?.long("firstSeen")), seenAt(c.child("revenuecat")?.long("firstSeen"))).filter { it > 0 }.minOrNull() ?: 0
+    fun firstSeen(c: JsonObject) = firstSeen(c.child("posthog")?.long("firstSeen"), c.child("revenuecat")?.long("firstSeen"))
+    fun firstSeen(posthog: Long?, revenuecat: Long?) = listOf(seenAt(posthog), seenAt(revenuecat)).filter { it > 0 }.minOrNull() ?: 0
     fun issues(c: JsonObject) = c.child("sentry")?.list("issues").orEmpty()
     fun crash(i: JsonObject) = i["unhandled"] == JsonPrimitive(true) || i.str("level") == "fatal"
     /** Error events across their Sentry issues (the panel's "Most errors" order). */

@@ -15,19 +15,27 @@ import java.time.ZoneOffset
 
 /**
  * AI writing for the owner: analyses of customers, replies to store reviews, release notes and a risk ranking of the
- * changes waiting to be tested. The panel queues a job when the owner asks; a runner on the host (`maintenance.py
- * ai-runner`) collects it over the container's loopback, has Codex write it with the owner's ChatGPT login (no tools,
- * read-only), and sends the result back. The prompts and the answers' shapes live here; the runner only carries them.
+ * changes waiting to be tested. The panel queues requested jobs and first analyses for customers older than two weeks.
+ * A runner on the host (`maintenance.py ai-runner`) collects jobs over the container's loopback, has Codex write
+ * answers with the owner's ChatGPT login (read-only, no tools), and sends the result back. The prompts and the
+ * answers' shapes live here; the runner only carries them.
  * A job's `kind` says which, and its subject what about: `customer` (a RevenueCat ID), `review` (`<store>:<review id>`),
  * `notes` (`<platform>:<version>`) or `triage` (`all`, the app's whole testing queue). `contexts` reads each kind's data.
  */
-class Analyses(private val db: Store, private val apps: () -> List<JsonObject>, private val contexts: Map<String, (app: JsonObject, subject: String) -> JsonObject>) {
+class Analyses(
+    private val db: Store,
+    private val apps: () -> List<JsonObject>,
+    private val contexts: Map<String, (app: JsonObject, subject: String) -> JsonObject>,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
     companion object {
         /** A job running longer than this has lost its runner. */
         const val RUN_LIMIT = 15 * 60_000L
         /** Analyses kept per customer, newest first; the newest written one is always kept. */
         const val KEEP = 3
         private const val QUEUE_LIMIT = 10
+        private const val CUSTOMER_ANALYSIS_AGE = 14 * DAY
+        private const val AUTOMATIC_CHECK_INTERVAL = 60_000L
         val verdicts = listOf("likely to stay", "at risk", "already gone", "too early to tell")
         private fun text(description: String) = obj("type" to "string", "description" to description)
         private fun texts(description: String) = obj("type" to "array", "description" to description, "items" to obj("type" to "string"))
@@ -84,6 +92,7 @@ class Analyses(private val db: Store, private val apps: () -> List<JsonObject>, 
 
     /** When the host runner last asked for work; the page says when it seems to be gone. */
     @Volatile private var polled = 0L
+    private var nextAutomaticCheck = 0L
 
     /**
      * What a kind of job asks Codex (from the subject's data), the answer's shape, what the job remembers of what it sent
@@ -130,7 +139,7 @@ class Analyses(private val db: Store, private val apps: () -> List<JsonObject>, 
     }
 
     fun hostToken(): String = db.setting("host_token")!!
-    private fun expire(now: Long = System.currentTimeMillis()) =
+    private fun expire(now: Long = clock()) =
         db.execute("UPDATE customer_analyses SET status='failed', error='Codex did not answer in time. Try again.', finished=? WHERE status='running' AND started<?", now, now - RUN_LIMIT)
 
     /**
@@ -145,8 +154,11 @@ class Analyses(private val db: Store, private val apps: () -> List<JsonObject>, 
         return obj("status" to (job?.str("status") ?: "none"),
             "job" to job?.let { obj("id" to it.long("id"), "requested" to it.long("requested"), "started" to it.long("started"), "finished" to it.long("finished"), "error" to it.str("error")) },
             "analysis" to done?.let { obj("id" to it.long("id"), "generated" to it.long("finished"), "model" to it.str("model"), "result" to runCatching { Json.parseToJsonElement(it.str("result")) }.getOrNull()) },
-            "runnerOnline" to (System.currentTimeMillis() - polled < 90_000))
+            "runnerOnline" to (clock() - polled < 90_000))
     }
+
+    private fun queue(app: Long, subject: String, kind: String, now: Long) =
+        db.execute("INSERT INTO customer_analyses(app_id, customer, kind, status, requested) VALUES(?,?,?,'queued',?)", app, subject, kind, now)
 
     /** Queue a job, or return the one already waiting or running for this customer (or review). */
     fun request(app: Long, customer: String, kind: String = "customer"): JsonObject = db.atomic {
@@ -154,26 +166,60 @@ class Analyses(private val db: Store, private val apps: () -> List<JsonObject>, 
         expire()
         db.rows("SELECT id FROM customer_analyses WHERE app_id=? AND customer=? AND kind=? AND status IN ('queued','running')", app, customer, kind).firstOrNull()?.let { return@atomic latest(app, customer, kind) }
         require(db.rows("SELECT COUNT(*) n FROM customer_analyses WHERE status IN ('queued','running')").single().long("n") < QUEUE_LIMIT) { "Codex already has $QUEUE_LIMIT jobs to write. Try again in a few minutes." }
-        db.execute("INSERT INTO customer_analyses(app_id, customer, kind, status, requested) VALUES(?,?,?,'queued',?)", app, customer, kind, System.currentTimeMillis())
+        queue(app, customer, kind, clock())
         latest(app, customer, kind)
     }
 
     fun requestCustomer(log: AppLog, app: Long, customer: String, actor: String): JsonObject {
         log.customer(app, customer) // 404 for a customer the panel doesn't know
         val job = request(app, customer)
-        db.audit(actor, "customer:$app:${customer.takeLast(12)}", "ai-analysis", "requested")
+        auditCustomerRequest(app, customer, actor)
         return job
+    }
+
+    private fun auditCustomerRequest(app: Long, customer: String, actor: String) =
+        db.audit(actor, "customer:$app:${customer.takeLast(12)}", "ai-analysis", "requested")
+
+    /** Called within the runner's claim transaction when no jobs are queued. */
+    private fun queueAutomaticCustomer(now: Long): Boolean {
+        if ("customer" !in contexts || now < nextAutomaticCheck) return false
+        if (db.rows("SELECT 1 FROM customer_analyses WHERE status='running' LIMIT 1").isNotEmpty()) return false
+        nextAutomaticCheck = now + AUTOMATIC_CHECK_INTERVAL
+        val cutoff = now - CUSTOMER_ANALYSIS_AGE
+        // Only read timestamps at this point. The full portrait is loaded through the normal job context.
+        val candidate = db.rows("""
+            SELECT c.app_id, c.customer,
+                json_extract(c.revenuecat, '$.firstSeen') AS revenuecat,
+                json_extract(c.posthog, '$.firstSeen') AS posthog
+            FROM app_customers c
+            WHERE NOT EXISTS (
+                SELECT 1 FROM customer_analyses a
+                WHERE a.app_id=c.app_id AND a.customer=c.customer AND a.kind='customer'
+            )
+            ORDER BY c.app_id, c.customer
+        """.trimIndent()).asSequence().mapNotNull { row ->
+            val firstSeen = Portrait.firstSeen(row.long("posthog"), row.long("revenuecat"))
+            if (firstSeen > 0 && firstSeen < cutoff) row to firstSeen else null
+        }.maxByOrNull { it.second }?.first ?: return false
+        val app = candidate.long("app_id")
+        val customer = candidate.str("customer")
+        queue(app, customer, "customer", now)
+        auditCustomerRequest(app, customer, "automatic")
+        return true
     }
 
     /** The next queued analysis, claimed for the runner, waiting up to `waitMs` for one. */
     suspend fun next(waitMs: Long): JsonObject? {
-        val deadline = System.currentTimeMillis() + waitMs
+        val deadline = clock() + waitMs
         while (true) {
-            polled = System.currentTimeMillis()
-            expire()
+            val now = clock()
+            polled = now
             val job = db.atomic {
-                db.rows("SELECT id, app_id, customer, kind FROM customer_analyses WHERE status='queued' ORDER BY id LIMIT 1").firstOrNull()?.also {
-                    db.execute("UPDATE customer_analyses SET status='running', started=? WHERE id=?", System.currentTimeMillis(), it.long("id"))
+                expire(now)
+                fun queuedJob() = db.rows("SELECT id, app_id, customer, kind FROM customer_analyses WHERE status='queued' ORDER BY id LIMIT 1").firstOrNull()
+                val queued = queuedJob() ?: if (queueAutomaticCustomer(now)) queuedJob() else null
+                queued?.also {
+                    db.execute("UPDATE customer_analyses SET status='running', started=? WHERE id=?", now, it.long("id"))
                 }
             }
             if (job != null) {
@@ -189,7 +235,7 @@ class Analyses(private val db: Store, private val apps: () -> List<JsonObject>, 
                 if (prompt != null) return obj("id" to job.long("id"), "prompt" to prompt, "schema" to kind.schema)
                 continue
             }
-            if (System.currentTimeMillis() >= deadline) return null
+            if (clock() >= deadline) return null
             delay(1000)
         }
     }
@@ -311,7 +357,7 @@ class Analyses(private val db: Store, private val apps: () -> List<JsonObject>, 
 
     /** The runner's answer: the result (checked against the shape) or an error. */
     fun finish(id: Long, body: JsonObject) {
-        val now = System.currentTimeMillis()
+        val now = clock()
         val result = body["result"] as? JsonObject
         val row = db.rows("SELECT app_id, customer, kind, sent FROM customer_analyses WHERE id=? AND status='running'", id).firstOrNull() ?: throw NoSuchElementException("No running analysis $id.")
         val error = body.str("error").take(500).ifEmpty { if (result == null) shapeError else kinds.getValue(row.str("kind")).reject(row.str("customer"), result, row.str("sent")).orEmpty() }

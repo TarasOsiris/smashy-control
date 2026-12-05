@@ -52,6 +52,52 @@ class AnalysisTest {
         "outlook" to obj("verdict" to "at risk", "why" to "Exports fail."), "sections" to listOf(obj("title" to "Money", "points" to listOf("Paid \$39.98 for a year."))),
         "actions" to listOf("Fix the export."), "gaps" to emptyList<String>())
 
+    @Test fun `the runner analyzes customers once after two weeks and serves manual requests first`() = runBlocking {
+        Store(":memory:").use { db ->
+            val app = customer(db)
+            val log = AppLog(db)
+            var now = System.currentTimeMillis()
+            fun portrait(id: String, revenuecat: Long? = null, posthog: Long? = null) = obj(
+                "id" to id, "status" to "free", "spent" to 0,
+                "revenuecat" to revenuecat?.let { obj("firstSeen" to it) },
+                "posthog" to posthog?.let { obj("firstSeen" to it) },
+            )
+            log.importPortraits(obj("app" to app, "project" to "proj1234567", "customers" to listOf(
+                portrait("eligible", revenuecat = now - 15 * DAY, posthog = now - 2 * DAY),
+                portrait("boundary", posthog = now - 14 * DAY),
+                portrait("young", revenuecat = now - 13 * DAY),
+                portrait("placeholder", revenuecat = 1_375_315_200_000L),
+                portrait("unknown"),
+            )))
+            fun analyses() = Analyses(db, log::apps, mapOf("customer" to { a, id -> log.customer(a.long("id"), id) }), clock = { now })
+            val jobs = analyses()
+
+            val manual = jobs.requestCustomer(log, app, "olena", "owner")
+            val first = jobs.next(0)!!
+            assertEquals(manual["job"]!!.jsonObject.long("id"), first.long("id"))
+            jobs.finish(first.long("id"), obj("result" to answer))
+
+            val automatic = jobs.next(0)!!
+            assertEquals(Analyses.schema, automatic["schema"])
+            assertEquals("running", jobs.latest(app, "eligible").str("status"))
+            assertEquals("none", jobs.latest(app, "boundary").str("status"))
+            assertNull(jobs.next(0))
+
+            now += 60_000
+            assertNull(jobs.next(0))
+            jobs.finish(automatic.long("id"), obj("error" to "Codex failed."))
+            val next = jobs.next(0)!!
+            assertEquals("running", jobs.latest(app, "boundary").str("status"))
+            jobs.finish(next.long("id"), obj("result" to answer))
+            assertEquals(answer, jobs.latest(app, "boundary")["analysis"]!!.jsonObject["result"])
+
+            // Job history prevents repeats even after the runner or panel restarts.
+            assertNull(analyses().next(0))
+            assertEquals(setOf("customer:$app:eligible", "customer:$app:boundary"),
+                db.audits().filter { it.str("actor") == "automatic" && it.str("action") == "ai-analysis" }.map { it.str("target") }.toSet())
+        }
+    }
+
     @Test fun `the owner asks for an analysis, the host runner writes it and the page shows it`() = testApplication {
         val db = Store(":memory:"); owner(db); val app = customer(db); val http = start(db)
         val session = http.signIn("owner", password)
