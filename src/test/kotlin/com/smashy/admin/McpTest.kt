@@ -189,6 +189,42 @@ class McpTest {
         }
     }
 
+    @Test fun `new and migrated connections can refresh after months of inactivity`() = testApplication {
+        Store(":memory:").use { db ->
+            owner(db)
+            val http = start(db)
+            val session = http.signIn("owner", password)
+            val current = http.connect(session)
+            val legacy = http.connect(session)
+            val expired = http.connect(session)
+            val now = System.currentTimeMillis()
+            val month = 30L * 86_400_000
+            db.execute("UPDATE oauth_tokens SET expires=? WHERE hash=?", now + month, digest(legacy.str("refresh_token")))
+            db.execute("UPDATE oauth_tokens SET expires=? WHERE hash=?", now - 1, digest(expired.str("refresh_token")))
+
+            val oauth = OAuth(db, origin)
+            val later = now + 4 * month
+            assertEquals(2, oauth.grants(later).size)
+            assertTrue(oauth.grants(later).all { it["expires"] == JsonNull })
+            fun refreshRequest(tokens: JsonObject) = Parameters.build {
+                append("grant_type", "refresh_token")
+                append("refresh_token", tokens.str("refresh_token"))
+                append("client_id", tokens.str("client_id"))
+            }
+
+            assertEquals("invalid_grant", assertFailsWith<OAuthError> { oauth.token(refreshRequest(expired), null, now) }.error)
+            for (tokens in listOf(current, legacy)) {
+                assertNull(oauth.bearer(tokens.str("access_token"), later))
+                val request = refreshRequest(tokens)
+                val renewed = oauth.token(request, null, later)
+                assertNotNull(oauth.bearer(renewed.str("access_token"), later))
+                assertNotEquals(tokens.str("refresh_token"), renewed.str("refresh_token"))
+                assertEquals("invalid_grant", assertFailsWith<OAuthError> { oauth.token(request, null, later) }.error)
+                assertNull(oauth.bearer(renewed.str("access_token"), later))
+            }
+        }
+    }
+
     @Test fun `codes need their PKCE verifier, are single use and only reach registered redirects`() = testApplication {
         Store(":memory:").use { db ->
             owner(db); val http = start(db); val session = http.signIn("owner", password)

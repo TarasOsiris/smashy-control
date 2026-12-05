@@ -19,8 +19,8 @@ data class Grant(val id: Long, val member: Long?, val scopes: Set<String>, val c
  * The OAuth 2.1 authorization server behind the MCP endpoint, so Claude (claude.ai, Desktop, mobile and Claude Code) can
  * connect as the owner or a member. Clients register themselves (RFC 7591) but may only receive codes at Claude's hosted
  * callback or a loopback address; every connection needs PKCE (S256) and the approval of someone signed in to the panel.
- * Codes and tokens are random and stored hashed. Refresh tokens rotate, and presenting a used one, like reusing a code,
- * ends the whole connection.
+ * Codes and tokens are random and stored hashed. Refresh tokens rotate without an inactivity deadline.
+ * Replaying a tracked token or an exchanged code ends the connection.
  */
 class OAuth(private val db: Store, val origin: String) {
     companion object {
@@ -32,7 +32,8 @@ class OAuth(private val db: Store, val origin: String) {
             "actions" to "Act for you: start, stop, restart and redeploy projects, reply to bot feedback and decide profile claims",
         )
         const val accessTtl = 3_600_000L
-        const val refreshTtl = 30L * 86_400_000
+        private const val noExpiry = Long.MAX_VALUE
+        private const val refreshReplayTtl = 30L * 86_400_000
         private const val codeTtl = 300_000L
         private const val requestTtl = 600_000L
         private const val maxClients = 200
@@ -47,6 +48,12 @@ class OAuth(private val db: Store, val origin: String) {
         fun challenge(verifier: String): String = Base64.getUrlEncoder().withoutPadding().encodeToString(MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray()))
         private val verifier = Regex("[A-Za-z0-9._~-]{43,128}")
         private fun encode(value: String) = value.encodeURLParameter()
+    }
+
+    init {
+        // Preserve existing approvals that were still valid at startup.
+        db.execute("UPDATE oauth_tokens SET expires=? WHERE kind='refresh' AND used=0 AND expires>? AND expires<?",
+            noExpiry, System.currentTimeMillis(), noExpiry)
     }
 
     /** The MCP endpoint, the resource every token is issued for. */
@@ -171,7 +178,7 @@ class OAuth(private val db: Store, val origin: String) {
     private fun issue(grant: Long, scope: String, now: Long): JsonObject {
         val access = "sca_" + randomToken(); val refresh = "scr_" + randomToken()
         db.execute("INSERT INTO oauth_tokens(hash,grant_id,kind,expires) VALUES(?,?,?,?)", digest(access), grant, "access", now + accessTtl)
-        db.execute("INSERT INTO oauth_tokens(hash,grant_id,kind,expires) VALUES(?,?,?,?)", digest(refresh), grant, "refresh", now + refreshTtl)
+        db.execute("INSERT INTO oauth_tokens(hash,grant_id,kind,expires) VALUES(?,?,?,?)", digest(refresh), grant, "refresh", noExpiry)
         db.execute("UPDATE oauth_grants SET used=? WHERE id=?", now, grant)
         return obj("access_token" to access, "token_type" to "Bearer", "expires_in" to accessTtl / 1000, "refresh_token" to refresh, "scope" to scope)
     }
@@ -203,12 +210,12 @@ class OAuth(private val db: Store, val origin: String) {
                 issue(g.long("id"), g.str("scope"), now)
             }
             "refresh_token" -> {
-                val t = db.rows("SELECT t.hash, t.used, t.expires, g.id, g.client, g.scope FROM oauth_tokens t JOIN oauth_grants g ON g.id=t.grant_id WHERE t.hash=? AND t.kind='refresh'", digest(p["refresh_token"].orEmpty())).firstOrNull()
+                val t = db.rows("SELECT t.hash, t.used, g.id, g.client, g.scope FROM oauth_tokens t JOIN oauth_grants g ON g.id=t.grant_id WHERE t.hash=? AND t.kind='refresh'", digest(p["refresh_token"].orEmpty())).firstOrNull()
                     ?: throw invalid("Unknown or expired refresh token.")
                 if (t.str("client") != client.str("id")) throw invalid("This refresh token was issued to another client.")
                 // A rotated refresh token coming back means it leaked or a client is confused: end the connection.
                 if (t.long("used") == 1L) { db.execute("DELETE FROM oauth_grants WHERE id=?", t.long("id")); end(invalid("This refresh token was already used; the connection was ended.")); return null }
-                db.execute("UPDATE oauth_tokens SET used=1 WHERE hash=?", t.str("hash"))
+                db.execute("UPDATE oauth_tokens SET used=1, expires=? WHERE hash=?", now + refreshReplayTtl, t.str("hash"))
                 issue(t.long("id"), t.str("scope"), now)
             }
             else -> throw OAuthError(HttpStatusCode.BadRequest, "unsupported_grant_type", "Use authorization_code or refresh_token.")
@@ -235,7 +242,12 @@ class OAuth(private val db: Store, val origin: String) {
     fun grants(now: Long = System.currentTimeMillis()): List<JsonObject> = db.rows(
         "SELECT g.id, c.name client, g.scope, g.created, g.used, m.name member, (SELECT MAX(t.expires) FROM oauth_tokens t WHERE t.grant_id=g.id AND t.kind='refresh' AND t.used=0) expires " +
             "FROM oauth_grants g JOIN oauth_clients c ON c.id=g.client LEFT JOIN members m ON m.id=g.member_id WHERE g.exchanged=1 ORDER BY g.used DESC"
-    ).filter { it.long("expires") > now }.map { JsonObject(it + ("scopes" to JsonArray(it.str("scope").split(' ').map(::JsonPrimitive)))) }
+    ).filter { it.long("expires") > now }.map {
+        JsonObject(it + mapOf(
+            "expires" to if (it.long("expires") == noExpiry) JsonNull else it.getValue("expires"),
+            "scopes" to JsonArray(it.str("scope").split(' ').map(::JsonPrimitive)),
+        ))
+    }
 
     fun revokeGrant(id: Long): Boolean = db.execute("DELETE FROM oauth_grants WHERE id=?", id) == 1
 }

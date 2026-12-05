@@ -178,7 +178,7 @@ function ConnectionsCard() {
   )
 }
 
-type Connection = { id: number; client: string; scopes: string[]; created: number; used: number; member: string | null; expires: number }
+type Connection = { id: number; client: string; scopes: string[]; created: number; used: number; member: string | null }
 const SCOPE_NAMES: Record<string, string> = { apps: "App log", customers: "Customers", infra: "Server and bot", actions: "Actions" }
 
 /** The MCP connector: its URL for Claude and Claude Code, and every connection approved so far, each one revocable. */
@@ -196,7 +196,7 @@ function ClaudeCard() {
     <Card id="claude-panel">
       <CardHeader>
         <CardTitle className="flex items-center gap-2"><Sparkles className="size-5" /> Claude</CardTitle>
-        <CardDescription>Ask Claude about the apps, customers and server. In Claude, open Settings › Connectors › Add custom connector and paste the URL; in Claude Code, run the command. Each connection is approved here and lasts until it goes unused for 30 days.</CardDescription>
+        <CardDescription>Ask Claude about the apps, customers and server. In Claude, open Settings › Connectors › Add custom connector and paste the URL. In Claude Code, run the command. Approved connections stay active even when unused. You can end them here at any time.</CardDescription>
       </CardHeader>
       <CardContent className="grid gap-4">
         <div className="flex gap-2">
