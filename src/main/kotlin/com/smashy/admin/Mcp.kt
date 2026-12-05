@@ -75,7 +75,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
             "Changes are default-branch GitHub commits; releases come from App Store Connect, TestFlight, Google Play and Sparkle appcasts; revenue and customers from RevenueCat; " +
             "usage and failures from PostHog; crashes from Sentry. Days are UTC and money is USD. Failure and crash-free rates count people, not events, and mean little " +
             "until 20 people are behind them; a release is only called better or worse than the one before when the change is large and statistically clear. " +
-            "Customer IDs are RevenueCat IDs; keep customer details private. get_customer_analysis reads the saved Codex analysis and request_customer_analysis queues a new one. " +
+            "Customer IDs are RevenueCat IDs; keep customer details private. get_customer_analysis reads the saved Codex analysis, list_customer_analyses lists which customers have one, and request_customer_analysis queues a new one. " +
             "Tools that act (request_customer_analysis, project_action, reply_to_bot_feedback, decide_bot_claim) " +
             "require the actions permission: say exactly what you will do and wait for the account holder's go-ahead before calling one."
     }
@@ -129,7 +129,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
             schema(appOptional, platformArg, "details" to b("Include niche, suggested metadata, strategies, review themes and unused phrases. Ask per platform when an app has several markets.", false))) { a, _ -> asoReport(a) },
         McpTool("mark_change", "Mark a change checked", "apps", "Mark a change from get_changes as checked (tested), or clear the mark.",
             schema("change_id" to i("The change's id from get_changes.", 1, Int.MAX_VALUE), "marked" to b("true to mark it checked, false to clear the mark.", true), required = listOf("change_id")), readOnly = false) { a, _ -> markChange(a) },
-        McpTool("list_customers", "List customers", "customers", "One app's RevenueCat customers (including free users who never started a trial or bought anything) with the Customers tab's summary: paying customers and revenue, subscribed now (renewing), cancelled but still running, in a trial, free access, who used the app this week, who came from ads, who hit errors or crashed, customers at risk and the monthly revenue at stake, and breakdowns by source, country and plan. Each row: the name and email the app gave RevenueCat (when it did), state with its next date, total spent, current plan and renewal, country, platform, app version, device, first seen and last active, PostHog sessions and active days, Sentry issues and error events, attribution (Apple Search Ads campaign, ad group, keyword) and why they are at risk.",
+        McpTool("list_customers", "List customers", "customers", "One app's RevenueCat customers (including free users who never started a trial or bought anything) with the Customers tab's summary: paying customers and revenue, subscribed now (renewing), cancelled but still running, in a trial, free access, who used the app this week, who came from ads, who hit errors or crashed, customers at risk and the monthly revenue at stake, and breakdowns by source, country and plan. Each row: the name and email the app gave RevenueCat (when it did), state with its next date, total spent, current plan and renewal, country, platform, app version, device, first seen and last active, PostHog sessions and active days, Sentry issues and error events, attribution (Apple Search Ads campaign, ad group, keyword), why they are at risk, and their Codex analysis (newest job's status and finish time, when the newest saved one was written; read it with get_customer_analysis).",
             schema(appRequired, "filter" to s("Which customers. non_paying: everyone outside the paying filter, including free users, unpaid trials, grants and lapsed subscribers. subscribers: an active paid plan, renewing or not. lapsed: paid, then ended. trial_ended: never paid. free_access: granted in the RevenueCat dashboard. at_risk: renewal turned off while access runs, a failing payment, or a cancelled trial (soonest end first).", customerFilters),
                 "platform" to s("Last seen platform, from the most recent PostHog or RevenueCat observation. Filters customers and summary figures.", listOf("all") + Portrait.platformLabels.keys),
                 "sort" to s("Order; default spent. errors: most error events.", listOf("spent", "recent", "newest", "errors")),
@@ -140,6 +140,14 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         McpTool("get_customer_analysis", "Get customer AI analysis", "customers",
             "Read the saved Codex analysis shown in the customer portrait, including its findings, suggested fixes, model and generation time. Also returns the latest job status (none, queued, running, done or failed). Use this to check for the result after requesting an analysis.",
             customerAnalysisInput) { a, _ -> analyses.latest(requireApp(a).long("id"), analysisCustomer(a)) },
+        McpTool("list_customer_analyses", "List customer AI analyses", "customers",
+            "Which customers have a saved Codex analysis, across apps: each customer's newest analysis job (status queued, running, done or failed; when it was requested and finished; the model; who requested it: a person via the panel or Claude, or automatic; unknown for jobs queued before this was recorded) " +
+                "with the headline and verdict of their newest saved analysis, newest first. A summary counts the customers in scope, those with a saved analysis, and the newest job's status, overall and per app; it ignores the status filter and paging. " +
+                "Read one analysis in full with get_customer_analysis.",
+            schema(appOptional, "status" to s("Only customers whose newest job (or, with every_job, only jobs) has this status.", Analyses.statuses),
+                "days" to i("Only customers (or jobs) requested or finished in the last this many days; leave out for all time.", 1, 3650),
+                "search" to s("Only customers whose RevenueCat ID contains this."), "every_job" to b("List every job still kept (the newest few per customer) instead of each customer's newest; a written job carries its own headline and verdict.", false),
+                "limit" to i("Most rows to return.", 1, 200, 50), "before" to i("For the next page: the previous response's nextBefore (a job ID).", 1, Int.MAX_VALUE))) { a, _ -> listAnalyses(a) },
         McpTool("request_customer_analysis", "Request customer AI analysis", "actions",
             "Queue a Codex analysis of this customer using the same workflow as Analyze with AI in the panel. Requires Customers and Actions. Ask before starting. A queued or running request is reused. Call get_customer_analysis to check the result.",
             customerAnalysisInput, readOnly = false, additionalScope = "customers") { a, g ->
@@ -752,7 +760,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
             "errors" -> compareByDescending<JsonObject> { Portrait.errorEvents(it) }.thenByDescending { it.num("spent") }
             else -> compareByDescending<JsonObject> { it.num("spent") }.thenByDescending { Portrait.lastActive(it) }
         })
-        val links = data.child("links")
+        val links = data.child("links"); val analysed = analyses.customerStatuses(app.long("id"))
         return o("app" to app.str("slug"), "platform" to platform,
             "summary" to o("customers" to all.size, "nonPaying" to all.count { !Portrait.paying(it) }, "paying" to all.count(Portrait::paying), "revenueUsd" to money(all.sumOf { it.num("spent") }),
                 "subscribedNow" to all.count(Portrait::renewing), "cancelledStillRunning" to all.count { it.str("status") == "active" && !Portrait.renewing(it) && !Portrait.grant(Portrait.plan(it)) },
@@ -760,7 +768,8 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
                 "usedAppThisWeek" to all.count { Portrait.lastActive(it) >= now - 7 * DAY },
                 "fromAds" to all.count { Portrait.attribution(it)?.get("ads") == JsonPrimitive(true) }, "knownSource" to all.count { (Portrait.attribution(it)?.str("source") ?: "Unknown") != "Unknown" },
                 "hitErrors" to all.count { Portrait.issues(it).isNotEmpty() }, "hadACrash" to all.count { c -> Portrait.issues(c).any(Portrait::crash) },
-                "atRisk" to all.count { Portrait.risk(it) != null }, "atRiskMonthlyUsd" to money(all.sumOf { Portrait.risk(it)?.third ?: 0.0 }),
+                "atRisk" to all.count { Portrait.risk(it) != null }, "withAiAnalysis" to all.count { analysed[it.str("id")]?.long("saved")?.let { s -> s > 0 } == true },
+                "atRiskMonthlyUsd" to money(all.sumOf { Portrait.risk(it)?.third ?: 0.0 }),
                 "discovered" to links?.long("discovered"), "pending" to links?.long("pending"), "posthogLinked" to links?.long("posthogMatched"), "sentryLinked" to links?.long("sentryMatched"),
                 "byPlatform" to Portrait.breakdown(all, top = 10) { Portrait.platformLabels[Portrait.platform(it)].orEmpty() },
                 "bySource" to Portrait.breakdown(all) { Portrait.attribution(it)?.str("source") ?: "Unknown" },
@@ -778,9 +787,16 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
                     "sessions" to ph?.long("sessions"), "activeDays" to ph?.long("days"),
                     "sentryIssues" to issues.size.takeIf { it > 0 }, "errorEvents" to Portrait.errorEvents(c).takeIf { it > 0 }, "crashed" to issues.any(Portrait::crash).takeIf { it },
                     "attribution" to Portrait.attribution(c),
-                    "atRisk" to Portrait.risk(c)?.let { (why, ends, monthly) -> o("reason" to why, "accessEnds" to iso(ends), "monthlyUsd" to money(monthly)) })
+                    "atRisk" to Portrait.risk(c)?.let { (why, ends, monthly) -> o("reason" to why, "accessEnds" to iso(ends), "monthlyUsd" to money(monthly)) },
+                    "aiAnalysis" to analysed[c.str("id")]?.let { o("status" to it.str("status"), "finishedAt" to iso(it.long("finished")), "savedAt" to iso(it.long("saved"))) })
             },
             "about" to "Spent is what the stores charged so far, before fees. App activity covers 180 days and errors 90. Countries in the breakdown are where RevenueCat last saw them; a row's country prefers PostHog's location. Platform is where last seen, from the newer PostHog or RevenueCat observation; missing platform data stays unknown.")
+    }
+
+    private fun listAnalyses(a: JsonObject): JsonElement {
+        val status = a.text("status")?.lowercase()?.also { require(it in Analyses.statuses) { "Status is one of ${Analyses.statuses.joinToString()}." } }
+        return analyses.listCustomers(app(a.text("app"))?.long("id"), status, a.wholeOrNull("days", 1L..3650)?.toInt(), a.text("search")?.also { require(it.length <= 200) { "Search is up to 200 characters." } },
+            a.flag("every_job", false), a.wholeOrNull("before", 1L..Long.MAX_VALUE), a.int("limit", 50, 1..200))
     }
 
     private fun analysisCustomer(a: JsonObject): String =

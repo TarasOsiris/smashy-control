@@ -37,6 +37,8 @@ class Analyses(
         private const val CUSTOMER_ANALYSIS_AGE = 14 * DAY
         private const val AUTOMATIC_CHECK_INTERVAL = 60_000L
         val verdicts = listOf("likely to stay", "at risk", "already gone", "too early to tell")
+        /** A job's status: waiting for the runner, being written, written, or failed. */
+        val statuses = listOf("queued", "running", "done", "failed")
         private fun text(description: String) = obj("type" to "string", "description" to description)
         private fun texts(description: String) = obj("type" to "array", "description" to description, "items" to obj("type" to "string"))
         private fun strict(vararg properties: Pair<String, JsonObject>) = obj("type" to "object", "additionalProperties" to false, "required" to properties.map { it.first }, "properties" to JsonObject(properties.toMap()))
@@ -134,6 +136,8 @@ class Analyses(
         val columns = db.rows("PRAGMA table_info(customer_analyses)").map { it.str("name") }
         if ("kind" !in columns) db.execute("ALTER TABLE customer_analyses ADD COLUMN kind TEXT NOT NULL DEFAULT 'customer'")
         if ("sent" !in columns) db.execute("ALTER TABLE customer_analyses ADD COLUMN sent TEXT NOT NULL DEFAULT ''")
+        // Who queued the job (the audit trail's actor, or "automatic"); empty for jobs queued before this was kept.
+        if ("requested_by" !in columns) db.execute("ALTER TABLE customer_analyses ADD COLUMN requested_by TEXT NOT NULL DEFAULT ''")
         // The host proves itself with this token as well as by calling from inside the container.
         if (db.setting("host_token") == null) db.setting("host_token", randomToken())
     }
@@ -157,22 +161,82 @@ class Analyses(
             "runnerOnline" to (clock() - polled < 90_000))
     }
 
-    private fun queue(app: Long, subject: String, kind: String, now: Long) =
-        db.execute("INSERT INTO customer_analyses(app_id, customer, kind, status, requested) VALUES(?,?,?,'queued',?)", app, subject, kind, now)
+    /**
+     * Customer analyses across customers, newest first: each customer's newest job (or, with `everyJob`, every kept job)
+     * with the headline and verdict of the newest saved analysis (an every-job row: its own). `days` keeps customers, or
+     * jobs, requested or finished in that many days. The summary counts the customers in that scope, before the status
+     * filter and paging. A page continues below `before`, the last job ID of the page before.
+     */
+    fun listCustomers(app: Long?, status: String?, days: Int?, search: String?, everyJob: Boolean, before: Long?, limit: Int): JsonObject {
+        expire()
+        val since = days?.let { clock() - it * DAY } ?: 0L
+        val slugs = apps().associate { it.long("id") to it.str("slug") }
+        val (scope, scopeArgs) = customerJobs(app, search, since)
+        val groups = db.rows(scope + "SELECT app_id, status, count(*) customers, count(saved_id) saved, sum(recent_jobs) jobs FROM j WHERE rn=1 AND last_at >= ? GROUP BY app_id, status",
+            *(scopeArgs + since).toTypedArray())
+
+        val rows = (if (everyJob) "max(j.requested, j.finished) >= ?" else "j.rn=1 AND j.last_at >= ?") + (if (status != null) " AND j.status=?" else "")
+        val rowArgs = scopeArgs + listOfNotNull(since, status)
+        val matching = if (everyJob) db.rows(scope + "SELECT count(*) n FROM j WHERE $rows", *rowArgs.toTypedArray()).single().long("n")
+            else groups.filter { status == null || it.str("status") == status }.sumOf { it.long("customers") }
+        val more = db.rows(scope + "SELECT j.*, CASE WHEN json_valid(a.result) AND json_type(a.result, '$.headline')='text' THEN json_extract(a.result, '$.headline') END headline, " +
+            "CASE WHEN json_valid(a.result) AND json_type(a.result, '$.outlook.verdict')='text' THEN json_extract(a.result, '$.outlook.verdict') END verdict, a.id saved_job, a.model saved_model, a.finished saved_at " +
+            "FROM j LEFT JOIN customer_analyses a ON a.id=" + (if (everyJob) "(CASE WHEN j.status='done' THEN j.id END)" else "j.saved_id") +
+            " WHERE $rows" + (if (before != null) " AND j.id < ?" else "") + " ORDER BY j.id DESC LIMIT ?", *(rowArgs + listOfNotNull(before, limit + 1)).toTypedArray())
+        val page = more.take(limit)
+
+        fun summary(of: List<JsonObject>) = o("customers" to of.sumOf { it.long("customers") }, "withSavedAnalysis" to of.sumOf { it.long("saved") },
+            "latestStatus" to statuses.associateWith { s -> of.filter { it.str("status") == s }.sumOf { it.long("customers") } })
+        return o("since" to iso(since), "status" to status, "everyJob" to everyJob.takeIf { it },
+            "summary" to JsonObject(summary(groups) + o("jobs" to groups.sumOf { it.long("jobs") },
+                "byApp" to groups.groupBy { it.long("app_id") }.map { (id, of) -> JsonObject(o("app" to slugs[id]) + summary(of)) }.sortedByDescending { it.long("customers") })),
+            "matching" to matching, "nextBefore" to page.lastOrNull()?.long("id")?.takeIf { more.size > limit },
+            "analyses" to page.map { job ->
+                o("app" to slugs[job.long("app_id")], "customer" to job.str("customer"), "jobId" to job.long("id"), "status" to job.str("status"),
+                    "requestedAt" to iso(job.long("requested")), "finishedAt" to iso(job.long("finished")), "model" to job.str("model"), "requestedBy" to job.str("requested_by"),
+                    "error" to job.str("error").take(200),
+                    "analysis" to job.long("saved_job").takeIf { it > 0 }?.let { o("jobId" to it, "generatedAt" to iso(job.long("saved_at")), "model" to job.str("saved_model"),
+                        "headline" to job.str("headline").take(300), "verdict" to job.str("verdict").take(40)) })
+            })
+    }
+
+    /** Each customer's newest analysis job in one app: its status, when it finished, and when the newest saved analysis was written. */
+    fun customerStatuses(app: Long): Map<String, JsonObject> {
+        expire()
+        val (scope, args) = customerJobs(app, null, 0)
+        return db.rows(scope + "SELECT j.customer, j.status, j.finished, a.finished saved FROM j LEFT JOIN customer_analyses a ON a.id=j.saved_id WHERE j.rn=1", *args.toTypedArray())
+            .associateBy { it.str("customer") }
+    }
+
+    /**
+     * The CTE `j`: every customer job (of one app, and whose customer ID contains `search`, when given) with its
+     * customer's newest job first (`rn` 1), newest saved analysis (`saved_id`), latest activity (`last_at`) and the
+     * number of their jobs requested or finished since `since` (`recent_jobs`), and the values it binds.
+     */
+    private fun customerJobs(app: Long?, search: String?, since: Long): Pair<String, List<Any>> =
+        "WITH j AS (SELECT id, app_id, customer, status, model, error, requested, finished, requested_by, " +
+            "row_number() OVER c rn, max(CASE WHEN status='done' THEN id END) OVER c saved_id, max(max(requested, finished)) OVER c last_at, " +
+            "sum(max(requested, finished) >= ?) OVER c recent_jobs FROM customer_analyses WHERE kind='customer'" +
+            (if (app != null) " AND app_id=?" else "") + (if (search != null) " AND instr(lower(customer), lower(?)) > 0" else "") +
+            " WINDOW c AS (PARTITION BY app_id, customer ORDER BY id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)) " to
+            listOfNotNull(since, app, search)
+
+    private fun queue(app: Long, subject: String, kind: String, now: Long, actor: String) =
+        db.execute("INSERT INTO customer_analyses(app_id, customer, kind, status, requested, requested_by) VALUES(?,?,?,'queued',?,?)", app, subject, kind, now, actor.take(200))
 
     /** Queue a job, or return the one already waiting or running for this customer (or review). */
-    fun request(app: Long, customer: String, kind: String = "customer"): JsonObject = db.atomic {
+    fun request(app: Long, customer: String, kind: String = "customer", actor: String = ""): JsonObject = db.atomic {
         require(kind in contexts) { "Unknown kind." }
         expire()
         db.rows("SELECT id FROM customer_analyses WHERE app_id=? AND customer=? AND kind=? AND status IN ('queued','running')", app, customer, kind).firstOrNull()?.let { return@atomic latest(app, customer, kind) }
         require(db.rows("SELECT COUNT(*) n FROM customer_analyses WHERE status IN ('queued','running')").single().long("n") < QUEUE_LIMIT) { "Codex already has $QUEUE_LIMIT jobs to write. Try again in a few minutes." }
-        queue(app, customer, kind, clock())
+        queue(app, customer, kind, clock(), actor)
         latest(app, customer, kind)
     }
 
     fun requestCustomer(log: AppLog, app: Long, customer: String, actor: String): JsonObject {
         log.customer(app, customer) // 404 for a customer the panel doesn't know
-        val job = request(app, customer)
+        val job = request(app, customer, actor = actor)
         auditCustomerRequest(app, customer, actor)
         return job
     }
@@ -203,7 +267,7 @@ class Analyses(
         }.maxByOrNull { it.second }?.first ?: return false
         val app = candidate.long("app_id")
         val customer = candidate.str("customer")
-        queue(app, customer, "customer", now)
+        queue(app, customer, "customer", now, "automatic")
         auditCustomerRequest(app, customer, "automatic")
         return true
     }
@@ -416,7 +480,7 @@ fun Route.analysisRoutes(analyses: Analyses, log: AppLog, db: Store, insights: I
         val app = call.app(); val review = call.review()
         // 404 for a review the panel doesn't have.
         insights.review(app, review) ?: throw NoSuchElementException("Review not found.")
-        val job = analyses.request(app, review, "review")
+        val job = analyses.request(app, review, "review", call.actor(db))
         db.audit(call.actor(db), "review:$app:${review.takeLast(16)}", "ai-reply", "requested")
         call.json(job)
     }
@@ -431,14 +495,14 @@ fun Route.analysisRoutes(analyses: Analyses, log: AppLog, db: Store, insights: I
     post("/api/release/notes") {
         val app = call.app(); val version = call.version(); val (platform, plain) = version.split(":", limit = 2)
         if (log.releases(app).none { it.str("platform") == platform && Health.plainVersion(it.str("version")) == plain }) throw NoSuchElementException("Version not found.")
-        val job = analyses.request(app, version, "notes")
+        val job = analyses.request(app, version, "notes", call.actor(db))
         db.audit(call.actor(db), "version:$app:$version", "ai-notes", "requested")
         call.json(job)
     }
     get("/api/testing/triage") { call.json(analyses.latest(call.app(), "all", "triage")) }
     post("/api/testing/triage") {
         val app = call.app()
-        val job = analyses.request(app, "all", "triage")
+        val job = analyses.request(app, "all", "triage", call.actor(db))
         db.audit(call.actor(db), "testing:$app", "ai-triage", "requested")
         call.json(job)
     }

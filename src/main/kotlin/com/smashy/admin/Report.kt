@@ -37,6 +37,10 @@ internal fun JsonObject.int(key: String, default: Int, range: IntRange): Int {
     val p = this[key] as? JsonPrimitive
     return (p?.intOrNull ?: p?.doubleOrNull?.toInt() ?: p?.contentOrNull?.toIntOrNull() ?: default).coerceIn(range)
 }
+/** A whole number in `range`, or null when absent; anything else is refused rather than clamped. */
+internal fun JsonObject.wholeOrNull(key: String, range: LongRange): Long? = text(key)?.let {
+    it.toDoubleOrNull()?.takeIf { d -> d % 1.0 == 0.0 }?.toLong()?.takeIf { n -> n in range } ?: throw IllegalArgumentException("$key is a whole number from ${range.first} to ${range.last}.")
+}
 internal fun JsonObject.flag(key: String, default: Boolean) = (this[key] as? JsonPrimitive)?.let { it.booleanOrNull ?: it.contentOrNull?.toBooleanStrictOrNull() } ?: default
 internal fun JsonObject.texts(key: String): List<String> = when (val v = this[key]) {
     is JsonArray -> v.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }

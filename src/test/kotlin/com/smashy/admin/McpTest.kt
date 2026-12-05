@@ -205,6 +205,12 @@ class McpTest {
             val args = obj("app" to "captions-bro", "customer" to customer)
 
             assertEquals("none", http.toolJson(reader, "get_customer_analysis", args).str("status"))
+            val readerTools = http.rpc(reader, "tools/list").json()["result"]!!.jsonObject["tools"]!!.jsonArray.map { it.jsonObject.str("name") }
+            assertTrue("list_customer_analyses" in readerTools && "request_customer_analysis" !in readerTools, readerTools.toString())
+            val empty = http.toolJson(reader, "list_customer_analyses")
+            assertEquals(0, empty["summary"]!!.jsonObject.long("customers")); assertEquals(0, empty.long("matching")); assertNull(empty["analyses"]); assertNull(empty["nextBefore"])
+            val notListed = http.rpc(actionsOnly, "tools/call", obj("name" to "list_customer_analyses", "arguments" to obj())).json()
+            assertEquals(-32602, notListed["error"]!!.jsonObject.long("code"))
             for (token in listOf(reader, actionsOnly)) {
                 val response = http.rpc(token, "tools/call", obj("name" to "request_customer_analysis", "arguments" to args)).json()
                 assertEquals(-32602, response["error"]!!.jsonObject.long("code"))
@@ -235,6 +241,11 @@ class McpTest {
                 parameter("id", customer)
             }.json()
             assertEquals(panel, saved)
+            val listed = http.toolJson(reader, "list_customer_analyses", obj("app" to "captions"))
+            val row = listed["analyses"]!!.jsonArray.single().jsonObject
+            assertEquals(listOf(customer, "done", "owner via Claude", "captions-bro"), listOf("customer", "status", "requestedBy", "app").map { row.str(it) })
+            assertEquals(obj("jobId" to job.long("id"), "generatedAt" to row.str("finishedAt"), "model" to "gpt-test", "headline" to "The customer tried an export.", "verdict" to "too early to tell"), row["analysis"])
+            assertEquals(1, listed["summary"]!!.jsonObject.long("withSavedAnalysis"))
             assertTrue(db.audits().any { it.str("action") == "ai-analysis" && it.str("actor") == "owner via Claude" })
         }
     }
@@ -575,5 +586,86 @@ class McpTest {
         }
     }
 
+    @Test fun `customer analyses list across customers with filters, paging and a summary`() = runBlocking {
+        Store(":memory:").use { db ->
+            val log = AppLog(db, seedApps = true); val now = System.currentTimeMillis(); val minute = 60_000L
+            val captions = log.apps().first { it.str("slug") == "captions-bro" }.long("id"); val screenshot = log.apps().first { it.str("slug") == "screenshot-bro" }.long("id")
+            val mcp = Mcp(log, db, Projects(), Bot(), null, emptyList()); mcp.analyses
+            fun job(app: Long, customer: String, status: String, requested: Long, finished: Long = 0, result: String? = null, model: String = "", started: Long = 0, by: String = "") =
+                db.execute("INSERT INTO customer_analyses(app_id, customer, kind, status, result, model, requested, started, finished, requested_by) VALUES(?,?,'customer',?,?,?,?,?,?,?)",
+                    app, customer, status, result, model, requested, started, finished, by)
+            fun answer(headline: String, verdict: String) = obj("headline" to headline, "summary" to "The whole story.", "outlook" to obj("verdict" to verdict, "why" to "Because.")).toString()
+            val old = "\$RCAnonymousID:aaa111"
+            job(captions, old, "done", now - 40 * DAY, now - 40 * DAY + minute, answer("Paid once, then left.", "at risk"), "gpt-a")    // 1
+            job(captions, old, "failed", now - 2 * DAY, now - 2 * DAY + minute, by = "automatic")                                        // 2
+            job(captions, "bbb222", "done", now - DAY, now - DAY + minute, answer("Loves exports.", "likely to stay"), "gpt-b", by = "member:Olena via Claude") // 3
+            job(screenshot, "ccc333", "queued", now - 60 * minute)                                                                       // 4
+            job(screenshot, "ddd444", "running", now - 30 * minute, started = now - 5 * minute)                                          // 5
+            job(captions, "eee555", "running", now - 30 * minute, started = now - 20 * minute)                                           // 6: lost its runner
+            job(captions, "fff666", "done", now - 100 * DAY, now - 100 * DAY + minute, "{\"headline\":\"cut", "gpt-c")                // 7: a cut-off result
+            // 8: valid JSON, but a verdict that is not text.
+            job(screenshot, "ggg777", "done", now - 200 * DAY, now - 200 * DAY + minute, obj("headline" to "Odd verdict.", "outlook" to obj("verdict" to obj("long" to "x".repeat(5000)))).toString(), "gpt-d")
 
+            suspend fun raw(args: JsonObject, tool: String = "list_customer_analyses") = mcp.handle(obj("jsonrpc" to "2.0", "id" to 1, "method" to "tools/call", "params" to obj("name" to tool, "arguments" to args)), Grant(1, null, setOf("customers"), "test"))["result"]!!.jsonObject
+            suspend fun call(vararg args: Pair<String, Any?>, tool: String = "list_customer_analyses"): JsonObject {
+                val result = raw(obj(*args), tool); assertNotEquals(JsonPrimitive(true), result["isError"], result.toString())
+                return Json.parseToJsonElement(result["content"]!!.jsonArray[0].jsonObject.str("text")).jsonObject
+            }
+            fun JsonObject.customers() = this["analyses"]?.jsonArray.orEmpty().map { it.jsonObject.str("customer") }
+            fun JsonObject.rows() = this["analyses"]!!.jsonArray.map { it.jsonObject }.associateBy { it.str("customer") }
+
+            val all = call()
+            assertEquals(listOf("ggg777", "fff666", "eee555", "ddd444", "ccc333", "bbb222", old), all.customers())
+            val summary = all["summary"]!!.jsonObject
+            assertEquals(listOf(7L, 4L, 8L), listOf("customers", "withSavedAnalysis", "jobs").map { summary.long(it) })
+            assertEquals(obj("queued" to 1, "running" to 1, "done" to 3, "failed" to 2), summary["latestStatus"])
+            assertEquals(listOf(listOf("captions-bro", 4L, 3L), listOf("screenshot-bro", 3L, 1L)),
+                summary["byApp"]!!.jsonArray.map { it.jsonObject }.map { listOf(it.str("app"), it.long("customers"), it.long("withSavedAnalysis")) })
+            val rows = all.rows()
+            // The newest job failed, but the earlier analysis is still saved.
+            val leaving = rows.getValue(old)
+            assertEquals(listOf("failed", "automatic", "2"), listOf(leaving.str("status"), leaving.str("requestedBy"), leaving.long("jobId").toString()))
+            assertEquals(obj("jobId" to 1, "generatedAt" to iso(now - 40 * DAY + minute), "model" to "gpt-a", "headline" to "Paid once, then left.", "verdict" to "at risk"), leaving["analysis"])
+            assertEquals("member:Olena via Claude", rows.getValue("bbb222").str("requestedBy"))
+            assertEquals("failed", rows.getValue("eee555").str("status")); assertContains(rows.getValue("eee555").str("error"), "did not answer")
+            assertNull(rows.getValue("ccc333")["analysis"]); assertNull(rows.getValue("ccc333")["finishedAt"])
+            assertNull(rows.getValue("fff666")["analysis"]!!.jsonObject["headline"]); assertEquals("gpt-c", rows.getValue("fff666").str("model"))
+            assertEquals("Odd verdict.", rows.getValue("ggg777")["analysis"]!!.jsonObject.str("headline")); assertNull(rows.getValue("ggg777")["analysis"]!!.jsonObject["verdict"])
+            assertNull(rows.getValue("ccc333")["requestedBy"])
+            assertFalse(all.toString().contains("The whole story."))
+
+            // Filters.
+            assertEquals(listOf("ggg777", "fff666", "bbb222"), call("status" to "done").customers())
+            val recent = call("days" to 3)
+            assertEquals(listOf("eee555", "ddd444", "ccc333", "bbb222", old), recent.customers()); assertEquals(5, recent["summary"]!!.jsonObject.long("customers"))
+            assertEquals(listOf("eee555", old), call("days" to 30, "status" to "failed").customers())
+            val shots = call("app" to "screenshot")
+            assertEquals(listOf("ggg777", "ddd444", "ccc333"), shots.customers()); assertEquals(1, shots["summary"]!!.jsonObject["byApp"]!!.jsonArray.size)
+            assertEquals(listOf(old), call("search" to "AAA1").customers())
+            assertEquals(listOf(7L, 6L, 3L, 2L, 1L), call("app" to "captions-bro", "every_job" to true)["analyses"]!!.jsonArray.map { it.jsonObject.long("jobId") })
+            val jobs = call("app" to "captions-bro", "every_job" to true, "days" to 3)["analyses"]!!.jsonArray.map { it.jsonObject }
+            assertEquals(listOf(6L, 3L, 2L), jobs.map { it.long("jobId") }); assertNull(jobs.last()["analysis"])
+
+            // Paging.
+            val first = call("limit" to 2)
+            assertEquals(listOf("ggg777", "fff666"), first.customers()); assertEquals(7, first.long("matching")); assertEquals(7, first.long("nextBefore"))
+            val second = call("limit" to 2, "before" to first.long("nextBefore"))
+            assertEquals(listOf("eee555", "ddd444"), second.customers()); assertEquals(5, second.long("nextBefore"))
+            val last = call("limit" to 3, "before" to 5)
+            assertEquals(listOf("ccc333", "bbb222", old), last.customers()); assertNull(last["nextBefore"])
+            assertEquals(emptyList<String>(), call("before" to 1).customers())
+            assertEquals(3, call("app" to "captions-bro", "every_job" to true, "limit" to 2)["nextBefore"]!!.jsonPrimitive.long.let { call("app" to "captions-bro", "every_job" to true, "before" to it)["analyses"]!!.jsonArray.size })
+            for (bad in listOf(obj("status" to "lost"), obj("days" to "month"), obj("days" to 0), obj("before" to "abc")))
+                assertEquals(JsonPrimitive(true), raw(bad)["isError"], bad.toString())
+
+            // list_customers rows say whether a customer has an analysis.
+            log.importPortraits(obj("app" to captions, "project" to "proj1234567", "all" to listOf("bbb222", "zzz999"),
+                "customers" to listOf(obj("id" to "bbb222", "status" to "active", "spent" to 0), obj("id" to "zzz999", "status" to "active", "spent" to 0))))
+            val customers = call("app" to "captions-bro", tool = "list_customers")
+            assertEquals(1, customers["summary"]!!.jsonObject.long("withAiAnalysis"))
+            val byId = customers["customers"]!!.jsonArray.map { it.jsonObject }.associateBy { it.str("id") }
+            assertEquals(obj("status" to "done", "finishedAt" to iso(now - DAY + minute), "savedAt" to iso(now - DAY + minute)), byId.getValue("bbb222")["aiAnalysis"])
+            assertNull(byId.getValue("zzz999")["aiAnalysis"])
+        }
+    }
 }
