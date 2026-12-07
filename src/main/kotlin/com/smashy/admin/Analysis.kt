@@ -34,8 +34,6 @@ class Analyses(
         /** Analyses kept per customer, newest first; the newest written one is always kept. */
         const val KEEP = 3
         private const val QUEUE_LIMIT = 10
-        private const val CUSTOMER_ANALYSIS_AGE = 14 * DAY
-        private const val AUTOMATIC_CHECK_INTERVAL = 60_000L
         val verdicts = listOf("likely to stay", "at risk", "already gone", "too early to tell")
         /** A job's status: waiting for the runner, being written, written, or failed. */
         val statuses = listOf("queued", "running", "done", "failed")
@@ -94,7 +92,6 @@ class Analyses(
 
     /** When the host runner last asked for work; the page says when it seems to be gone. */
     @Volatile private var polled = 0L
-    private var nextAutomaticCheck = 0L
 
     /**
      * What a kind of job asks Codex (from the subject's data), the answer's shape, what the job remembers of what it sent
@@ -136,8 +133,16 @@ class Analyses(
         val columns = db.rows("PRAGMA table_info(customer_analyses)").map { it.str("name") }
         if ("kind" !in columns) db.execute("ALTER TABLE customer_analyses ADD COLUMN kind TEXT NOT NULL DEFAULT 'customer'")
         if ("sent" !in columns) db.execute("ALTER TABLE customer_analyses ADD COLUMN sent TEXT NOT NULL DEFAULT ''")
-        // Who queued the job (the audit trail's actor, or "automatic"); empty for jobs queued before this was kept.
+        // Older jobs can have no recorded actor or the former "automatic" actor.
         if ("requested_by" !in columns) db.execute("ALTER TABLE customer_analyses ADD COLUMN requested_by TEXT NOT NULL DEFAULT ''")
+        db.atomic {
+            val migration = "automatic_customer_analysis_stopped"
+            if (db.setting(migration) == null) {
+                db.execute("UPDATE customer_analyses SET status='failed', error='Automatic analysis was stopped. You can request it manually.', finished=? " +
+                    "WHERE kind='customer' AND requested_by='automatic' AND status IN ('queued','running')", clock())
+                db.setting(migration, "1")
+            }
+        }
         // The host proves itself with this token as well as by calling from inside the container.
         if (db.setting("host_token") == null) db.setting("host_token", randomToken())
     }
@@ -244,34 +249,6 @@ class Analyses(
     private fun auditCustomerRequest(app: Long, customer: String, actor: String) =
         db.audit(actor, "customer:$app:${customer.takeLast(12)}", "ai-analysis", "requested")
 
-    /** Called within the runner's claim transaction when no jobs are queued. */
-    private fun queueAutomaticCustomer(now: Long): Boolean {
-        if ("customer" !in contexts || now < nextAutomaticCheck) return false
-        if (db.rows("SELECT 1 FROM customer_analyses WHERE status='running' LIMIT 1").isNotEmpty()) return false
-        nextAutomaticCheck = now + AUTOMATIC_CHECK_INTERVAL
-        val cutoff = now - CUSTOMER_ANALYSIS_AGE
-        // Only read timestamps at this point. The full portrait is loaded through the normal job context.
-        val candidate = db.rows("""
-            SELECT c.app_id, c.customer,
-                json_extract(c.revenuecat, '$.firstSeen') AS revenuecat,
-                json_extract(c.posthog, '$.firstSeen') AS posthog
-            FROM app_customers c
-            WHERE NOT EXISTS (
-                SELECT 1 FROM customer_analyses a
-                WHERE a.app_id=c.app_id AND a.customer=c.customer AND a.kind='customer'
-            )
-            ORDER BY c.app_id, c.customer
-        """.trimIndent()).asSequence().mapNotNull { row ->
-            val firstSeen = Portrait.firstSeen(row.long("posthog"), row.long("revenuecat"))
-            if (firstSeen > 0 && firstSeen < cutoff) row to firstSeen else null
-        }.maxByOrNull { it.second }?.first ?: return false
-        val app = candidate.long("app_id")
-        val customer = candidate.str("customer")
-        queue(app, customer, "customer", now, "automatic")
-        auditCustomerRequest(app, customer, "automatic")
-        return true
-    }
-
     /** The next queued analysis, claimed for the runner, waiting up to `waitMs` for one. */
     suspend fun next(waitMs: Long): JsonObject? {
         val deadline = clock() + waitMs
@@ -280,9 +257,7 @@ class Analyses(
             polled = now
             val job = db.atomic {
                 expire(now)
-                fun queuedJob() = db.rows("SELECT id, app_id, customer, kind FROM customer_analyses WHERE status='queued' ORDER BY id LIMIT 1").firstOrNull()
-                val queued = queuedJob() ?: if (queueAutomaticCustomer(now)) queuedJob() else null
-                queued?.also {
+                db.rows("SELECT id, app_id, customer, kind FROM customer_analyses WHERE status='queued' ORDER BY id LIMIT 1").firstOrNull()?.also {
                     db.execute("UPDATE customer_analyses SET status='running', started=? WHERE id=?", now, it.long("id"))
                 }
             }

@@ -141,7 +141,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
             "Read the saved Codex analysis shown in the customer portrait, including its findings, suggested fixes, model and generation time. Also returns the latest job status (none, queued, running, done or failed). Use this to check for the result after requesting an analysis.",
             customerAnalysisInput) { a, _ -> analyses.latest(requireApp(a).long("id"), analysisCustomer(a)) },
         McpTool("list_customer_analyses", "List customer AI analyses", "customers",
-            "Which customers have a saved Codex analysis, across apps: each customer's newest analysis job (status queued, running, done or failed; when it was requested and finished; the model; who requested it: a person via the panel or Claude, or automatic; unknown for jobs queued before this was recorded) " +
+            "Which customers have a saved Codex analysis, across apps. Shows each customer's newest job with status, request and finish times, model, and recorded requester. Historical jobs can be marked automatic. " +
                 "with the headline and verdict of their newest saved analysis, newest first. A summary counts the customers in scope, those with a saved analysis, and the newest job's status, overall and per app; it ignores the status filter and paging. " +
                 "Read one analysis in full with get_customer_analysis.",
             schema(appOptional, "status" to s("Only customers whose newest job (or, with every_job, only jobs) has this status.", Analyses.statuses),
