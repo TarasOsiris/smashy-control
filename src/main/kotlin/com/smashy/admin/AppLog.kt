@@ -416,10 +416,13 @@ class AppLog(private val db: Store, seedApps: Boolean = false) {
         return if (app == null) db.rows(sql, since) else db.rows(sql, since, app)
     }
 
-    /** Recent customer events, newest first. */
+    /**
+     * Recent customer events, newest first. `lump` marks a subscription's single "start" payment from a store without
+     * transaction history (Stripe, Web Billing, Paddle, ...): it holds the lifetime total, not one payment.
+     */
     fun customerEvents(app: Long?): List<JsonObject> {
         val since = System.currentTimeMillis() - 180L * 86_400_000
-        val sql = "SELECT id, app_id appId, at, kind, project, customer, product, period, store, country, usd, amount, currency, ownership FROM app_customer_events WHERE at>=? ${if (app == null) "" else "AND app_id=?"} ORDER BY at DESC LIMIT 4000"
+        val sql = "SELECT id, app_id appId, at, kind, project, customer, product, period, store, country, usd, amount, currency, ownership, key LIKE 'txn:%:start' lump FROM app_customer_events WHERE at>=? ${if (app == null) "" else "AND app_id=?"} ORDER BY at DESC LIMIT 4000"
         return if (app == null) db.rows(sql, since) else db.rows(sql, since, app)
     }
 

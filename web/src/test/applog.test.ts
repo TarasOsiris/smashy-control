@@ -47,10 +47,17 @@ describe("app log", () => {
   })
   it("adds up a day for its header", () => {
     const d = data(), today = byDay(timeline(d, new Set([1]), "all", "all"))[0]
-    expect(daySummary(today.items, d.purchases)).toMatchObject({ releases: 0, changes: 2, revenue: 19.99, fromEvents: true, chart: 50.94, subscribers: 1, cancellations: 1, incomplete: true })
+    expect(daySummary(today.day, today.items, d.purchases)).toMatchObject({ releases: 0, changes: 2, revenue: 19.99, source: "events", subscribers: 1, cancellations: 1, incomplete: true })
+    // The capped feed's oldest day, and stores without transaction history, fall back to RevenueCat's chart.
+    expect(daySummary(today.day, today.items, d.purchases, today.day)).toMatchObject({ revenue: 50.94, source: "chart" })
+    const lump = today.items.map((x) => x.kind === "customer" ? { ...x, item: { ...x.item, store: "stripe", lump: 1 } } : x)
+    expect(daySummary(today.day, lump, d.purchases)).toMatchObject({ revenue: 50.94, source: "chart" })
+    // A refunded one-time purchase has replaced its purchase row, so it adds nothing.
+    const refunded = today.items.map((x) => x.kind === "customer" && x.item.kind === "new" ? { ...x, item: { ...x.item, kind: "refund" } } : x)
+    expect(daySummary(today.day, refunded, d.purchases)).toMatchObject({ revenue: 0, refunds: 1 })
     d.customers.push({ ...d.customers[0], id: 99, kind: "purchase", product: "Pro Lifetime", period: "lifetime" })
     const withPurchase = byDay(timeline(d, new Set([1]), "all", "all"))[0]
-    expect(daySummary(withPurchase.items, d.purchases)).toMatchObject({ subscribers: 1, purchases: 1 })
+    expect(daySummary(withPurchase.day, withPurchase.items, d.purchases)).toMatchObject({ subscribers: 1, purchases: 1 })
   })
   it("names customers and links them to RevenueCat", () => {
     expect(customerName("$RCAnonymousID:004264b7a623430aab5ad041d7e2348a")).toBe("#e2348a")

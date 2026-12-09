@@ -7,7 +7,7 @@ import {
 } from "lucide-react"
 import { api } from "@/lib/api"
 import {
-  byDay, customerName, customerUrl, daySummary, entries, PAYMENT_KINDS, markable, platformsOf, PLATFORMS, productName, purchasesByDay, splitGuide, STORES, statusLabel, statusTone, TRACKS,
+  byDay, customerName, customerUrl, daySummary, entries, feedStart, PAYMENT_KINDS, markable, platformsOf, PLATFORMS, productName, purchasesByDay, splitGuide, STORES, statusLabel, statusTone, TRACKS,
   type App, type AppsData, type Change, type CustomerEvent, type Entry, type LogItem, type LogView, type MergedRelease, type Purchase, type Screen, type TestGuide,
 } from "@/lib/applog"
 import { clock, dayLabel, money, number, plural, time } from "@/lib/format"
@@ -576,27 +576,26 @@ const entryKey = (e: Entry) => e.kind === "change" ? `c${e.item.id}` : e.kind ==
 
 /* ---------- Day header ---------- */
 
-function DaySummary({ items, purchases, perApp, data }: { items: LogItem[]; purchases: Purchase[]; perApp: boolean; data: AppsData }) {
-  const s = daySummary(items, purchases)
+const REVENUE_SOURCE = {
+  events: "Paid in the purchases listed below",
+  chart: "RevenueCat’s daily chart for the UTC day, a few hours behind",
+  mixed: "The purchases listed below, plus RevenueCat’s daily chart (UTC day) for apps marked chart",
+}
+
+function DaySummary({ day, items, purchases, perApp, data, start }: { day: string; items: LogItem[]; purchases: Purchase[]; perApp: boolean; data: AppsData; start: string }) {
+  const s = daySummary(day, items, purchases, start)
   const part = (show: unknown, Icon: LucideIcon, text: string, className?: string) => show ? <span className={cn("inline-flex items-center gap-1", className)}><Icon className="size-3.5" />{text}</span> : null
-  const appName = (id: number) => data.apps.find((a) => a.id === id)?.name
-  const revenueTip = s.fromEvents ? (
+  const revenueTip = (
     <div className="grid gap-1">
-      {[...s.byApp].map(([appId, a]) => <div key={appId} className="flex justify-between gap-4">{perApp && <span>{appName(appId)}</span>}<span className="tabular-nums">{money(a.revenue, "USD")} · {plural(a.payments, "payment")}{a.refunds ? ` · ${plural(a.refunds, "refund")}` : ""}</span></div>)}
-      <div className="opacity-75">Paid in the purchases below, including store fees and taxes{s.incomplete ? ", still counting" : ""}.</div>
-      {s.chart !== null && Math.abs(s.chart - (s.revenue ?? 0)) >= 0.01 && <div className="opacity-75">RevenueCat’s daily chart counts UTC days and catches up over hours: {money(s.chart, s.chartCurrency)}.</div>}
-    </div>
-  ) : (
-    <div className="grid gap-1">
-      {purchases.map((p) => <div key={p.appId} className="flex justify-between gap-4">{perApp && <span>{appName(p.appId)}</span>}<span className="tabular-nums">{money(p.revenue, p.currency)} · {plural(p.transactions, "transaction")}{p.refunds ? ` · ${plural(p.refunds, "refund")}` : ""}</span></div>)}
-      <div className="opacity-75">RevenueCat revenue for the day{s.incomplete ? ", still counting" : ""}.</div>
+      {[...s.byApp].map(([appId, a]) => <div key={appId} className="flex justify-between gap-4">{perApp && <span>{data.apps.find((x) => x.id === appId)?.name}</span>}<span className="tabular-nums">{money(a.revenue, "USD")} · {plural(a.payments, a.source === "chart" ? "transaction" : "payment")}{a.refunds ? ` · ${plural(a.refunds, "refund")}` : ""}{a.source === "chart" ? " · chart" : ""}</span></div>)}
+      <div className="opacity-75">{REVENUE_SOURCE[s.source]}, including store fees and taxes{s.incomplete ? ", still counting" : ""}.</div>
     </div>
   )
   return (
     <div className="day-summary flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-normal text-muted-foreground">
       {part(s.releases, Rocket, plural(s.releases, "release"), "font-medium text-emerald-700 dark:text-emerald-300")}
       {part(s.changes, GitCommitHorizontal, plural(s.changes, "change"))}
-      {s.revenue !== null && <Hint tip={revenueTip}><span className="inline-flex items-center gap-1 font-medium text-foreground"><BadgeDollarSign className="size-3.5" />{money(s.revenue, s.currency)}{s.incomplete ? " so far" : ""}</span></Hint>}
+      {s.revenue !== null && <Hint tip={revenueTip}><span className="inline-flex items-center gap-1 font-medium text-foreground"><BadgeDollarSign className="size-3.5" />{money(s.revenue, "USD")}{s.incomplete ? " so far" : ""}</span></Hint>}
       {part(s.subscribers, UserPlus, plural(s.subscribers, "new subscriber"))}
       {part(s.purchases, ShoppingBag, plural(s.purchases, "one-time purchase"))}
       {part(s.trials, Hourglass, plural(s.trials, "trial"))}
@@ -640,7 +639,7 @@ const PAGE = 21
 export function DailyLog({ items, data, perApp, view, platform, appIds, analytics }: { items: LogItem[]; data: AppsData; perApp: boolean; view: LogView; platform: string; appIds: Set<number>; analytics?: Analytics }) {
   const [shown, setShown] = useState(PAGE)
   const purchases = platform === "all" && (view === "all" || view === "purchases") ? purchasesByDay(data, appIds) : new Map<string, Purchase[]>()
-  const days = byDay(items)
+  const days = byDay(items), start = feedStart(data.customers ?? [])
   for (const day of purchases.keys()) if (!days.some((d) => d.day === day)) days.push({ day, items: [] })
   days.sort((a, b) => b.day.localeCompare(a.day))
   if (!days.length) {
@@ -661,7 +660,7 @@ export function DailyLog({ items, data, perApp, view, platform, appIds, analytic
           <section key={day} aria-labelledby={`day-${day}`} className="min-w-0">
             <header className="day-head sticky top-14 z-10 -mx-1 mb-3 flex flex-wrap items-baseline gap-x-4 gap-y-1 border-b bg-background/95 px-1 py-2 backdrop-blur">
               <h3 id={`day-${day}`} className="text-sm font-semibold">{dayLabel(day)}</h3>
-              <DaySummary items={list} purchases={purchases.get(day) ?? []} perApp={perApp} data={data} />
+              <DaySummary day={day} items={list} purchases={purchases.get(day) ?? []} perApp={perApp} data={data} start={start} />
             </header>
             {events.length > 0 && <PurchasePanel events={events} data={data} perApp={perApp} day={day} />}
             {rows.length > 0 ? <ol className="timeline mb-4">{rows.map((e, i) => <EntryRow key={entryKey(e)} entry={e} data={data} perApp={perApp} last={i === rows.length - 1} analytics={analytics} />)}</ol>

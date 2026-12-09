@@ -6,7 +6,7 @@ import {
   Phone, RefreshCw, Repeat, Route, Search, ShieldCheck, ShoppingBag, SlidersHorizontal, Smartphone, Sparkles, Tag, TrendingUp, TriangleAlert, User, UserMinus, Users, UserX, X, type LucideIcon,
 } from "lucide-react"
 import { api, ApiError } from "@/lib/api"
-import { customerName, customerUrl, productName, type App, type CustomerEvent } from "@/lib/applog"
+import { customerName, customerUrl, PAYMENT_KINDS, productName, type App, type CustomerEvent } from "@/lib/applog"
 import {
   acquisition, activitySeries, breakdown, currentPlan, customerState, deviceName, eventLabel, firstSeen, isPaying, journey, lastActive, overview, CUSTOMER_PLATFORMS, customerPlatform, normalizePlatform, type CustomerPlatform, posthogCustomerLink, sentryCustomerLink, sentryIssueLink, shortDate, utcDay,
   type Customer, type CustomerIssue, CUSTOMER_SORTS, type CustomerSort, matchesSearch, sortCustomers, sortName, sortsUp, riskReasons, RISK_REASONS, type CustomerLinks, type JourneyItem, type Session, atRisk, contact, grantEnds, isGrant, place, readAnalysis, usesNow, type AnalysisAction, type AnalysisSection, type CustomerAnalysis, type Finding, type FindingTone } from "@/lib/customers"
@@ -148,7 +148,7 @@ function ActivityChart({ c, events }: { c: Customer; events: CustomerEvent[] }) 
         <div className="relative mt-1 h-4" aria-hidden>
           {series.map((d, i) => {
             const m = marks.get(d.day); if (!m) return null
-            const paid = m.payments.some((p) => ["new", "conversion", "renewal", "purchase"].includes(p.kind)), lost = m.payments.some((p) => ["cancel", "trial_cancel", "expire", "refund", "billing"].includes(p.kind))
+            const paid = m.payments.some((p) => PAYMENT_KINDS.has(p.kind)), lost = m.payments.some((p) => ["cancel", "trial_cancel", "expire", "refund", "billing"].includes(p.kind))
             const left = `${((i + 0.5) / series.length) * 100}%`
             return (
               <span key={d.day} className="absolute top-0 flex -translate-x-1/2 gap-px" style={{ left }} onPointerEnter={() => setAt(i)}>
