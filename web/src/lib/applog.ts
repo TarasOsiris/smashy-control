@@ -180,16 +180,33 @@ export function entries(items: LogItem[]): Entry[] {
 /** Changes that need no attention: docs, tooling, versions, store text, ..., or commits that say there is nothing to test. */
 const quiet = (c: Change) => c.minor || !!splitGuide(c.details).guide?.none
 
-/** What a day adds up to, for its header. */
+/** Customer event kinds that are a payment. */
+export const PAYMENT_KINDS = new Set(["new", "conversion", "renewal", "purchase"])
+
+/**
+ * What a day adds up to, for its header. Revenue adds up the day's own payments, minus refunds, so it matches the
+ * purchases listed under it on the viewer's day; RevenueCat's daily chart counts UTC days and lags by hours, so it
+ * only stands in on days whose payments aren't in the event feed.
+ */
 export function daySummary(items: LogItem[], purchases: Purchase[]) {
   const releases = new Set<string>(), count = (kinds: string[]) => items.filter((x) => x.kind === "customer" && kinds.includes(x.item.kind)).length
   for (const x of items) if (x.kind === "release" && x.prod) releases.add([x.item.appId, x.item.store, x.item.version].join("|"))
-  const currency = purchases[0]?.currency ?? "USD"
+  const chartCurrency = purchases[0]?.currency ?? "USD"
+  const chart = purchases.length ? purchases.reduce((n, p) => n + (p.currency === chartCurrency ? p.revenue : 0), 0) : null
+  const paid = items.flatMap((x) => x.kind === "customer" && x.item.usd > 0 && (PAYMENT_KINDS.has(x.item.kind) || x.item.kind === "refund") ? [x.item] : [])
+  const byApp = new Map<number, { revenue: number; payments: number; refunds: number }>()
+  for (const c of paid) {
+    const a = byApp.get(c.appId) ?? { revenue: 0, payments: 0, refunds: 0 }
+    if (c.kind === "refund") { a.revenue -= c.usd; a.refunds++ } else { a.revenue += c.usd; a.payments++ }
+    byApp.set(c.appId, a)
+  }
+  const fromEvents = paid.length > 0, day = items[0]?.day
   return {
     releases: releases.size,
     changes: items.filter((x) => x.kind === "change").length,
-    revenue: purchases.length ? purchases.reduce((n, p) => n + (p.currency === currency ? p.revenue : 0), 0) : null,
-    currency, incomplete: purchases.some((p) => p.incomplete),
+    revenue: fromEvents ? Math.round([...byApp.values()].reduce((n, a) => n + a.revenue, 0) * 100) / 100 : chart,
+    currency: fromEvents ? "USD" : chartCurrency, fromEvents, byApp, chart, chartCurrency,
+    incomplete: fromEvents ? day === localDay(Date.now()) : purchases.some((p) => p.incomplete),
     transactions: purchases.reduce((n, p) => n + p.transactions, 0), refunds: purchases.reduce((n, p) => n + p.refunds, 0),
     subscribers: count(["new", "conversion"]), purchases: count(["purchase"]), trials: count(["trial"]), cancellations: count(["cancel", "trial_cancel"]),
   }

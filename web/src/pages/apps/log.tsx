@@ -7,7 +7,7 @@ import {
 } from "lucide-react"
 import { api } from "@/lib/api"
 import {
-  byDay, customerName, customerUrl, daySummary, entries, markable, platformsOf, PLATFORMS, productName, purchasesByDay, splitGuide, STORES, statusLabel, statusTone, TRACKS,
+  byDay, customerName, customerUrl, daySummary, entries, PAYMENT_KINDS, markable, platformsOf, PLATFORMS, productName, purchasesByDay, splitGuide, STORES, statusLabel, statusTone, TRACKS,
   type App, type AppsData, type Change, type CustomerEvent, type Entry, type LogItem, type LogView, type MergedRelease, type Purchase, type Screen, type TestGuide,
 } from "@/lib/applog"
 import { clock, dayLabel, money, number, plural, time } from "@/lib/format"
@@ -52,6 +52,7 @@ const STORE_ICONS: Record<string, LucideIcon> = { app_store: Apple, testflight: 
 const GOOD = "bg-emerald-500/10 text-emerald-700 ring-emerald-500/25 dark:text-emerald-300"
 const WARN = "bg-amber-500/10 text-amber-700 ring-amber-500/25 dark:text-amber-300"
 const INFO = "bg-sky-500/10 text-sky-700 ring-sky-500/25 dark:text-sky-300"
+const RENEW = "bg-violet-500/10 text-violet-700 ring-violet-500/25 dark:text-violet-300"
 const BAD = "bg-destructive/10 text-destructive ring-destructive/25"
 /** Customer event kinds: label, icon, tint, and whether RevenueCat dates it (false: noticed by the import). */
 export const CUSTOMER: Record<string, [string, LucideIcon, string, boolean]> = {
@@ -60,7 +61,7 @@ export const CUSTOMER: Record<string, [string, LucideIcon, string, boolean]> = {
   trial: ["Trial started", Hourglass, INFO, true],
   new: ["New subscriber", UserPlus, GOOD, true],
   conversion: ["Trial converted", BadgeCheck, GOOD, true],
-  renewal: ["Renewed", Repeat, GOOD, true],
+  renewal: ["Renewed", Repeat, RENEW, true],
   purchase: ["Bought", ShoppingBag, GOOD, true],
   cancel: ["Cancelled", UserX, WARN, false],
   trial_cancel: ["Trial cancelled", TimerOff, WARN, false],
@@ -466,8 +467,6 @@ function CustomerHistory({ c, data, app }: { c: CustomerEvent; data: AppsData; a
   )
 }
 
-const PAYMENT_KINDS = new Set(["new", "conversion", "renewal", "purchase"])
-
 function CustomerRow({ c, data, app, perApp }: { c: CustomerEvent; data: AppsData; app?: App; perApp: boolean }) {
   const [open, setOpen] = useState(false), { fullAccess } = useSession()
   const historyId = useId()
@@ -480,7 +479,7 @@ function CustomerRow({ c, data, app, perApp }: { c: CustomerEvent; data: AppsDat
   const hasAmount = !!(c.usd || c.amount), local = !!(c.currency && c.currency !== "USD" && c.amount)
   const eventTime = dated ? clock(c.at) : <Hint tip="RevenueCat doesn’t record when this happened; the time is when the import noticed it (checked every 30 minutes).">≈ {clock(c.at)}</Hint>
   return (
-    <li className={cn("purchase-entry border-l-2 px-3 py-2 sm:px-4", problem ? "border-l-destructive bg-destructive/[0.035]" : paid ? "border-l-emerald-500 bg-emerald-500/[0.025]" : c.kind === "trial" ? "border-l-sky-500" : "border-l-transparent")}>
+    <li className={cn("purchase-entry border-l-2 px-3 py-2 sm:px-4", problem ? "border-l-destructive bg-destructive/[0.035]" : c.kind === "renewal" ? "border-l-violet-500 bg-violet-500/[0.025]" : paid ? "border-l-emerald-500 bg-emerald-500/[0.025]" : c.kind === "trial" ? "border-l-sky-500" : "border-l-transparent")}>
       <article data-customer-event={c.id} data-event-kind={c.kind} className="customer-row grid min-w-0 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2 sm:gap-x-4">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -580,9 +579,16 @@ const entryKey = (e: Entry) => e.kind === "change" ? `c${e.item.id}` : e.kind ==
 function DaySummary({ items, purchases, perApp, data }: { items: LogItem[]; purchases: Purchase[]; perApp: boolean; data: AppsData }) {
   const s = daySummary(items, purchases)
   const part = (show: unknown, Icon: LucideIcon, text: string, className?: string) => show ? <span className={cn("inline-flex items-center gap-1", className)}><Icon className="size-3.5" />{text}</span> : null
-  const revenueTip = (
+  const appName = (id: number) => data.apps.find((a) => a.id === id)?.name
+  const revenueTip = s.fromEvents ? (
     <div className="grid gap-1">
-      {purchases.map((p) => <div key={p.appId} className="flex justify-between gap-4">{perApp && <span>{data.apps.find((a) => a.id === p.appId)?.name}</span>}<span className="tabular-nums">{money(p.revenue, p.currency)} · {plural(p.transactions, "transaction")}{p.refunds ? ` · ${plural(p.refunds, "refund")}` : ""}</span></div>)}
+      {[...s.byApp].map(([appId, a]) => <div key={appId} className="flex justify-between gap-4">{perApp && <span>{appName(appId)}</span>}<span className="tabular-nums">{money(a.revenue, "USD")} · {plural(a.payments, "payment")}{a.refunds ? ` · ${plural(a.refunds, "refund")}` : ""}</span></div>)}
+      <div className="opacity-75">Paid in the purchases below, including store fees and taxes{s.incomplete ? ", still counting" : ""}.</div>
+      {s.chart !== null && Math.abs(s.chart - (s.revenue ?? 0)) >= 0.01 && <div className="opacity-75">RevenueCat’s daily chart counts UTC days and catches up over hours: {money(s.chart, s.chartCurrency)}.</div>}
+    </div>
+  ) : (
+    <div className="grid gap-1">
+      {purchases.map((p) => <div key={p.appId} className="flex justify-between gap-4">{perApp && <span>{appName(p.appId)}</span>}<span className="tabular-nums">{money(p.revenue, p.currency)} · {plural(p.transactions, "transaction")}{p.refunds ? ` · ${plural(p.refunds, "refund")}` : ""}</span></div>)}
       <div className="opacity-75">RevenueCat revenue for the day{s.incomplete ? ", still counting" : ""}.</div>
     </div>
   )

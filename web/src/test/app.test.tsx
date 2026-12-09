@@ -164,7 +164,7 @@ describe("apps", () => {
     expect(heroes).toHaveLength(2)
     expect(heroes[0]).toMatch(/0\.1\.18 \(27\) released/)
     expect(heroes[1]).toMatch(/1\.13 \(170\) released.*Direct download.*Faster export.*Show all 4 notes/)
-    expect(document.querySelector(".day-summary")?.textContent).toMatch(/2 changes.*\$50\.94 so far.*1 new subscriber.*1 cancellation/)
+    expect(document.querySelector(".day-summary")?.textContent).toMatch(/2 changes.*\$19\.99 so far.*1 new subscriber.*1 cancellation/)
     const link = document.querySelector(".customer-link") as HTMLAnchorElement
     expect(link.textContent).toMatch(/#e2348a/)
     // The owner opens the customer's portrait in the app's Customers tab.

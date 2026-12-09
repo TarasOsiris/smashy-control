@@ -47,7 +47,7 @@ describe("app log", () => {
   })
   it("adds up a day for its header", () => {
     const d = data(), today = byDay(timeline(d, new Set([1]), "all", "all"))[0]
-    expect(daySummary(today.items, d.purchases)).toMatchObject({ releases: 0, changes: 2, revenue: 50.94, subscribers: 1, cancellations: 1, incomplete: true })
+    expect(daySummary(today.items, d.purchases)).toMatchObject({ releases: 0, changes: 2, revenue: 19.99, fromEvents: true, chart: 50.94, subscribers: 1, cancellations: 1, incomplete: true })
     d.customers.push({ ...d.customers[0], id: 99, kind: "purchase", product: "Pro Lifetime", period: "lifetime" })
     const withPurchase = byDay(timeline(d, new Set([1]), "all", "all"))[0]
     expect(daySummary(withPurchase.items, d.purchases)).toMatchObject({ subscribers: 1, purchases: 1 })
