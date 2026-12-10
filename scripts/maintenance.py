@@ -1179,7 +1179,23 @@ def backfill_customers(state):
  for app in apps:flush(app)
  if failed:raise RuntimeError('Some billing summaries failed: '+', '.join(sorted(set(failed))))
  return {a['slug']:a['discovered'] for a in apps}
-def ph_people(key,project,owners):
+# Any name HogQL can quote: no backticks, backslashes or control characters.
+PROPERTY_NAME=re.compile(r'[^`\\\x00-\x1f]{1,200}')
+PH_PROPERTY_LIMIT=300
+def ph_custom_properties(key,project):
+ """The app's own (not $-prefixed, not private) event property names. PostHog refuses queries that compute on the whole
+ properties column, so the event trail names each property it reads. When PostHog won't list them, the trail goes without
+ event properties rather than failing the app's import."""
+ base=POSTHOG+'/api/projects/%d/property_definitions/'%int(project);url=base+'?type=event&limit=500';names=[]
+ keep=lambda n:not n.startswith('$') and PROPERTY_NAME.fullmatch(n) and not PRIVATE.match(n)
+ try:
+  while url.startswith(base) and len(names)<PH_PROPERTY_LIMIT:
+   data=http_json(url,{'Authorization':'Bearer '+key},timeout=60)
+   names+=[n for n in (str(r.get('name') or '') for r in data.get('results') or []) if keep(n)]
+   url=data.get('next') or ''
+ except (urllib.error.URLError,ValueError,TypeError,OSError):return []
+ return names[:PH_PROPERTY_LIMIT]
+def ph_people(key,project,owners,names=()):
  """PostHog activity of RevenueCat customers over 180 days. Apps identify people by their RevenueCat ID (the distinct_id) or keep it in
  the rc_user_id person property; `owners` maps every RevenueCat ID, aliases included, to its customer. A customer seen on several
  devices or installs counts as one person."""
@@ -1224,13 +1240,19 @@ def ph_people(key,project,owners):
   if c in out:
    out[c]['sessionUsage']={'totalMs':total,'count':count,'longestMs':longest}
    timings[c]={session:duration for _,session,duration in latest}
- custom="toJSONString(arrayFilter(x -> NOT startsWith(x.1, '$'), JSONExtractKeysAndValuesRaw(properties)))"
- rows=q("SELECT "+who+", timestamp, event, "+session_id+", "+text('$app_version')+", "+text('$screen_name')+", "+custom+", "+text('$os')+" "+scope+" AND "+in_trail+" ORDER BY timestamp DESC LIMIT "+str(PH_TRAIL_LIMIT)+" BY customer LIMIT 50000")
+ # Each kept event's own properties (`names`) as [name, value] pairs, read only for the rows the trail keeps; properties the
+ # event doesn't have (NULL) are left out.
+ pairs=', '.join("tuple(%s, toString(properties.`%s`))"%(sql_text(n),n) for n in names)
+ custom="toJSONString(arrayFilter(x -> x.2 IS NOT NULL, [%s]))"%pairs if names else "'[]'"
+ trail=("SELECT "+who+", timestamp, event, "+session_id+" AS session, "+text('$app_version')+" AS version, "+text('$screen_name')+" AS screen, "+text('$os')+" AS os_name, properties "
+  +scope+" AND "+in_trail+" ORDER BY timestamp DESC LIMIT "+str(PH_TRAIL_LIMIT)+" BY customer")
+ # HogQL caps a query without its own LIMIT at 100 rows, so the outer query carries it.
+ rows=q("SELECT customer, timestamp, event, session, version, screen, "+custom+", os_name FROM ("+trail+") ORDER BY timestamp DESC LIMIT 50000")
  # Properties sent with most kinds of event (app version, build, distribution, ...) describe the app, not the action, and IDs
  # (session and request IDs) say nothing to a reader: both are left out.
  seen={};parsed=[]
  for row in rows:
-  try:pairs=[(str(k),json.loads(v)) for k,v in json.loads(row[6])]
+  try:pairs=[(str(k),v) for k,v in json.loads(row[6])]
   except (ValueError,TypeError):pairs=[]
   parsed.append(pairs)
   for k,_ in pairs:seen.setdefault(k,set()).add(row[2])
@@ -1333,9 +1355,9 @@ def portraits(state,now=None):
    ph_project=(state.get('ph_projects') or {}).get(slug)
    if ph_key and ph_project:
     # Keep per-query result caps from cutting off free users' trails as the directory grows.
-    ids=activity
+    ids=activity;names=ph_custom_properties(ph_key,ph_project)
     for start in range(0,len(ids),50):
-     batch=set(ids[start:start+50]);ph.update(ph_people(ph_key,ph_project,{alias:c for alias,c in owners.items() if c in batch}))
+     batch=set(ids[start:start+50]);ph.update(ph_people(ph_key,ph_project,{alias:c for alias,c in owners.items() if c in batch},names))
     links.update(posthog=ph_project,posthogMatched=len(ph))
    if se_key and app.get('sentry'):
     if se_projects is None:se_projects={p['slug']:p for p in sentry_get(se_key,'/organizations/'+SENTRY_ORG+'/projects/')}

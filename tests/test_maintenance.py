@@ -8,6 +8,7 @@ import re
 import sys
 import tarfile
 import tempfile
+import urllib.error
 import time
 import unittest
 from unittest.mock import patch
@@ -513,7 +514,11 @@ class PortraitImportTest(unittest.TestCase):
             return [[c,600000,3,300000,[['2026-11-13T10:00:04Z','s1',300000],['2026-11-12T14:00:00Z','older',100000]]]]
         if 'LIMIT 400 BY customer' in sql:
             self.assertIn("'Application Opened'",sql)
-            props=lambda **kw:json.dumps([[k,json.dumps(v)] for k,v in {'app_build':'27',**kw}.items()])
+            # The trail names each property: PostHog refuses calculations on the whole properties column.
+            self.assertIn("tuple('format', toString(properties.`format`))",sql)
+            self.assertNotIn('JSONExtractKeysAndValuesRaw(properties)',sql)
+            self.assertTrue(sql.endswith('ORDER BY timestamp DESC LIMIT 50000'),'HogQL caps unlimited queries at 100 rows')
+            props=lambda **kw:json.dumps([[k,str(v)] for k,v in {'app_build':'27',**kw}.items()])
             return [[c,'2026-11-13T10:00:0%dZ'%i,e,'s1','1.11','Export',props(**extra),'iOS'] for i,(e,extra) in enumerate([('export_started',{'format':'mp4','request_id':'0e0db1c9c6184192bdcd134242145d18'}),('export_failed',{'reason':'disk_full','email':'x@y.z'}),('share_tapped',{}),('project_opened',{}),('paywall_viewed',{})])]
         raise AssertionError(sql)
     def sentry_pages(self,key,path,pages=10):
@@ -532,11 +537,20 @@ class PortraitImportTest(unittest.TestCase):
             if known is not None:(d/'portraits.json').write_text(json.dumps(known))
             with patch.object(maintenance,'RC_KEYS',d),patch.object(maintenance,'POSTHOG_KEY',d/'posthog.secret'),patch.object(maintenance,'SENTRY_KEY',d/'sentry.secret'),patch.object(maintenance,'PORTRAITS',d/'portraits.json'),patch.object(maintenance,'STATE',d), \
                  patch.object(maintenance,'cli',side_effect=cli),patch.object(maintenance,'rc_get',side_effect=self.rc_get),patch.object(maintenance,'rc_list',side_effect=self.rc_list),patch.object(maintenance.time,'sleep'), \
-                 patch.object(maintenance,'rc_products',return_value={'prod1':{'name':'Captions Bro Yearly','period':'year','store_id':'x','one_time':False,'priceUsd':24.99}}),patch.object(maintenance,'ph_query',side_effect=self.ph_query), \
+                 patch.object(maintenance,'rc_products',return_value={'prod1':{'name':'Captions Bro Yearly','period':'year','store_id':'x','one_time':False,'priceUsd':24.99}}),patch.object(maintenance,'ph_query',side_effect=self.ph_query),patch.object(maintenance,'ph_custom_properties',return_value=['app_build','format','request_id','reason','email']), \
                  patch.object(maintenance,'sentry_get',return_value=[{'id':'31','slug':'captions-bro','platform':'apple-ios'}]),patch.object(maintenance,'sentry_pages',side_effect=self.sentry_pages):
                 maintenance.portraits(state,now=now)
                 cache=json.loads((d/'portraits.json').read_text());mode=(d/'portraits.json').stat().st_mode&0o777
         return sent,cache,mode
+
+    def test_event_property_names_come_from_every_definitions_page_and_never_fail_the_import(self):
+        first='https://us.posthog.com/api/projects/7/property_definitions/?type=event&limit=500';second=first+'&offset=500'
+        pages={first:{'results':[{'name':'$os'},{'name':'format'},{'name':'email'},{'name':'bad`name'},{'name':'screen/name сцена'}],'next':second},
+               second:{'results':[{'name':'reason'}],'next':None}}
+        with patch.object(maintenance,'http_json',side_effect=lambda url,headers,timeout=30:pages[url]):
+            self.assertEqual(maintenance.ph_custom_properties('k',7),['format','screen/name сцена','reason'])
+        with patch.object(maintenance,'http_json',side_effect=urllib.error.HTTPError(first,403,'Forbidden',{},None)):
+            self.assertEqual(maintenance.ph_custom_properties('k',7),[])
 
     def test_each_customer_gets_revenuecat_posthog_and_sentry_details_without_personal_data(self):
         state={'rc_projects':{'captions-bro':'projf6cc2c24'},'ph_projects':{'captions-bro':483956},
@@ -632,7 +646,7 @@ class PortraitImportTest(unittest.TestCase):
         state={'rc_projects':{'captions-bro':'projf6cc2c24'},'ph_projects':{'captions-bro':483956},
                'rc_customers':{'captions-bro':{'customers':{self.A:['active',19.99],self.B:['expired',0]}}}}
         batches=[]
-        def ph(key,project,owners):batches.append(set(owners.values()));return {}
+        def ph(key,project,owners,names=()):batches.append(set(owners.values()));return {}
         with patch.object(maintenance,'PORTRAIT_ACTIVITY_BATCH',1),patch.object(maintenance,'ph_people',side_effect=ph),patch.object(maintenance,'sentry_people',return_value={}):
             sent,cache,_=self.run_import(state,now=1794550000)
             first={c['id']:c for p in sent for c in p['customers']}
