@@ -379,7 +379,7 @@ describe("apps", () => {
     expect(screen.getByRole("radio", { name: "Trials 0" })).toBeInTheDocument()
     expect(screen.getByRole("textbox", { name: /Find a customer/ })).toHaveValue("e2348a")
     await waitFor(() => expect(document.querySelectorAll(".customer-item")).toHaveLength(1))
-    expect(document.querySelector(".customer-count")).toHaveTextContent(/1 of 4 customers · \$39\.98 spent/)
+    expect(document.querySelector(".customer-count")).toHaveTextContent(/1 of 4 customers · \$39\.98 total revenue/)
     // A group without the match says where it is.
     await user.click(screen.getByRole("radio", { name: /Trials/ }))
     expect(location.hash).toContain("show=trials")
@@ -405,10 +405,10 @@ describe("apps", () => {
     await waitFor(() => expect(ids()).toHaveLength(4))
     expect(ids().slice(0, 2)).toEqual(["e2348a", "111111"])
     // Pressing the sorted heading turns the order round: those who spent nothing first, the biggest spender last.
-    await user.click(screen.getByRole("button", { name: "Sort: Least spent" }))
+    await user.click(screen.getByRole("button", { name: "Sort: Least revenue" }))
     expect(location.hash).toContain("sort=-spent")
     expect(ids().slice(2)).toEqual(["111111", "e2348a"])
-    expect(screen.getByRole("button", { name: /Reverse order: Most spent/ })).toHaveAttribute("aria-pressed", "true")
+    expect(screen.getByRole("button", { name: /Reverse order: Most revenue/ })).toHaveAttribute("aria-pressed", "true")
     await user.click(screen.getByRole("button", { name: "Sort: Recently active" }))
     expect(location.hash).toContain("sort=active")
     // Searching by country, then clearing the whole view.
@@ -577,11 +577,13 @@ describe("apps", () => {
     expect(calls.some((c) => c.path === `/api/customer?app=1&id=${encodeURIComponent(SUBSCRIBER)}`)).toBe(true)
     expect(portrait).toHaveTextContent(/#e2348a.*Subscriber.*renews/)
     expect(portrait).toHaveTextContent(/iPhone15,4.*iOS 26\.5.*version 1\.11/)
+    // Their lifetime revenue leads the portrait, next to who they are.
+    expect(portrait.querySelector(".total-revenue")).toHaveTextContent(/Total revenue\$39\.98.*1 payment · before store fees/)
     // Location (IP), store country and device language are told apart, each with its own label.
     expect(portrait.querySelector(".customer-places")).toHaveTextContent(/Location🇺🇸 Austin, United States.*App Store country🇬🇧 United Kingdom.*Device languageUkrainian \(Ukraine\)/)
     expect(within(portrait).getByRole("heading", { name: "Device and app" }).closest("section")).toHaveTextContent(/Location🇺🇸 Austin, United States.*App Store country🇬🇧 United Kingdom.*Device languageUkrainian \(Ukraine\)/)
     expect(within(portrait).getByRole("heading", { name: "Where they came from" }).closest("section")).toHaveTextContent(/Apple Search Ads.*Campaign.*Captions Bro US.*Keyword.*subtitles.*Tracking permission.*Not Determined/)
-    expect(within(portrait).getByRole("heading", { name: "Plans and payments" }).closest("section")).toHaveTextContent(/\$39\.98 paid in 1 payment.*Yearly.*per year.*Active.*App Store/)
+    expect(within(portrait).getByRole("heading", { name: "Plans and payments" }).closest("section")).toHaveTextContent(/\$39\.98 total revenue from 1 payment.*Yearly.*per year.*\$39\.98total.*Active.*App Store.*Total revenue.*before store fees.*\$39\.98/)
     const journey = document.querySelector(".journey") as HTMLElement
     expect(journey).toHaveTextContent(/Used the app for 2\.5 min.*4 events.*1\.11.*2 failures.*Editor → Export.*Export started.*Export failed ×2/)
     expect(journey).toHaveTextContent(/WatchdogTermination.*Crash.*2 times/)

@@ -181,7 +181,7 @@ describe("sorting and finding customers", () => {
     const a = customer({ id: "a", spent: 50 }, { lastSeen: NOW - 3 * D }), b = customer({ id: "b", spent: 10 }, { lastSeen: NOW - D })
     const never = customer({ id: "never", spent: 0 }, { lastSeen: 0 }), tie = customer({ id: "tie", spent: 60 }, { lastSeen: NOW - D })
     expect(ids(sortCustomers([b, never, a], "spent"))).toEqual(["a", "b", "never"])
-    // Spending nothing is a figure, so it leads "Least spent"; never being seen is not, so it trails "Longest inactive".
+    // Spending nothing is a figure, so it leads "Least revenue"; never being seen is not, so it trails "Longest inactive".
     expect(ids(sortCustomers([b, never, a], "spent", true))).toEqual(["never", "b", "a"])
     expect(ids(sortCustomers([never, a, b, tie], "active", false, NOW))).toEqual(["tie", "b", "a", "never"])
     expect(ids(sortCustomers([never, a, b, tie], "active", true, NOW))).toEqual(["a", "tie", "b", "never"])

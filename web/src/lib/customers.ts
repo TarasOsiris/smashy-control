@@ -223,7 +223,8 @@ export function riskReasons(list: Customer[]): RiskReason[] {
 }
 const MONTHS: Record<string, number> = { week: 12 / 52, month: 1, "2 months": 2, "3 months": 3, "6 months": 6, year: 12 }
 /** A subscription's price per month: a yearly $39.98 plan is worth $3.33 a month. */
-export function monthlyValue(plan: RcSubscription) { return (Number(plan.usd) || 0) / (MONTHS[plan.period] ?? 1) }
+/** Its catalog price a month; `usd` is everything the subscription has brought in, so it is only the fallback. */
+export function monthlyValue(plan: RcSubscription) { return (Number(plan.priceUsd) || Number(plan.usd) || 0) / (MONTHS[plan.period] ?? 1) }
 
 /** Paying now: subscribed (even if cancelled but still running), in a billing retry or bought for good. */
 export const isPaying = (c: Customer) => c.spent > 0 && c.status !== "expired"
@@ -415,7 +416,7 @@ export type CustomerSort = "spent" | "active" | "usage" | "newest" | "errors" | 
  * nothing running), and whether it naturally reads smallest first.
  */
 export const CUSTOMER_SORTS: Record<CustomerSort, { label: string; reversed: string; key: (c: Customer, now: number) => number | null; ascending?: boolean }> = {
-  spent: { label: "Most spent", reversed: "Least spent", key: (c) => c.spent },
+  spent: { label: "Most revenue", reversed: "Least revenue", key: (c) => c.spent },
   active: { label: "Recently active", reversed: "Longest inactive", key: (c) => lastActive(c) || null },
   usage: { label: "Most used, 30 days", reversed: "Least used, 30 days", key: (c, now) => (c.posthog ? recentEvents(c, 30, now) : null) },
   newest: { label: "Newest", reversed: "Oldest", key: (c) => firstSeen(c) || null },
@@ -424,7 +425,7 @@ export const CUSTOMER_SORTS: Record<CustomerSort, { label: string; reversed: str
 }
 /** Whether a sort, as picked, reads smallest first. */
 export const sortsUp = (sort: CustomerSort, reversed: boolean) => !!CUSTOMER_SORTS[sort].ascending !== reversed
-/** A sort's name the way round it is picked: "Most spent", or reversed "Least spent". */
+/** A sort’s name the way round it is picked: "Most revenue", or reversed "Least revenue". */
 export const sortName = (sort: CustomerSort, reversed: boolean) => (reversed ? CUSTOMER_SORTS[sort].reversed : CUSTOMER_SORTS[sort].label)
 
 /**

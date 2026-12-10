@@ -277,7 +277,10 @@ function CustomerRow({ app, c }: { app: App; c: Customer }) {
             <ErrorBadge c={c} />
           </span>
         </span>
-        <span className="text-right"><b className="font-semibold tabular-nums">{money(c.spent, "USD")}</b></span>
+        <span className="customer-revenue text-right" title={`Total revenue from this customer: ${money(c.spent, "USD")}, before store fees`}>
+          <b className={cn("tabular-nums", c.spent > 0 ? "font-semibold" : "font-normal text-muted-foreground")}>{money(c.spent, "USD")}</b>
+          <span className="block text-[11px] text-muted-foreground md:hidden">total revenue</span>
+        </span>
         <span className="hidden md:block"><Sparkline c={c} /></span>
         <span className="col-span-2 inline-flex items-center gap-1 text-xs text-muted-foreground md:col-span-1 md:justify-end"><Clock className="size-3 shrink-0" />{seen ? `Active ${relative(seen)}` : "Never seen in the app"}</span>
       </a>
@@ -387,7 +390,7 @@ function CustomerList({ app, list, sort, reversed, onSort }: { app: App; list: C
     <div className="overflow-hidden rounded-lg border bg-card">
       <div className="customer-columns hidden grid-cols-[minmax(0,1fr)_6rem_6rem_5.5rem] items-center gap-x-4 border-b bg-muted/30 px-4 py-2 text-xs font-medium text-muted-foreground md:grid">
         <span>Customer</span>
-        <SortHeader value="spent" {...header} className="justify-self-end">Spent</SortHeader>
+        <SortHeader value="spent" {...header} className="justify-self-end">Total revenue</SortHeader>
         <SortHeader value="usage" {...header}>Last 30 days</SortHeader>
         <SortHeader value="active" {...header} className="justify-self-end">Last active</SortHeader>
       </div>
@@ -501,7 +504,7 @@ export function CustomersTab({ app }: { app: App }) {
             </Button>
           </div>
           <p role="status" className="customer-count flex flex-wrap items-center gap-x-3 text-sm text-muted-foreground sm:ml-auto">
-            <span className="tabular-nums">{number(shown.length)} of {plural(scoped.length, "customer")}{where}{shown.some((c) => c.spent) && ` · ${money(shown.reduce((n, c) => n + c.spent, 0), "USD")} spent`}</span>
+            <span className="tabular-nums">{number(shown.length)} of {plural(scoped.length, "customer")}{where}{shown.some((c) => c.spent) && ` · ${money(shown.reduce((n, c) => n + c.spent, 0), "USD")} total revenue`}</span>
             {narrowed && <Button variant="link" size="sm" className="h-auto p-0" onClick={clear}>Clear filters</Button>}
           </p>
         </div>
@@ -559,11 +562,31 @@ function Acquisition({ c }: { c: Customer }) {
   )
 }
 
+/** What one subscription or purchase has brought in so far, labelled so it isn't read as the price. */
+function RevenueFigure({ usd, what }: { usd: number; what: string }) {
+  return <span className="ml-auto text-right tabular-nums" title={`Revenue from ${what} so far, before store fees`}>{money(Number(usd) || 0, "USD")}<span className="ml-1 text-xs text-muted-foreground">total</span></span>
+}
+
+/** The customer's lifetime revenue, the first figure in their portrait. */
+function TotalRevenue({ c, events }: { c: Customer; events: CustomerEvent[] }) {
+  const payments = events.filter((e) => e.usd > 0 && e.kind !== "refund").length, refunds = events.filter((e) => e.kind === "refund").length
+  const note = c.spent > 0 ? [payments && plural(payments, "payment"), refunds && plural(refunds, "refund"), "before store fees"].filter(Boolean).join(" · ")
+    : c.status === "trialing" ? "in a free trial, nothing paid yet" : "nothing paid yet"
+  return (
+    <div className={cn("total-revenue rounded-lg border px-4 py-2.5 lg:min-w-56 lg:text-right", c.spent > 0 ? "border-emerald-500/30 bg-emerald-500/5" : "bg-card")}>
+      <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground lg:justify-end"><CircleDollarSign className={cn("size-3.5 shrink-0", c.spent > 0 && TONE.good)} aria-hidden />Total revenue</div>
+      <div className={cn("text-3xl font-semibold tracking-tight tabular-nums", c.spent > 0 ? TONE.good : "text-muted-foreground")}>{money(c.spent, "USD")}</div>
+      <div className="text-xs text-muted-foreground">{note}</div>
+    </div>
+  )
+}
+
 const SUB_STATUS: Record<string, string> = { active: "Active", trialing: "In trial", expired: "Expired", in_grace_period: "Grace period", in_billing_retry: "Billing retry", paused: "Paused" }
 function Plans({ c, app, events, project }: { c: Customer; app: App; events: CustomerEvent[]; project?: string }) {
   const rc = c.revenuecat, payments = events.filter((e) => e.usd > 0 && e.kind !== "refund").length
+  const priced = (rc?.subscriptions ?? []).some((s) => !isGrant(s)) || !!rc?.purchases?.length
   return (
-    <Section title="Plans and payments" icon={CreditCard} description={`${money(c.spent, "USD")} paid${payments ? ` in ${plural(payments, "payment")}` : ""}`}
+    <Section title="Plans and payments" icon={CreditCard} description={`${money(c.spent, "USD")} total revenue${payments ? ` from ${plural(payments, "payment")}` : ""}`}
       action={project ? <a href={customerUrl({ project, customer: c.id })} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs font-medium hover:underline">RevenueCat <ExternalLink className="size-3" /></a> : undefined}>
       <ul className="space-y-3">
         {(rc?.subscriptions ?? []).map((s, i) => isGrant(s) ? (
@@ -576,7 +599,7 @@ function Plans({ c, app, events, project }: { c: Customer; app: App; events: Cus
           </li>
         ) : (
           <li key={i} className="text-sm">
-            <div className="flex flex-wrap items-center gap-x-2"><Repeat className={cn("size-4 shrink-0", s.access ? "text-sky-600 dark:text-sky-400" : "text-muted-foreground")} aria-hidden /><b className="font-medium">{productName(s.product, app.name) || "Subscription"}</b>{s.period && <span className="text-muted-foreground">per {s.period}</span>}<span className="ml-auto tabular-nums">{money(s.usd, "USD")}</span></div>
+            <div className="flex flex-wrap items-center gap-x-2"><Repeat className={cn("size-4 shrink-0", s.access ? "text-sky-600 dark:text-sky-400" : "text-muted-foreground")} aria-hidden /><b className="font-medium">{productName(s.product, app.name) || "Subscription"}</b>{s.period && <span className="text-muted-foreground">{Number(s.priceUsd) > 0 && `${money(Number(s.priceUsd), "USD")} `}per {s.period}</span>}<RevenueFigure usd={s.usd} what="this subscription" /></div>
             <div className="mt-0.5 flex flex-wrap gap-x-3 pl-6 text-xs text-muted-foreground">
               <span>{SUB_STATUS[s.status] ?? s.status}{s.access && s.autoRenew === "will_not_renew" ? ", won’t renew" : ""}</span>
               {s.ownership === "family_shared" && <span className="font-medium text-sky-700 dark:text-sky-300">Family Sharing</span>}
@@ -589,13 +612,14 @@ function Plans({ c, app, events, project }: { c: Customer; app: App; events: Cus
         ))}
         {(rc?.purchases ?? []).map((p, i) => (
           <li key={`p${i}`} className="text-sm">
-            <div className="flex flex-wrap items-center gap-x-2"><ShoppingBag className={cn("size-4 shrink-0", p.status === "refunded" ? "text-muted-foreground" : "text-emerald-600 dark:text-emerald-400")} aria-hidden /><b className="font-medium">{productName(p.product, app.name) || "Purchase"}</b><span className="text-muted-foreground">one-time</span><span className="ml-auto tabular-nums">{money(p.usd, "USD")}</span></div>
+            <div className="flex flex-wrap items-center gap-x-2"><ShoppingBag className={cn("size-4 shrink-0", p.status === "refunded" ? "text-muted-foreground" : "text-emerald-600 dark:text-emerald-400")} aria-hidden /><b className="font-medium">{productName(p.product, app.name) || "Purchase"}</b><span className="text-muted-foreground">one-time</span><RevenueFigure usd={p.status === "refunded" ? 0 : p.usd} what="this purchase" /></div>
             <div className="mt-0.5 flex flex-wrap gap-x-3 pl-6 text-xs text-muted-foreground"><span>{p.status === "refunded" ? "Refunded" : "Owned"}</span><span className="inline-flex items-center gap-1"><StoreIcon store={p.store} />{RC_STORES[p.store] ?? p.store}</span>{p.at > 0 && <span>{shortDate(p.at)}</span>}</div>
           </li>
         ))}
         {!rc && <li className="text-sm text-muted-foreground">RevenueCat details arrive with the next hourly import.</li>}
         {rc && !rc.subscriptions.length && !rc.purchases.length && <li className="text-sm text-muted-foreground">No trials, subscriptions or purchases recorded.</li>}
       </ul>
+      {priced && <div className="plans-total mt-3 flex items-baseline gap-2 border-t pt-2 text-sm"><b className="font-semibold">Total revenue</b><span className="text-xs text-muted-foreground">before store fees</span><b className="ml-auto font-semibold tabular-nums">{money(c.spent, "USD")}</b></div>}
       {!!rc?.entitlements?.length && <div className="mt-3 flex flex-wrap gap-1.5">{rc.entitlements.map((e) => <span key={e} className="inline-flex items-center gap-1 rounded bg-emerald-500/10 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 ring-1 ring-emerald-500/20 ring-inset dark:text-emerald-300"><Sparkles className="size-3" />{e}</span>)}</div>}
       {rc?.experiment?.name && <p className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground"><FlaskConical className="size-3.5 shrink-0" />In the experiment “{rc.experiment.name}”{rc.experiment.variant && `, variant ${rc.experiment.variant}`}.</p>}
     </Section>
@@ -942,20 +966,19 @@ function CustomerPortrait({ app, id }: { app: App; id: string }) {
   if (!query.data) {
     if (query.error instanceof ApiError && query.error.status === 404) return <>{back}<Empty className="border"><EmptyHeader><EmptyTitle>No portrait yet</EmptyTitle><EmptyDescription>This customer is new to the panel. Their portrait arrives with the next hourly import.</EmptyDescription></EmptyHeader></Empty></>
     if (query.error) return <>{back}<Alert variant="destructive"><OctagonAlert /><AlertDescription>{query.error.message}</AlertDescription></Alert></>
-    return <>{back}<div aria-busy="true" className="space-y-3"><Skeleton className="h-16 rounded-lg" /><div className="grid grid-cols-2 gap-2 lg:grid-cols-6">{[0, 1, 2, 3, 4, 5].map((i) => <Skeleton key={i} className="h-20 rounded-lg" />)}</div><Skeleton className="h-64 rounded-lg" /></div></>
+    return <>{back}<div aria-busy="true" className="space-y-3"><Skeleton className="h-16 rounded-lg" /><div className="grid grid-cols-2 gap-2 lg:grid-cols-5">{[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-20 rounded-lg" />)}</div><Skeleton className="h-64 rounded-lg" /></div></>
   }
   const { customer: c, events, links } = query.data
   const state = customerState(c), p = c.posthog
   const country = locationCountry(c), places = placeFacts(c).filter(([, v]) => v)
   const since = firstSeen(c), seen = lastActive(c), issues = c.sentry?.issues ?? [], now = usesNow(c), who = contact(c)
   const crashes = issues.filter((i) => i.unhandled || i.level === "fatal").length
-  const payments = events.filter((e) => e.usd > 0 && e.kind !== "refund").length
   const copy = async () => { try { await navigator.clipboard.writeText(c.id); toast("Customer ID copied.") } catch { toast("Couldn’t copy the ID.", true) } }
   return (
     <div className="customer-portrait">
       {back}
-      <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
+      <div className="mb-4 flex flex-wrap items-start justify-between gap-3 lg:flex-nowrap">
+        <div className="min-w-0 lg:flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-2xl leading-none" title={locationTitle(country)}>{flag(country) || <Users className="size-6 text-muted-foreground" />}</span>
             {who.name ? <><h2 className="customer-name text-xl font-semibold">{who.name}</h2><span className="font-mono text-sm text-muted-foreground">{customerName(c.id)}</span></>
@@ -981,16 +1004,18 @@ function CustomerPortrait({ app, id }: { app: App; id: string }) {
           )}
           {since > 0 && <p className="mt-0.5 flex items-center gap-1 text-sm text-muted-foreground"><CalendarDays className="size-3.5 shrink-0" />With you for {plural(days(Date.now() - since), "day")}, since {shortDate(since)}</p>}
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex w-full flex-col gap-2 lg:w-auto lg:shrink-0 lg:items-end">
+          <TotalRevenue c={c} events={events} />
+          <div className="flex flex-wrap gap-2 lg:justify-end">
           {!hasAnalysis && <Button size="sm" onClick={analyze} disabled={asking || working || !a}>{working ? <LoaderCircle className="animate-spin" /> : <Sparkles />}{working ? "Analyzing…" : "Analyze with AI"}</Button>}
           <Button variant="outline" size="sm" onClick={copy}><Copy />Copy ID</Button>
           <ExternalButton url={links.project ? customerUrl({ project: links.project, customer: c.id }) : null}>RevenueCat</ExternalButton>
           <ExternalButton url={posthogCustomerLink(links.posthog, p?.persons)}>PostHog</ExternalButton>
           {links.sentry ? <ExternalButton url={sentryCustomerLink(c.id)}>Sentry</ExternalButton> : null}
+          </div>
         </div>
       </div>
-      <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
-        <Stat icon={CircleDollarSign} tone={c.spent > 0 ? "good" : undefined} label="Paid" value={money(c.spent, "USD")} note={payments ? plural(payments, "payment") : c.spent > 0 ? "before fees" : c.status === "trialing" ? "in a free trial" : "nothing yet"} />
+      <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
         <Stat icon={CalendarDays} label="Days in the app" value={p ? number(p.days) : "—"} note={p && since ? `of ${plural(days(Date.now() - Math.max(since, Date.now() - 180 * DAY)), "day")}` : "no activity data"} />
         <Stat icon={MonitorSmartphone} label="Sessions" value={p ? number(p.sessions) : "—"} note={p ? `${number(p.events)} events` : undefined} />
         <Stat icon={Clock} label="Last active" value={seen ? relative(seen) : "—"} note={seen ? time(seen) : undefined} />
