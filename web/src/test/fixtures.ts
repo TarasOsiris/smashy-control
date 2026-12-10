@@ -106,8 +106,8 @@ export function subscriber(full: boolean) {
   const crash = { id: "7574346377", shortId: "CAPTIONS-BRO-3", title: "WatchdogTermination: The OS watchdog terminated your app", level: "fatal", unhandled: true, platform: "ios", events: 2, firstSeen: now - 3 * D, lastSeen: now - 3 * D + 1000, versions: ["1.11"] }
   return {
     id: SUBSCRIBER, status: "active", spent: 39.98, updated: now - 600000,
-    revenuecat: rc({ attributes: { $mediaSource: "Apple Search Ads", $campaign: "Captions Bro US", $keyword: "subtitles", $attConsentStatus: "notDetermined" }, subscriptions: [plan()] }),
-    posthog: full ? { ...activity, ...detail } : { ...activity, properties: { asa_attributed: "true" } },
+    revenuecat: rc({ attributes: { $mediaSource: "Apple Search Ads", $campaign: "Captions Bro US", $keyword: "subtitles", $attConsentStatus: "notDetermined" }, subscriptions: [plan({ country: "GB" })] }),
+    posthog: full ? { ...activity, ...detail, locale: "uk-UA" } : { ...activity, locale: "uk-UA", properties: { asa_attributed: "true" } },
     sentry: full ? { issues: [crash], days: [[utcDay(3), crash.id, 2]] } : { issues: [crash] },
   }
 }

@@ -1,5 +1,5 @@
 import { customerName, type CustomerEvent, type Tone } from "./applog"
-import { countryName } from "./countries"
+import { countryName, languageName } from "./countries"
 import { localDay } from "./format"
 import { href } from "./router"
 import { isFailure, sqlLink } from "./health"
@@ -22,7 +22,7 @@ export type TopEvent = [string, number, number]
 export type RecentEvent = [number, string, string, string, string, Record<string, string>, string?]
 export type PosthogActivity = {
   persons?: string[]; firstSeen: number; lastSeen: number; events: number; days: number; sessions: number; versions?: string[]; device?: string; os?: string; osVersion?: string
-  appVersion?: string; firstVersion?: string; daily?: DayActivity[]; top?: TopEvent[]; recent?: RecentEvent[]; properties?: Record<string, string>
+  appVersion?: string; firstVersion?: string; locale?: string; daily?: DayActivity[]; top?: TopEvent[]; recent?: RecentEvent[]; properties?: Record<string, string>
   sessionUsage?: { totalMs: number; count: number; longestMs: number }; sessionDurations?: Record<string, number>
 }
 export type CustomerIssue = { id: string; shortId: string; title: string; level: string; unhandled: boolean; platform: string; events: number; firstSeen: number; lastSeen: number; versions: string[] }
@@ -154,6 +154,25 @@ export function usesNow(c: Customer): { version: string; system: string } {
   const samePlatform = !os || !rc?.platform || normalizePlatform(os) === normalizePlatform(rc.platform)
   return { version: first.version || (samePlatform ? second.version : ""), system: first.system || second.system }
 }
+/**
+ * A customer can be "from" three different countries, and each answers a different question:
+ * - location: where they are, by the IP address PostHog places them at (else RevenueCat's last seen country, also by IP);
+ * - store country: the App Store storefront or Google Play country of the account they paid with, which sets their price;
+ * - device language: the language and region set on their device ("uk-UA"), which is the language the app shows.
+ */
+export function locationCountry(c: Customer) {
+  return c.posthog?.properties?.$geoip_country_code || c.revenuecat?.country || ""
+}
+/** The store country of their current plan, else of their latest subscription or purchase, with that store; empty when they never bought. */
+export function storeCountry(c: Customer): { country: string; store: string } {
+  const rc = c.revenuecat
+  const hit = [currentPlan(c), ...(rc?.subscriptions ?? []), ...(rc?.purchases ?? [])].find((x) => x?.country)
+  return { country: hit?.country ?? "", store: hit?.store ?? "" }
+}
+/** Their device's language setting ("uk-UA"), from the PostHog events; empty when unknown. */
+export const deviceLocale = (c: Customer) => c.posthog?.locale ?? ""
+/** "Ukrainian" for uk-UA: the language alone, so en-US and en-GB count as one. */
+export const localeLanguage = (locale: string) => locale ? languageName(locale.split(/[-_]/)[0]) : ""
 /** Who the customer is, when the app told RevenueCat: their name, email and phone (empty when it didn't). */
 export function contact(c: Customer): { name: string; email: string; phone: string } {
   const a = c.revenuecat?.attributes ?? {}
@@ -426,14 +445,15 @@ const searchText = new WeakMap<Customer, string>()
 function textOf(c: Customer) {
   let text = searchText.get(c)
   if (text === undefined) {
-    const who = contact(c), rc = c.revenuecat, country = rc?.country || "", version = usesNow(c).version
-    text = [c.id, customerName(c.id), who.name, who.email, country, country && countryName(country),
+    const who = contact(c), rc = c.revenuecat, version = usesNow(c).version, locale = deviceLocale(c)
+    const countries = [...new Set([locationCountry(c), storeCountry(c).country].filter(Boolean))]
+    text = [c.id, customerName(c.id), who.name, who.email, ...countries.flatMap((x) => [x, countryName(x)]), locale && `${locale} ${languageName(locale)}`,
       ...(rc?.subscriptions ?? []).map((s) => s.product), ...(rc?.purchases ?? []).map((p) => p.product), version && `version ${version}`].join("\n").toLowerCase()
     searchText.set(c, text)
   }
   return text
 }
-/** Whether a customer answers a search: every word is in their ID (full or short), name, email, country (code or name), plan or app version. */
+/** Whether a customer answers a search: every word is in their ID (full or short), name, email, location or store country (code or name), device language, plan or app version. */
 export function matchesSearch(c: Customer, query: string) {
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
   if (!words.length) return true

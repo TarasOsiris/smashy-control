@@ -500,7 +500,7 @@ class PortraitImportTest(unittest.TestCase):
             if c==self.A:self.assertIn("'"+self.OLD+"'",sql)
             self.assertNotIn('bad id',sql)
             return [[self.OLD if c==self.A else c,'9c8817f3-e912-5613-bc9f-424afd9980a9'],['$RCAnonymousID:stranger','17d6ba94-0149-5c38-879f-09b842519941']]
-        if 'argMin(' in sql:return [[c,'2026-11-01T10:00:00Z','2026-11-13T10:00:00Z',50,3,4,['1.11','1.10'],'iPhone15,4','iOS','26.5','1.11','1.10']]
+        if 'argMin(' in sql:return [[c,'2026-11-01T10:00:00Z','2026-11-13T10:00:00Z',50,3,4,['1.11','1.10'],'iPhone15,4','iOS','26.5','1.11','1.10','uk_UA']]
         if 'FROM persons WHERE id IN' in sql:return [['9c8817f3-e912-5613-bc9f-424afd9980a9',json.dumps({'is_pro':True,'$email':'x@y.z','$geoip_latitude':50.4,'$geoip_city_name':'Kyiv','$initial_geoip_postal_code':'01001','first_name':'Some','caption_locale':'uk-UA'})]]
         if 'AS day' in sql:return [[c,'2026-11-13',50,4]]
         if 'LIMIT 40 BY customer' in sql:return [[c,'export_failed',3,'2026-11-13T10:00:00Z'],[c,'bad event!',1,'2026-11-13T10:00:00Z']]
@@ -556,7 +556,7 @@ class PortraitImportTest(unittest.TestCase):
         self.assertEqual(ph['sessionDurations'],{'s1':300000})
         # The PostHog person is found through the customer's other RevenueCat ID.
         self.assertEqual(ph['persons'],['9c8817f3-e912-5613-bc9f-424afd9980a9'])
-        self.assertEqual((ph['events'],ph['days'],ph['sessions'],ph['device'],ph['firstVersion'],ph['firstSeen']),(50,3,4,'iPhone15,4','1.10',1793527200000))
+        self.assertEqual((ph['events'],ph['days'],ph['sessions'],ph['device'],ph['firstVersion'],ph['firstSeen'],ph['locale']),(50,3,4,'iPhone15,4','1.10',1793527200000,'uk-UA'))
         self.assertEqual(ph['properties'],{'is_pro':'true','$geoip_city_name':'Kyiv','caption_locale':'uk-UA'})
         self.assertEqual((ph['daily'],ph['top']),([['2026-11-13',50,4]],[['export_failed',3,1794564000000]]))
         # Properties every kind of event carries (app_build), opaque IDs and personal fields are left out of the event trail.

@@ -69,8 +69,15 @@ internal object Portrait {
     fun crash(i: JsonObject) = i["unhandled"] == JsonPrimitive(true) || i.str("level") == "fatal"
     /** Error events across their Sentry issues (the panel's "Most errors" order). */
     fun errorEvents(c: JsonObject) = issues(c).sumOf { it.long("events") }
-    /** Their country (two letters): where PostHog places them, else where RevenueCat last saw them. */
+    /** Where they are (two letters), by IP address: where PostHog places them, else where RevenueCat last saw them. */
     fun country(c: JsonObject) = c.child("posthog")?.child("properties")?.text("\$geoip_country_code") ?: c.child("revenuecat")?.text("country").orEmpty()
+    /** The country of the App Store or Google Play account they paid with (two letters), from their current plan, else their latest subscription or purchase; empty when they never bought. */
+    fun storeCountry(c: JsonObject): String {
+        val rc = c.child("revenuecat")
+        return (listOfNotNull(plan(c)) + rc?.list("subscriptions").orEmpty() + rc?.list("purchases").orEmpty()).firstNotNullOfOrNull { it.text("country") }.orEmpty()
+    }
+    /** Their device's language setting ("uk-UA"), from the PostHog events. */
+    fun deviceLocale(c: JsonObject) = c.child("posthog")?.text("locale").orEmpty()
 
     private val platforms = mapOf("ios" to "iOS", "ipados" to "iPadOS", "android" to "Android", "macos" to "macOS", "uikitformac" to "Mac", "watchos" to "watchOS", "tvos" to "tvOS", "visionos" to "visionOS")
     val platformLabels = linkedMapOf("ios" to "iOS", "android" to "Android", "mac" to "Mac", "windows" to "Windows", "linux" to "Linux", "web" to "Web", "other" to "Other", "unknown" to "Unknown platform")

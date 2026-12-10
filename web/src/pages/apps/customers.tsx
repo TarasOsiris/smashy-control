@@ -1,15 +1,15 @@
 import { useState, type ReactNode } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import {
-  Activity, ArrowDown, ArrowDownWideNarrow, ArrowLeft, ArrowUp, ArrowUpDown, ArrowUpNarrowWide, Bug, CalendarClock, CalendarDays, CalendarPlus, ChevronDown, CircleCheck, CircleDollarSign, CircleHelp, CircleSlash, Clock, Copy, Cpu, CreditCard, Dot, Download, Flag, Gift, Globe, Hash, History,
-  Hourglass, Image, Info, ExternalLink, Fingerprint, FlaskConical, KeyRound, Layers, LayoutTemplate, Leaf, Lightbulb, ListChecks, LoaderCircle, Mail, MapPin, Megaphone, MonitorSmartphone, MousePointer2, MousePointerClick, OctagonAlert, Package,
+  Activity, ArrowDown, ArrowDownWideNarrow, ArrowLeft, ArrowUp, ArrowUpDown, ArrowUpNarrowWide, Bug, CalendarClock, CalendarDays, CalendarPlus, ChevronDown, CircleCheck, CircleDollarSign, CircleHelp, CircleSlash, Clock, Copy, Cpu, CreditCard, Dot, Download, Flag, Gift, Hash, History,
+  Hourglass, Image, Info, ExternalLink, Languages, Fingerprint, FlaskConical, KeyRound, Layers, LayoutTemplate, Leaf, Lightbulb, ListChecks, LoaderCircle, Mail, MapPin, Megaphone, MonitorSmartphone, MousePointer2, MousePointerClick, OctagonAlert, Package,
   Phone, RefreshCw, Repeat, Route, Search, ShieldCheck, ShoppingBag, SlidersHorizontal, Smartphone, Sparkles, Tag, TrendingUp, TriangleAlert, User, UserMinus, Users, UserX, X, type LucideIcon,
 } from "lucide-react"
 import { api, ApiError } from "@/lib/api"
 import { customerName, customerUrl, PAYMENT_KINDS, productName, type App, type CustomerEvent } from "@/lib/applog"
 import {
   acquisition, activitySeries, breakdown, currentPlan, customerState, deviceName, eventLabel, firstSeen, isPaying, journey, lastActive, overview, CUSTOMER_PLATFORMS, customerPlatform, normalizePlatform, type CustomerPlatform, posthogCustomerLink, sentryCustomerLink, sentryIssueLink, shortDate, utcDay,
-  type Customer, type CustomerIssue, CUSTOMER_SORTS, type CustomerSort, matchesSearch, sortCustomers, sortName, sortsUp, riskReasons, RISK_REASONS, type CustomerLinks, type JourneyItem, type Session, atRisk, contact, grantEnds, isGrant, place, readAnalysis, usesNow, type AnalysisAction, type AnalysisSection, type CustomerAnalysis, type Finding, type FindingTone } from "@/lib/customers"
+  type Customer, type CustomerIssue, CUSTOMER_SORTS, type CustomerSort, matchesSearch, sortCustomers, sortName, sortsUp, riskReasons, RISK_REASONS, type CustomerLinks, type JourneyItem, type Session, atRisk, contact, grantEnds, isGrant, place, readAnalysis, usesNow, locationCountry, storeCountry, deviceLocale, localeLanguage, type AnalysisAction, type AnalysisSection, type CustomerAnalysis, type Finding, type FindingTone } from "@/lib/customers"
 import { clock, dateTime, dayLabel, money, number, plural, relative, time } from "@/lib/format"
 import { AdsSection } from "./reviews"
 import { FunnelSection } from "./funnel"
@@ -29,6 +29,7 @@ import { PlatformChip, StatusPill } from "@/components/chips"
 import { PlatformIcon, StoreIcon } from "@/components/platform-icon"
 import { useToast } from "@/components/toaster"
 import { countryName, CUSTOMER, flag, Hint, Price, RC_STORES } from "./log"
+import { languageName } from "@/lib/countries"
 
 const DAY = 86400000
 /** Events that are bookkeeping rather than something a person did. */
@@ -240,6 +241,12 @@ function Meta({ icon: Icon, children }: { icon: LucideIcon; children: ReactNode 
   return <span className="inline-flex items-center gap-1"><Icon className="size-3.5 shrink-0" aria-hidden />{children}</span>
 }
 
+/** "App Store country", "Google Play country": the store's own name for where an account is registered. */
+const storeCountryLabel = (store: string) => `${RC_STORES[store] ?? "Store"} country`
+const LOCATION_TIP = "Location: where they are, from their IP address"
+const STORE_TIP = "Store country: where the App Store or Google Play account they paid with is registered; it sets their price"
+const LANGUAGE_TIP = "Device language: the language set on their phone or computer"
+
 function CustomerPlatformBadge({ platform }: { platform: CustomerPlatform }) {
   return <span aria-label={`Platform: ${CUSTOMER_PLATFORMS[platform]}`}><PlatformChip platform={platform} label={CUSTOMER_PLATFORMS[platform]} /></span>
 }
@@ -247,14 +254,14 @@ function CustomerPlatformBadge({ platform }: { platform: CustomerPlatform }) {
 function CustomerRow({ app, c }: { app: App; c: Customer }) {
   const state = customerState(c), plan = currentPlan(c), rc = c.revenuecat, buy = rc?.purchases?.[0]
   const product = productName(plan?.product || buy?.product || "", app.name), store = plan?.store || buy?.store || ""
-  const country = rc?.country || ""
+  const country = locationCountry(c), bought = storeCountry(c), locale = deviceLocale(c)
   const seen = lastActive(c), risk = atRisk(c), who = contact(c), route = useRoute(), now = usesNow(c), platform = customerPlatform(c)
   return (
     <li>
       <a href={hrefWith({ customer: c.id }, route)} data-customer={c.id} data-platform={platform} className="customer-item grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-4 py-3 transition-colors hover:bg-muted/40 md:grid-cols-[minmax(0,1fr)_6rem_6rem_5.5rem]">
         <span className="min-w-0">
           <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="text-base leading-none" title={country ? countryName(country) : undefined}>{flag(country) || <User className="size-4 text-muted-foreground" />}</span>
+            <span className="text-base leading-none" title={country ? `Location: ${countryName(country)} (from their IP address)` : "Location unknown"}>{flag(country) || <User className="size-4 text-muted-foreground" />}</span>
             {who.name ? <><span className="customer-name text-sm font-medium">{who.name}</span><span className="font-mono text-xs text-muted-foreground">{customerName(c.id)}</span></>
               : <span className="font-mono text-sm font-medium">{customerName(c.id)}</span>}
             <StatusPill tone={state.tone}>{state.label}</StatusPill>
@@ -263,7 +270,9 @@ function CustomerRow({ app, c }: { app: App; c: Customer }) {
           </span>
           <span className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
             {product && <Meta icon={plan ? Repeat : Package}>{product}</Meta>}
-            {store && <span className="inline-flex items-center gap-1"><StoreIcon store={store} />{RC_STORES[store] ?? store}</span>}
+            {store && <span className="inline-flex items-center gap-1"><StoreIcon store={store} />{RC_STORES[store] ?? store}
+              {bought.country && <span className="store-country" title={`${storeCountryLabel(bought.store)}: ${countryName(bought.country)}`}>· {flag(bought.country)} {bought.country.toUpperCase()}</span>}</span>}
+            {locale && <span className="device-language inline-flex items-center gap-1" title={`Device language: ${languageName(locale)}`}><Languages className="size-3.5 shrink-0" aria-hidden />{localeLanguage(locale)}</span>}
             {now.version && <Meta icon={Tag}>version {now.version}</Meta>}
             {state.note && <Meta icon={CalendarClock}>{state.note}</Meta>}
             {risk && <span className="at-risk inline-flex items-center gap-1 font-medium text-amber-700 dark:text-amber-300"><TriangleAlert className="size-3.5 shrink-0" />{risk.reason}{risk.monthly > 0 && ` · ${money(risk.monthly, "USD")}/month`}</span>}
@@ -286,12 +295,23 @@ function LinkNote({ links, app }: { links: CustomerLinks; app: App }) {
   return <Alert className="mb-4"><CircleHelp /><AlertDescription>{notes.map((n) => <p key={n}>{n}</p>)}</AlertDescription></Alert>
 }
 
+/** The three ways the overview can group customers by place. */
+const WHERE = {
+  location: { short: "Location", title: "Location", icon: MapPin, description: "Where they are, from their IP address" },
+  store: { short: "Store", title: "Store country", icon: ShoppingBag, description: "Where their store account is registered" },
+  language: { short: "Language", title: "Device language", icon: Languages, description: "The language set on their device" },
+} satisfies Record<string, { short: string; title: string; icon: LucideIcon; description: string }>
+
 function Overview({ list }: { list: Customer[] }) {
   const o = overview(list)
   const source = (c: Customer) => acquisition(c).source
-  const country = (c: Customer) => c.revenuecat?.country || ""
   const plan = (c: Customer) => currentPlan(c)?.product || c.revenuecat?.purchases?.[0]?.product || "No plan"
   const figure = (b: { customers: number; revenue: number }) => <>{plural(b.customers, "customer")} · {money(b.revenue, "USD")}</>
+  const [where, setWhere] = useState<keyof typeof WHERE>("location")
+  const buyers = list.filter((c) => storeCountry(c).country)
+  const whereRows = where === "language" ? breakdown(list, (c) => localeLanguage(deviceLocale(c))).map((b) => ({ key: b.label, label: b.label, value: b.customers, figure: figure(b) }))
+    : breakdown(where === "store" ? buyers : list, where === "store" ? (c) => storeCountry(c).country : locationCountry)
+      .map((b) => ({ key: b.label, label: b.label === "Unknown" || b.label === "Other" ? b.label : <>{flag(b.label)} {countryName(b.label)}</>, value: b.customers, figure: figure(b) }))
   return (
     <>
       <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
@@ -306,8 +326,11 @@ function Overview({ list }: { list: Customer[] }) {
         <Section title="Where they came from" icon={Route}>
           <RankedBars rows={breakdown(list, source).map((b) => ({ key: b.label, label: <span className="inline-flex items-center gap-1.5">{b.label === "Unknown" ? <CircleHelp className="size-3.5 text-muted-foreground" /> : b.label === "Organic" ? <Leaf className="size-3.5 text-muted-foreground" /> : <Megaphone className="size-3.5 text-muted-foreground" />}{b.label}</span>, value: b.customers, figure: figure(b) }))} />
         </Section>
-        <Section title="Countries" icon={Globe}>
-          <RankedBars rows={breakdown(list, country).map((b) => ({ key: b.label, label: b.label === "Unknown" || b.label === "Other" ? b.label : <>{flag(b.label)} {countryName(b.label)}</>, value: b.customers, figure: figure(b) }))} />
+        <Section title={WHERE[where].title} icon={WHERE[where].icon} description={where === "store" ? `${WHERE.store.description} · ${plural(buyers.length, "customer")} with a purchase or subscription` : WHERE[where].description}
+          action={<ToggleGroup type="single" variant="outline" size="sm" value={where} onValueChange={(v) => v && setWhere(v as keyof typeof WHERE)} aria-label="Group customers by">
+            {(Object.keys(WHERE) as (keyof typeof WHERE)[]).map((k) => <ToggleGroupItem key={k} value={k} aria-label={WHERE[k].title}>{WHERE[k].short}</ToggleGroupItem>)}
+          </ToggleGroup>}>
+          {where === "store" && !buyers.length ? <p className="text-sm text-muted-foreground">No one has a subscription or purchase yet.</p> : <RankedBars rows={whereRows} />}
         </Section>
         <Section title="Plans" icon={Package}>
           <RankedBars rows={breakdown(list, plan).map((b) => ({ key: b.label, label: <span className="inline-flex items-center gap-1.5">{b.label === "No plan" ? <CircleSlash className="size-3.5 text-muted-foreground" /> : /lifetime/i.test(b.label) ? <ShoppingBag className="size-3.5 text-muted-foreground" /> : <Repeat className="size-3.5 text-muted-foreground" />}{b.label}</span>, value: b.customers, figure: figure(b) }))} />
@@ -619,12 +642,15 @@ function TopActions({ c }: { c: Customer }) {
 
 function Device({ c }: { c: Customer }) {
   const p = c.posthog, rc = c.revenuecat, props = p?.properties ?? {}
-  const where = place(props.$geoip_city_name, props.$geoip_subdivision_1_name, props.$geoip_country_name || (rc?.country ? countryName(rc.country) : "")), now = usesNow(c)
+  const country = locationCountry(c), bought = storeCountry(c), locale = deviceLocale(c), now = usesNow(c)
+  const where = place(props.$geoip_city_name, props.$geoip_subdivision_1_name, props.$geoip_country_name || (country ? countryName(country) : ""))
   return (
     <Section title="Device and app" icon={MonitorSmartphone}>
       <Facts rows={[
-        ["Location", where ? <>{flag(props.$geoip_country_code || rc?.country || "")} {where}</> : "", MapPin],
+        ["Location", where ? <Hint tip={LOCATION_TIP}>{flag(country)} {where}</Hint> : "", MapPin],
         ["Time zone", props.$geoip_time_zone ?? "", Clock],
+        [storeCountryLabel(bought.store), bought.country ? <Hint tip={STORE_TIP}>{flag(bought.country)} {countryName(bought.country)}</Hint> : "", ShoppingBag],
+        ["Device language", locale ? <Hint tip={LANGUAGE_TIP}>{languageName(locale)}</Hint> : "", Languages],
         ["Last seen platform", <CustomerPlatformBadge platform={customerPlatform(c)} />, MonitorSmartphone],
         ["Device", deviceName(p?.device, p?.os), Smartphone],
         ["System", now.system, Cpu],
@@ -914,8 +940,8 @@ function CustomerPortrait({ app, id }: { app: App; id: string }) {
     return <>{back}<div aria-busy="true" className="space-y-3"><Skeleton className="h-16 rounded-lg" /><div className="grid grid-cols-2 gap-2 lg:grid-cols-6">{[0, 1, 2, 3, 4, 5].map((i) => <Skeleton key={i} className="h-20 rounded-lg" />)}</div><Skeleton className="h-64 rounded-lg" /></div></>
   }
   const { customer: c, events, links } = query.data
-  const state = customerState(c), p = c.posthog, rc = c.revenuecat, props = p?.properties ?? {}
-  const country = props.$geoip_country_code || rc?.country || "", city = props.$geoip_city_name || ""
+  const state = customerState(c), p = c.posthog, props = p?.properties ?? {}
+  const country = locationCountry(c), city = props.$geoip_city_name || "", bought = storeCountry(c), locale = deviceLocale(c)
   const since = firstSeen(c), seen = lastActive(c), issues = c.sentry?.issues ?? [], now = usesNow(c), who = contact(c)
   const crashes = issues.filter((i) => i.unhandled || i.level === "fatal").length
   const payments = events.filter((e) => e.usd > 0 && e.kind !== "refund").length
@@ -926,7 +952,7 @@ function CustomerPortrait({ app, id }: { app: App; id: string }) {
       <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-2xl leading-none">{flag(country) || <Users className="size-6 text-muted-foreground" />}</span>
+            <span className="text-2xl leading-none" title={country ? `Location: ${countryName(country)} (from their IP address)` : "Location unknown"}>{flag(country) || <Users className="size-6 text-muted-foreground" />}</span>
             {who.name ? <><h2 className="customer-name text-xl font-semibold">{who.name}</h2><span className="font-mono text-sm text-muted-foreground">{customerName(c.id)}</span></>
               : <h2 className="font-mono text-xl font-semibold">{customerName(c.id)}</h2>}
             <StatusPill tone={state.tone}>{state.label}</StatusPill>
@@ -934,9 +960,16 @@ function CustomerPortrait({ app, id }: { app: App; id: string }) {
             {state.note && <span className="text-sm text-muted-foreground">{state.note}</span>}
           </div>
           <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-sm text-muted-foreground">
-            {([[MapPin, place(city, country ? countryName(country) : "")], [Smartphone, deviceName(p?.device, p?.os)], [Cpu, now.system], [Tag, now.version && `version ${now.version}`]] as [LucideIcon, string][])
+            {([[Smartphone, deviceName(p?.device, p?.os)], [Cpu, now.system], [Tag, now.version && `version ${now.version}`]] as [LucideIcon, string][])
               .filter(([, text]) => text).map(([Icon, text]) => <Meta key={text} icon={Icon}>{text}</Meta>)}
           </p>
+          {(country || bought.country || locale) && (
+            <p className="customer-places mt-0.5 flex flex-wrap gap-x-4 gap-y-0.5 text-sm">
+              {country && <span title={LOCATION_TIP} className="inline-flex items-center gap-1"><MapPin className="size-3.5 shrink-0 text-muted-foreground" aria-hidden /><span className="text-muted-foreground">Location</span>{flag(country)} {place(city, countryName(country))}</span>}
+              {bought.country && <span title={STORE_TIP} className="inline-flex items-center gap-1"><StoreIcon store={bought.store} /><span className="text-muted-foreground">{storeCountryLabel(bought.store)}</span>{flag(bought.country)} {countryName(bought.country)}</span>}
+              {locale && <span title={LANGUAGE_TIP} className="inline-flex items-center gap-1"><Languages className="size-3.5 shrink-0 text-muted-foreground" aria-hidden /><span className="text-muted-foreground">Device language</span>{languageName(locale)}</span>}
+            </p>
+          )}
           {(who.email || who.phone) && (
             <p className="customer-contact mt-0.5 flex flex-wrap gap-x-3 text-sm">
               {who.email && <a href={`mailto:${who.email}`} className="inline-flex items-center gap-1 hover:underline"><Mail className="size-3.5 text-muted-foreground" />{who.email}</a>}

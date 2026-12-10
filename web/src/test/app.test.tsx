@@ -552,6 +552,19 @@ describe("apps", () => {
     const rows = () => [...document.querySelectorAll(".customer-item")].map((r) => r.textContent)
     expect(rows()).toHaveLength(2)
     expect(rows()[0]).toMatch(/#e2348a.*Subscriber.*Search Ads.*Yearly.*App Store.*\$39\.98/)
+    // The row's flag is where they are; the store's country and the device language are named apart.
+    const first = document.querySelector(".customer-item") as HTMLElement
+    expect(first.querySelector('[title^="Location: "]')).toHaveAttribute("title", "Location: United States (from their IP address)")
+    expect(first.querySelector(".store-country")).toHaveAttribute("title", "App Store country: United Kingdom")
+    expect(first.querySelector(".device-language")).toHaveTextContent("Ukrainian")
+    // The place breakdown switches between location, store country and device language.
+    const places = () => screen.getByRole("radio", { name: "Location" }).closest("section") as HTMLElement
+    expect(places()).toHaveTextContent(/Where they are, from their IP address/)
+    await user.click(screen.getByRole("radio", { name: "Store country" }))
+    expect(places()).toHaveTextContent(/Store country.*3 customers with a purchase or subscription.*United Kingdom/)
+    await user.click(screen.getByRole("radio", { name: "Device language" }))
+    expect(places()).toHaveTextContent(/Device language.*Ukrainian/)
+    await user.click(screen.getByRole("radio", { name: "Location" }))
     expect(rows()[1]).toMatch(/#111111.*Bought.*Pro Lifetime.*on .*\$6\.66/)
     await user.click(screen.getByRole("radio", { name: /Trials 1/ }))
     expect(rows()).toHaveLength(1); expect(rows()[0]).toMatch(/#bbbbbb.*In trial/)
@@ -563,7 +576,10 @@ describe("apps", () => {
     expect(location.hash).toContain("customer=%24RCAnonymousID%3A004264b7a623430aab5ad041d7e2348a")
     expect(calls.some((c) => c.path === `/api/customer?app=1&id=${encodeURIComponent(SUBSCRIBER)}`)).toBe(true)
     expect(portrait).toHaveTextContent(/#e2348a.*Subscriber.*renews/)
-    expect(portrait).toHaveTextContent(/Austin, United States.*iPhone15,4.*iOS 26\.5.*version 1\.11/)
+    expect(portrait).toHaveTextContent(/iPhone15,4.*iOS 26\.5.*version 1\.11/)
+    // Location (IP), store country and device language are told apart, each with its own label.
+    expect(portrait.querySelector(".customer-places")).toHaveTextContent(/Location🇺🇸 Austin, United States.*App Store country🇬🇧 United Kingdom.*Device languageUkrainian \(Ukraine\)/)
+    expect(within(portrait).getByRole("heading", { name: "Device and app" }).closest("section")).toHaveTextContent(/Location🇺🇸 Austin, United States.*App Store country🇬🇧 United Kingdom.*Device languageUkrainian \(Ukraine\)/)
     expect(within(portrait).getByRole("heading", { name: "Where they came from" }).closest("section")).toHaveTextContent(/Apple Search Ads.*Campaign.*Captions Bro US.*Keyword.*subtitles.*Tracking permission.*Not Determined/)
     expect(within(portrait).getByRole("heading", { name: "Plans and payments" }).closest("section")).toHaveTextContent(/\$39\.98 paid in 1 payment.*Yearly.*per year.*Active.*App Store/)
     const journey = document.querySelector(".journey") as HTMLElement
