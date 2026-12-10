@@ -561,7 +561,7 @@ describe("apps", () => {
     const places = () => screen.getByRole("radio", { name: "Location" }).closest("section") as HTMLElement
     expect(places()).toHaveTextContent(/Where they are, from their IP address/)
     await user.click(screen.getByRole("radio", { name: "Store country" }))
-    expect(places()).toHaveTextContent(/Store country.*3 customers with a purchase or subscription.*United Kingdom/)
+    expect(places()).toHaveTextContent(/Store country.*3 customers with a known one.*United Kingdom/)
     await user.click(screen.getByRole("radio", { name: "Device language" }))
     expect(places()).toHaveTextContent(/Device language.*Ukrainian/)
     await user.click(screen.getByRole("radio", { name: "Location" }))

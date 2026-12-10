@@ -1193,10 +1193,12 @@ def ph_people(key,project,owners):
  scope="FROM events WHERE person_id IN ("+pids+") AND timestamp >= now() - INTERVAL 180 DAY"
  text=lambda prop:"ifNull(toString(properties."+prop+"), '')"
  out={}
- # $locale is the device's language and region setting ("uk-UA"), which the PostHog SDKs send with every event.
- for c,first,last,events,days,sessions,versions,device,os_name,os_version,version,first_version,locale in q("SELECT "+who+", min(timestamp), max(timestamp), count(), uniq(toDate(timestamp)), uniq(properties.$session_id), arraySlice(groupUniqArray("+text('$app_version')+"), 1, 12), argMax("+text('$device_model')+", timestamp), argMax("+text('$os')+", timestamp), argMax("+text('$os_version')+", timestamp), argMax("+text('$app_version')+", timestamp), argMin("+text('$app_version')+", timestamp), argMax("+text('$locale')+", if("+text('$locale')+" = '', toDateTime(0), timestamp)) "+scope+" GROUP BY customer"):
+ # The device's language: $locale ("uk-UA") from the mobile SDKs, $browser_language from posthog-js. PostHog iOS SDKs before
+ # 4.0 put the app's own language in $locale (a bare "en" for an English-only app on a French phone), so those are skipped.
+ locale="if("+text('$lib')+" = 'posthog-ios' AND toInt64OrZero(splitByChar('.', "+text('$lib_version')+")[1]) < 4, '', coalesce(nullIf("+text('$locale')+", ''), nullIf("+text('$browser_language')+", ''), ''))"
+ for c,first,last,events,days,sessions,versions,device,os_name,os_version,version,first_version,locale in q("SELECT "+who+", min(timestamp), max(timestamp), count(), uniq(toDate(timestamp)), uniq(properties.$session_id), arraySlice(groupUniqArray("+text('$app_version')+"), 1, 12), argMax("+text('$device_model')+", timestamp), argMax("+text('$os')+", timestamp), argMax("+text('$os_version')+", timestamp), argMax("+text('$app_version')+", timestamp), argMin("+text('$app_version')+", timestamp), argMaxIf("+locale+", timestamp, "+locale+" != '') "+scope+" GROUP BY customer"):
   if c:out[c]={'persons':[p for p,o in persons.items() if o==c][:10],'firstSeen':epoch_ms(first),'lastSeen':epoch_ms(last),'events':events,'days':days,'sessions':sessions,'versions':[v[:40] for v in versions if v],
-               'device':device[:60],'os':os_name[:30],'osVersion':os_version[:30],'appVersion':version[:40],'firstVersion':first_version[:40],'locale':locale.replace('_','-')[:20],'properties':{},'daily':[],'top':[],'recent':[]}
+               'device':device[:60],'os':os_name[:30],'osVersion':os_version[:30],'appVersion':version[:40],'firstVersion':first_version[:40],'locale':locale.split('@')[0].split('.')[0].replace('_','-')[:20],'properties':{},'daily':[],'top':[],'recent':[]}
  for pid,props in q("SELECT toString(id), properties FROM persons WHERE id IN ("+pids+")"):
   props=json.loads(props) if isinstance(props,str) else props or {}
   if persons.get(pid) in out:out[persons[pid]]['properties'].update({str(k)[:80]:plain(v,200) for k,v in list(props.items())[:300] if not PRIVATE.match(str(k)) and v not in (None,'')})

@@ -407,7 +407,7 @@ class AppLogTest {
             val a = "\$RCAnonymousID:aaa"; val b = "\$RCAnonymousID:bbb"
             fun person(id: String, status: String, spent: Any, rc: JsonObject? = obj("country" to "US", "attributes" to obj("\$mediaSource" to "Apple Search Ads")), posthog: JsonObject? = null) =
                 obj("id" to id, "status" to status, "spent" to spent, "revenuecat" to rc, "posthog" to posthog, "sentry" to obj("issues" to listOf(obj("id" to "7812421530", "events" to 3)), "days" to listOf(listOf("2026-11-10", "7812421530", 3))))
-            val activity = obj("events" to 120, "daily" to listOf(listOf("2026-11-10", 120, 3)), "top" to listOf(listOf("export_started", 9, now)), "recent" to listOf(listOf(now, "export_started", "s1", "1.11", "Export", obj())), "properties" to obj("is_pro" to "true", "asa_attributed" to "true", "\$os" to "iOS"),
+            val activity = obj("events" to 120, "daily" to listOf(listOf("2026-11-10", 120, 3)), "top" to listOf(listOf("export_started", 9, now)), "recent" to listOf(listOf(now, "export_started", "s1", "1.11", "Export", obj())), "properties" to obj("is_pro" to "true", "asa_attributed" to "true", "\$os" to "iOS", "\$geoip_country_code" to "PL"),
                 "sessionUsage" to obj("totalMs" to 180_000, "count" to 2, "longestMs" to 120_000), "sessionDurations" to obj("s1" to 120_000))
             db.setting("import_portraits_at", "1")
             assertEquals(2, log.importPortraits(obj("app" to id, "project" to "projf6cc2c24", "links" to obj("posthog" to 483956, "posthogMatched" to 1, "sentry" to 2, "sentryMatched" to 2, "secret" to 5), "all" to listOf(a, b),
@@ -420,7 +420,7 @@ class AppLogTest {
             val first = list["customers"]!!.jsonArray.first().jsonObject
             // The list leaves out the event trail, person properties, top events and daily errors.
             assertEquals(setOf("events", "daily", "properties"), first["posthog"]!!.jsonObject.keys); assertEquals(setOf("issues"), first["sentry"]!!.jsonObject.keys)
-            assertEquals(setOf("asa_attributed", "\$os"), first["posthog"]!!.jsonObject["properties"]!!.jsonObject.keys, "only attribution properties and the OS fallback")
+            assertEquals(setOf("asa_attributed", "\$os", "\$geoip_country_code"), first["posthog"]!!.jsonObject["properties"]!!.jsonObject.keys, "only attribution properties, the OS fallback and the IP country")
             assertEquals("Apple Search Ads", first["revenuecat"]!!.jsonObject["attributes"]!!.jsonObject.str("\$mediaSource"))
             assertEquals(JsonNull, list["customers"]!!.jsonArray[1].jsonObject["posthog"])
             log.importCustomers(obj("app" to id, "project" to "projf6cc2c24", "events" to listOf(obj("key" to "txn:s:1", "kind" to "new", "at" to now - 1_000, "customer" to a, "usd" to 19.99))))

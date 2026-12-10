@@ -163,16 +163,18 @@ export function usesNow(c: Customer): { version: string; system: string } {
 export function locationCountry(c: Customer) {
   return c.posthog?.properties?.$geoip_country_code || c.revenuecat?.country || ""
 }
-/** The store country of their current plan, else of their latest subscription or purchase, with that store; empty when they never bought. */
+/** The store country of their plan that gives access, else of their newest subscription or purchase, with that store; empty when none says. */
 export function storeCountry(c: Customer): { country: string; store: string } {
-  const rc = c.revenuecat
-  const hit = [currentPlan(c), ...(rc?.subscriptions ?? []), ...(rc?.purchases ?? [])].find((x) => x?.country)
-  return { country: hit?.country ?? "", store: hit?.store ?? "" }
+  const plan = currentPlan(c), rc = c.revenuecat
+  const newest = plan?.access && plan.country ? plan
+    : [...(rc?.subscriptions ?? []).map((s) => ({ at: s.startsAt, x: s })), ...(rc?.purchases ?? []).map((p) => ({ at: p.at, x: p }))]
+      .filter((d) => d.x.country).sort((a, b) => Number(b.at) - Number(a.at))[0]?.x
+  return { country: newest?.country ?? "", store: newest?.store ?? "" }
 }
 /** Their device's language setting ("uk-UA"), from the PostHog events; empty when unknown. */
 export const deviceLocale = (c: Customer) => c.posthog?.locale ?? ""
 /** "Ukrainian" for uk-UA: the language alone, so en-US and en-GB count as one. */
-export const localeLanguage = (locale: string) => locale ? languageName(locale.split(/[-_]/)[0]) : ""
+export const localeLanguage = (locale: string) => locale ? languageName(locale.split("-")[0]) : ""
 /** Who the customer is, when the app told RevenueCat: their name, email and phone (empty when it didn't). */
 export function contact(c: Customer): { name: string; email: string; phone: string } {
   const a = c.revenuecat?.attributes ?? {}
@@ -446,14 +448,14 @@ function textOf(c: Customer) {
   let text = searchText.get(c)
   if (text === undefined) {
     const who = contact(c), rc = c.revenuecat, version = usesNow(c).version, locale = deviceLocale(c)
-    const countries = [...new Set([locationCountry(c), storeCountry(c).country].filter(Boolean))]
+    const countries = [...new Set([locationCountry(c), rc?.country, storeCountry(c).country].filter((x): x is string => !!x))]
     text = [c.id, customerName(c.id), who.name, who.email, ...countries.flatMap((x) => [x, countryName(x)]), locale && `${locale} ${languageName(locale)}`,
       ...(rc?.subscriptions ?? []).map((s) => s.product), ...(rc?.purchases ?? []).map((p) => p.product), version && `version ${version}`].join("\n").toLowerCase()
     searchText.set(c, text)
   }
   return text
 }
-/** Whether a customer answers a search: every word is in their ID (full or short), name, email, location or store country (code or name), device language, plan or app version. */
+/** Whether a customer answers a search: every word is in their ID (full or short), name, email, location, last seen or store country (code or name), device language, plan or app version. */
 export function matchesSearch(c: Customer, query: string) {
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
   if (!words.length) return true

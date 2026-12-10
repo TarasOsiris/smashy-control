@@ -30,5 +30,6 @@ let regions: Intl.DisplayNames | undefined
 export function languageName(code: string | null | undefined) {
   const c = String(code ?? "").trim().replace("_", "-")
   if (!c) return ""
-  try { return new Intl.DisplayNames(["en"], { type: "language" }).of(c) ?? c } catch { return c }
+  try { return (languages ??= new Intl.DisplayNames(["en"], { type: "language" })).of(c) ?? c } catch { return c }
 }
+let languages: Intl.DisplayNames | undefined

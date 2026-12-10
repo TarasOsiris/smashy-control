@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { accessEnds, acquisition, utcDay, activitySeries, atRisk, matchesSearch, sortCustomers, breakdown, contact, customerPlatform, normalizePlatform, customerState, readAnalysis, eventLabel, firstSeen, journey, overview, place, usesNow, sentryCustomerLink, sentryIssueLink, sessionsOf, type Customer, type RecentEvent } from "@/lib/customers"
+import { accessEnds, locationCountry, storeCountry, deviceLocale, localeLanguage, acquisition, utcDay, activitySeries, atRisk, matchesSearch, sortCustomers, breakdown, contact, customerPlatform, normalizePlatform, customerState, readAnalysis, eventLabel, firstSeen, journey, overview, place, usesNow, sentryCustomerLink, sentryIssueLink, sessionsOf, type Customer, type RecentEvent } from "@/lib/customers"
 import type { CustomerEvent } from "@/lib/applog"
 
 const D = 86400000, NOW = Date.UTC(2026, 10, 14, 15)
@@ -211,5 +211,20 @@ describe("sorting and finding customers", () => {
     const c = customer({ id: "$RCAnonymousID:00000000000000000000000000e2348a" }, { country: "DE", attributes: { $displayName: "Olena K", $email: "olena@example.com" } })
     for (const q of ["e2348a", "#e2348a", "olena", "EXAMPLE.com", "germany", "de yearly", "  "]) expect(matchesSearch(c, q)).toBe(true)
     for (const q of ["france", "olena monthly"]) expect(matchesSearch(c, q)).toBe(false)
+  })
+})
+
+describe("where a customer is from", () => {
+  it("tells location, store country and device language apart", () => {
+    const c = customer({ posthog: { firstSeen: NOW, lastSeen: NOW, events: 1, days: 1, sessions: 1, locale: "uk-UA", properties: { $geoip_country_code: "PL" } } }, { country: "US", subscriptions: [sub({ country: "GB" })] })
+    expect([locationCountry(c), storeCountry(c), deviceLocale(c), localeLanguage(deviceLocale(c))]).toEqual(["PL", { country: "GB", store: "app_store" }, "uk-UA", "Ukrainian"])
+    expect(locationCountry(customer({}, { country: "US" }))).toBe("US")
+  })
+  it("takes the store country of the plan that gives access, else the newest subscription or purchase", () => {
+    const old = sub({ access: false, status: "expired", country: "US", startsAt: NOW - 400 * D })
+    const lifetime = { product: "Pro Lifetime", store: "play_store", at: NOW - 10 * D, usd: 7, status: "owned", country: "DE", offering: "" }
+    expect(storeCountry(customer({}, { subscriptions: [old], purchases: [lifetime] }))).toEqual({ country: "DE", store: "play_store" })
+    expect(storeCountry(customer({}, { subscriptions: [sub({ country: "GB", startsAt: NOW - 500 * D }), old], purchases: [lifetime] }))).toEqual({ country: "GB", store: "app_store" })
+    expect(storeCountry(customer({}, { subscriptions: [], purchases: [] }))).toEqual({ country: "", store: "" })
   })
 })
