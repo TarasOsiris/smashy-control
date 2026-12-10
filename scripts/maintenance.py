@@ -1306,7 +1306,7 @@ def portraits(state,now=None):
  cache=json.loads(PORTRAITS.read_text()) if PORTRAITS.exists() else {}
  ph_key=POSTHOG_KEY.read_text().strip() if POSTHOG_KEY.exists() else None
  se_key=SENTRY_KEY.read_text().strip() if SENTRY_KEY.exists() else None
- se_projects=None;failed=[]
+ se_projects=None;failed=set()
  for app in json.loads(cli('--app-stores'))['apps']:
   slug=app.get('slug','');path=RC_KEYS/('revenuecat-'+slug+'.secret');project=state.get('rc_projects',{}).get(slug)
   known=(state.get('rc_customers',{}).get(slug) or {}).get('customers') or {}
@@ -1319,8 +1319,7 @@ def portraits(state,now=None):
    chosen={c:v for c,v in known.items() if CUSTOMER_ID.fullmatch(c)}
    all_ids=set(directory)|set(chosen)
    if len(all_ids)>PORTRAIT_LIMIT:raise ValueError('Customer directory exceeds portrait limit')
-   details=cache.setdefault(slug,{})
-   for c in [c for c in details if c not in all_ids]:del details[c]
+   details={c:v for c,v in cache.get(slug,{}).items() if c in all_ids}
    for c in directory:
     if c not in chosen and c in details:chosen[c]=rc_portrait_state(details[c]['detail'])
    products=entitlements=None
@@ -1351,18 +1350,25 @@ def portraits(state,now=None):
    for c in activity:
     for alias in ((details.get(c) or {}).get('detail') or {}).get('aliases',[]):
      if CUSTOMER_ID.fullmatch(alias):owners.setdefault(alias,c)
-   links={'posthog':0,'posthogMatched':0,'sentry':0,'sentryMatched':0,'discovered':len(all_ids),'pending':len(all_ids-set(chosen))};ph={};se={}
+   links={'discovered':len(all_ids),'pending':len(all_ids-set(chosen))};ph={};se={}
    ph_project=(state.get('ph_projects') or {}).get(slug)
-   if ph_key and ph_project:
-    # Keep per-query result caps from cutting off free users' trails as the directory grows.
-    ids=activity;names=ph_custom_properties(ph_key,ph_project)
-    for start in range(0,len(ids),50):
-     batch=set(ids[start:start+50]);ph.update(ph_people(ph_key,ph_project,{alias:c for alias,c in owners.items() if c in batch},names))
-    links.update(posthog=ph_project,posthogMatched=len(ph))
-   if se_key and app.get('sentry'):
-    if se_projects is None:se_projects={p['slug']:p for p in sentry_get(se_key,'/organizations/'+SENTRY_ORG+'/projects/')}
-    linked=[se_projects[s] for s in app['sentry'] if s in se_projects]
-    se=sentry_people(se_key,linked,owners);links.update(sentry=len(linked),sentryMatched=len(se))
+   try:
+    if ph_key and ph_project:
+     # Keep per-query result caps from cutting off free users' trails as the directory grows.
+     names=ph_custom_properties(ph_key,ph_project)
+     for start in range(0,len(activity),50):
+      batch=set(activity[start:start+50]);ph.update(ph_people(ph_key,ph_project,{alias:c for alias,c in owners.items() if c in batch},names))
+    linked=[]
+    if se_key and app.get('sentry'):
+     if se_projects is None:se_projects={p['slug']:p for p in sentry_get(se_key,'/organizations/'+SENTRY_ORG+'/projects/')}
+     linked=[se_projects[s] for s in app['sentry'] if s in se_projects]
+     se=sentry_people(se_key,linked,owners)
+   except (http.client.HTTPException,ValueError,KeyError,IndexError,TypeError,AttributeError,OSError):
+    # Publish billing changes and keep the last successful enrichment for the next retry.
+    failed.add(slug)
+    activity=[]
+   else:
+    links.update(posthog=(ph_project or 0) if ph_key else 0,posthogMatched=len(ph),sentry=len(linked),sentryMatched=len(se))
    updated=set(activity)|set(changed)|set(new)|set(stale[:RC_DETAIL_BATCH])
    people=[{'id':c,'status':status,'spent':spent,'revenuecat':(details.get(c) or {}).get('detail'),
             **({'posthog':ph.get(c)} if c in activity and ph_key and ph_project else {}),
@@ -1370,9 +1376,11 @@ def portraits(state,now=None):
    for start in range(0,max(1,len(people)),20):cli('--portraits-import',data=json.dumps({'app':app['id'],'project':project,'links':links,'all':sorted(all_ids),'customers':people[start:start+20]}))
    for c in activity:
     if c in details:details[c]['activityAt']=now
-  except (urllib.error.URLError,ValueError,KeyError,IndexError,TypeError,AttributeError,OSError,subprocess.CalledProcessError):failed.append(slug)
+   # A failed write must leave these details eligible for publication on the next run.
+   cache[slug]=details
+  except (urllib.error.URLError,ValueError,KeyError,IndexError,TypeError,AttributeError,OSError,subprocess.CalledProcessError):failed.add(slug)
  temp=STATE/'portraits.tmp';temp.write_text(json.dumps(cache));temp.chmod(0o600);temp.replace(PORTRAITS)
- if failed:raise RuntimeError('Customer portrait import failed for '+', '.join(failed))
+ if failed:raise RuntimeError('Customer portrait import failed for '+', '.join(sorted(failed)))
 # AI analyses: the panel queues them and builds the prompt; Codex writes them with this account's ChatGPT login. It gets no tools
 # (no shell, web, apps or plugins), no user config or MCP servers, and a read-only sandbox: it only reads the prompt and answers.
 CODEX_TIMEOUT=600

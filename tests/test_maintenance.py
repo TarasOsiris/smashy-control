@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -490,7 +491,7 @@ class PortraitImportTest(unittest.TestCase):
         if path.endswith('/entitlements?limit=100'):return [{'id':'entl1','display_name':'Pro'}]
         if '/attributes' in path:return [{'name':'$email','value':'person@example.com'},{'name':'$idfa','value':'AAAA'},{'name':'$mediaSource','value':'Apple Search Ads'},{'name':'$campaign','value':'Captions Bro Ukraine'},{'name':'$displayName','value':'Some One'},{'name':'$attConsentStatus','value':'denied'}]
         if '/aliases' in path:return [{'id':self.A},{'id':self.OLD}] if '%3Aaaa' in path else []
-        if '/subscriptions' in path:return [{'id':'sub1','environment':'production','product_id':'prod1','store':'app_store','status':'active','auto_renewal_status':'will_renew','starts_at':1793000000000,'current_period_starts_at':1793000000000,'current_period_ends_at':1824536000000,'ends_at':1824536000000,'gives_access':True,'total_revenue_in_usd':{'gross':19.99},'country':'UA','presented_offering_id':'ofrng1'},
+        if '/subscriptions' in path:return [{'id':'sub1','environment':'production','product_id':'prod1','store':'app_store','status':'active','auto_renewal_status':'will_renew','starts_at':1793000000000,'current_period_starts_at':1793000000000,'current_period_ends_at':1824536000000,'ends_at':1824536000000,'gives_access':True,'total_revenue_in_usd':{'gross':getattr(self,'subscription_revenue',19.99)},'country':'UA','presented_offering_id':'ofrng1'},
                                             {'id':'sub2','environment':'sandbox','product_id':'prod1'}] if '%3Aaaa' in path else []
         if '/purchases' in path:return []
         raise AssertionError(path)
@@ -526,11 +527,13 @@ class PortraitImportTest(unittest.TestCase):
         row=lambda user,tag,day,n:{'user.id':user,'tags[rc_user_id]':tag,'issue.id':'77','issue':'CAPTIONS-BRO-3','title':'WatchdogTermination','level':'fatal','error.handled':'0','release':'com.smashyapps.captionsbro@1.11+5',
                                     'timestamp.to_day':day+'T00:00:00+00:00','count()':n,'min(timestamp)':day+'T10:00:00+00:00','max(timestamp)':day+'T11:00:00+00:00'}
         return [row(getattr(self,'ph_customer',self.A),'','2026-11-12',2),row('install-1',self.OLD,'2026-11-13',1),row('someone-else','','2026-11-13',9)]
-    def run_import(self,state,now,known=None):
+    def run_import(self,state,now,known=None,expect_failure=False,reject_import=False):
         sent=[];self.rc_reads=[];self.sql=[]
         def cli(*args,data=None):
             if args==('--app-stores',):return json.dumps({'apps':[{'id':1,'slug':'captions-bro','sentry':['captions-bro']},{'id':2,'slug':'no-key','sentry':[]}]})
-            self.assertEqual(args,('--portraits-import',));sent.append(json.loads(data));return ''
+            self.assertEqual(args,('--portraits-import',))
+            if reject_import:raise subprocess.CalledProcessError(1,args)
+            sent.append(json.loads(data));return ''
         with tempfile.TemporaryDirectory() as directory:
             d=Path(directory)
             (d/'revenuecat-captions-bro.secret').write_text('sk_test\n');(d/'posthog.secret').write_text('phx_test\n');(d/'sentry.secret').write_text('sentry_test\n')
@@ -539,7 +542,9 @@ class PortraitImportTest(unittest.TestCase):
                  patch.object(maintenance,'cli',side_effect=cli),patch.object(maintenance,'rc_get',side_effect=self.rc_get),patch.object(maintenance,'rc_list',side_effect=self.rc_list),patch.object(maintenance.time,'sleep'), \
                  patch.object(maintenance,'rc_products',return_value={'prod1':{'name':'Captions Bro Yearly','period':'year','store_id':'x','one_time':False,'priceUsd':24.99}}),patch.object(maintenance,'ph_query',side_effect=self.ph_query),patch.object(maintenance,'ph_custom_properties',return_value=['app_build','format','request_id','reason','email']), \
                  patch.object(maintenance,'sentry_get',return_value=[{'id':'31','slug':'captions-bro','platform':'apple-ios'}]),patch.object(maintenance,'sentry_pages',side_effect=self.sentry_pages):
-                maintenance.portraits(state,now=now)
+                if expect_failure:
+                    with self.assertRaisesRegex(RuntimeError,'captions-bro'):maintenance.portraits(state,now=now)
+                else:maintenance.portraits(state,now=now)
                 cache=json.loads((d/'portraits.json').read_text());mode=(d/'portraits.json').stat().st_mode&0o777
         return sent,cache,mode
 
@@ -611,6 +616,46 @@ class PortraitImportTest(unittest.TestCase):
         for entry in cache['captions-bro'].values():entry.pop('v')
         self.run_import(state,now=1794550000+8*3600,known=cache)
         self.assertEqual(sorted(self.rc_reads),['/projects/projf6cc2c24/customers/%24RCAnonymousID%3Aaaa','/projects/projf6cc2c24/customers/%24RCAnonymousID%3Abbb'])
+
+    def test_renewal_revenue_is_published_when_activity_enrichment_fails(self):
+        now=1794550000
+        self.subscription_revenue=3.99
+        customers={self.A:['active',3.99],self.B:['expired',0]}
+        state={'rc_projects':{'captions-bro':'projf6cc2c24'},'ph_projects':{'captions-bro':483956},
+               'rc_customers':{'captions-bro':{'customers':customers}}}
+        with patch.object(maintenance,'PORTRAIT_ACTIVITY_BATCH',1):
+            _,cache,_=self.run_import(state,now)
+            customers[self.A]=['active',7.98];self.subscription_revenue=7.98
+            with patch.object(self,'ph_query',side_effect=urllib.error.URLError('PostHog unavailable')):
+                sent,new_cache,_=self.run_import(state,now+3601,cache,expect_failure=True)
+            self.assertEqual([c['id'] for c in sent[0]['customers']],[self.A])
+            customer=sent[0]['customers'][0]
+            self.assertEqual((customer['spent'],customer['revenuecat']['subscriptions'][0]['usd']),(7.98,7.98))
+            self.assertNotIn('posthog',customer)
+            self.assertNotIn('sentry',customer)
+            self.assertNotIn('posthog',sent[0]['links'])
+            self.assertNotIn('sentry',sent[0]['links'])
+            self.assertEqual(new_cache['captions-bro'][self.A]['sig'],['active',7.98])
+            self.assertEqual(new_cache['captions-bro'][self.B]['activityAt'],0)
+            self.ph_customer=self.B
+            sent,_,_=self.run_import(state,now+7202,new_cache)
+            self.assertEqual([c['id'] for c in sent[0]['customers']],[self.B])
+            self.assertIn('posthog',sent[0]['customers'][0])
+
+    def test_renewal_revenue_is_retried_when_the_panel_rejects_the_import(self):
+        now=1794550000
+        self.subscription_revenue=3.99
+        customers={self.A:['active',3.99]}
+        state={'rc_projects':{'captions-bro':'projf6cc2c24'},'rc_customers':{'captions-bro':{'customers':customers}}}
+        _,cache,_=self.run_import(state,now)
+        customers[self.A]=['active',7.98];self.subscription_revenue=7.98
+        sent,failed_cache,_=self.run_import(state,now+3601,cache,expect_failure=True,reject_import=True)
+        self.assertEqual(sent,[])
+        self.assertEqual(failed_cache,cache)
+        with patch.object(maintenance,'PORTRAIT_ACTIVITY_BATCH',0):
+            sent,_,_=self.run_import(state,now+7202,failed_cache)
+        customer=sent[0]['customers'][0]
+        self.assertEqual((customer['id'],customer['spent'],customer['revenuecat']['subscriptions'][0]['usd']),(self.A,7.98,7.98))
 
     def test_free_users_are_imported_even_when_the_app_has_no_billing_customers(self):
         self.directory=[{'id':self.B,'last_seen_at':1794500000000}];self.ph_customer=self.B
