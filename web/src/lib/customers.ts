@@ -8,6 +8,7 @@ import { isFailure, sqlLink } from "./health"
  * Customer portraits: what RevenueCat, PostHog and Sentry know about each RevenueCat customer, including free users,
  * linked by RevenueCat ID. The host collects them hourly; PostHog covers 180 days and Sentry 90.
  */
+/** `priceUsd` is the catalog price per period; `usd` is everything the subscription has brought in, not its price. */
 export type RcSubscription = { priceUsd?: number | null; ownership?: string; product: string; period: string; store: string; status: string; autoRenew: string; startsAt: number; periodStartsAt: number; periodEndsAt: number; endsAt: number; access: boolean; usd: number; country: string; offering: string }
 export type RcPurchase = { product: string; store: string; at: number; usd: number; status: string; country: string; offering: string }
 export type RcDetail = {
@@ -222,9 +223,17 @@ export function riskReasons(list: Customer[]): RiskReason[] {
   return [...map.values()].sort((a, b) => b.customers - a.customers || b.monthly - a.monthly)
 }
 const MONTHS: Record<string, number> = { week: 12 / 52, month: 1, "2 months": 2, "3 months": 3, "6 months": 6, year: 12 }
-/** A subscription's price per month: a yearly $39.98 plan is worth $3.33 a month. */
-/** Its catalog price a month; `usd` is everything the subscription has brought in, so it is only the fallback. */
-export function monthlyValue(plan: RcSubscription) { return (Number(plan.priceUsd) || Number(plan.usd) || 0) / (MONTHS[plan.period] ?? 1) }
+/**
+ * A subscription's price per month: a yearly $39.98 plan is worth $3.33 a month. Without a USD catalog price, `usd` (all it
+ * has brought in) is split over the periods it ran. A Family Sharing member pays nothing themselves.
+ */
+export function monthlyValue(plan: RcSubscription) {
+  if (plan.ownership === "family_shared") return 0
+  const months = MONTHS[plan.period] ?? 1
+  if (Number(plan.priceUsd) > 0) return Number(plan.priceUsd) / months
+  const periods = plan.startsAt > 0 ? Math.max(1, Math.round((planEnds(plan) - plan.startsAt) / (months * 30.44 * DAY))) : 1
+  return (Number(plan.usd) || 0) / periods / months
+}
 
 /** Paying now: subscribed (even if cancelled but still running), in a billing retry or bought for good. */
 export const isPaying = (c: Customer) => c.spent > 0 && c.status !== "expired"

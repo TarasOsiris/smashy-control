@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { accessEnds, locationCountry, storeCountry, deviceLocale, localeLanguage, acquisition, utcDay, activitySeries, atRisk, matchesSearch, sortCustomers, breakdown, contact, customerPlatform, normalizePlatform, customerState, readAnalysis, eventLabel, firstSeen, journey, overview, place, usesNow, sentryCustomerLink, sentryIssueLink, sessionsOf, type Customer, type RecentEvent } from "@/lib/customers"
+import { accessEnds, locationCountry, storeCountry, deviceLocale, localeLanguage, acquisition, utcDay, activitySeries, atRisk, monthlyValue, matchesSearch, sortCustomers, breakdown, contact, customerPlatform, normalizePlatform, customerState, readAnalysis, eventLabel, firstSeen, journey, overview, place, usesNow, sentryCustomerLink, sentryIssueLink, sessionsOf, type Customer, type RecentEvent } from "@/lib/customers"
 import type { CustomerEvent } from "@/lib/applog"
 
 const D = 86400000, NOW = Date.UTC(2026, 10, 14, 15)
@@ -7,6 +7,19 @@ const sub = (extra: Record<string, unknown> = {}) => ({ product: "Yearly", perio
 function customer(extra: Partial<Customer> = {}, rc: Record<string, unknown> = {}): Customer {
   return { id: "$RCAnonymousID:abc", status: "active", spent: 20, updated: NOW, posthog: null, sentry: null, revenuecat: { firstSeen: NOW - 40 * D, lastSeen: NOW - D, appVersion: "1.0", country: "US", platform: "iOS", platformVersion: "", entitlements: [], attributes: {}, aliases: [], subscriptions: [sub()], purchases: [], experiment: null, ...rc }, ...extra }
 }
+
+describe("plan value a month", () => {
+  it("uses the catalog price, not everything the plan has earned", () => {
+    const plan = (extra: Record<string, unknown>) => ({ ...sub(), period: "year", usd: 119.97, ...extra }) as Parameters<typeof monthlyValue>[0]
+    expect(monthlyValue(plan({ priceUsd: 39.99 }))).toBeCloseTo(3.33, 2)
+    // Without a USD price in the catalog, what it brought in stands in.
+    expect(monthlyValue(plan({ priceUsd: null }))).toBeCloseTo(10, 2)
+    // ... split over the years it ran: three yearly payments are $40 a year.
+    expect(monthlyValue(plan({ priceUsd: null, startsAt: NOW - 1090 * D, periodEndsAt: NOW + 5 * D }))).toBeCloseTo(3.33, 2)
+    // A Family Sharing member pays nothing themselves.
+    expect(monthlyValue(plan({ priceUsd: 39.99, ownership: "family_shared" }))).toBe(0)
+  })
+})
 
 describe("customer state", () => {
   it("names what the customer is now and what happens next", () => {

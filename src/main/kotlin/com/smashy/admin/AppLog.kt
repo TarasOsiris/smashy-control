@@ -682,7 +682,7 @@ class AppLog(private val db: Store, seedApps: Boolean = false) {
                 p.str("autoRenew") == "will_renew" && p.str("status") in setOf("active", "trialing")
             val lastCharge = if (charge && p.str("status") != "trialing") paid[Triple(c.str("id"), p.str("product"), p.str("store"))]
                 ?.firstOrNull { it.str("period") == p.str("period") }?.num("usd") else null
-            val catalogPrice = (p["priceUsd"] as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() && it > 0 && it <= 1_000_000 }
+            val catalogPrice = Portrait.catalogPrice(p)
             val country = p.str("country").ifBlank { c.child("revenuecat")?.str("country").orEmpty() }
             val regionalPrice = regionalPrices[listOf(p.str("product"), p.str("store"), p.str("period"), country)]?.firstOrNull()?.num("usd")
             val amount = if (charge) lastCharge ?: catalogPrice ?: regionalPrice else null

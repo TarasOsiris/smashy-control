@@ -260,12 +260,14 @@ describe("apps", () => {
     expect(row).toHaveTextContent("Shared access")
     expect(row).not.toHaveTextContent("Trial started")
     cleanup()
-    const subscription = { ...(detail.customer.revenuecat as RcDetail).subscriptions[0], ownership: "family_shared" }
+    const subscription = { ...(detail.customer.revenuecat as RcDetail).subscriptions[0], ownership: "family_shared", priceUsd: 49.99 }
     mockApi((path) => path.startsWith("/api/customer?") ? { ...detail, customer: { ...detail.customer, revenuecat: { ...detail.customer.revenuecat, subscriptions: [subscription] } } } : standard(path))
     await renderApp("#apps?app=captions-bro&tab=customers&customer=" + encodeURIComponent(detail.customer.id))
     const plans = (await screen.findByRole("heading", { name: "Plans and payments" })).closest("section")!
     expect(plans).toHaveTextContent("Family Sharing")
     expect(plans).toHaveTextContent("access until")
+    // The catalog price and what the subscription brought in are told apart.
+    expect(plans).toHaveTextContent(/\$49\.99 per year.*\$39\.98 total/)
   })
 
   it("groups each day's billing events newest first with explicit refunds and free trials", async () => {
@@ -583,7 +585,7 @@ describe("apps", () => {
     expect(portrait.querySelector(".customer-places")).toHaveTextContent(/Location🇺🇸 Austin, United States.*App Store country🇬🇧 United Kingdom.*Device languageUkrainian \(Ukraine\)/)
     expect(within(portrait).getByRole("heading", { name: "Device and app" }).closest("section")).toHaveTextContent(/Location🇺🇸 Austin, United States.*App Store country🇬🇧 United Kingdom.*Device languageUkrainian \(Ukraine\)/)
     expect(within(portrait).getByRole("heading", { name: "Where they came from" }).closest("section")).toHaveTextContent(/Apple Search Ads.*Campaign.*Captions Bro US.*Keyword.*subtitles.*Tracking permission.*Not Determined/)
-    expect(within(portrait).getByRole("heading", { name: "Plans and payments" }).closest("section")).toHaveTextContent(/\$39\.98 total revenue from 1 payment.*Yearly.*per year.*\$39\.98total.*Active.*App Store.*Total revenue.*before store fees.*\$39\.98/)
+    expect(within(portrait).getByRole("heading", { name: "Plans and payments" }).closest("section")).toHaveTextContent(/\$39\.98 total revenue from 1 payment.*Yearly.*per year.*\$39\.98 total.*Active.*App Store.*Total revenue.*before store fees.*\$39\.98/)
     const journey = document.querySelector(".journey") as HTMLElement
     expect(journey).toHaveTextContent(/Used the app for 2\.5 min.*4 events.*1\.11.*2 failures.*Editor → Export.*Export started.*Export failed ×2/)
     expect(journey).toHaveTextContent(/WatchdogTermination.*Crash.*2 times/)

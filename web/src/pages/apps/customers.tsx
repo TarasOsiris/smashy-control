@@ -6,10 +6,10 @@ import {
   Phone, RefreshCw, Repeat, Route, Search, ShieldCheck, ShoppingBag, SlidersHorizontal, Smartphone, Sparkles, Tag, TrendingUp, TriangleAlert, User, UserMinus, Users, UserX, X, type LucideIcon,
 } from "lucide-react"
 import { api, ApiError } from "@/lib/api"
-import { customerName, customerUrl, PAYMENT_KINDS, productName, type App, type CustomerEvent } from "@/lib/applog"
+import { customerName, customerUrl, PAYMENT_KINDS, paymentCount, productName, type App, type CustomerEvent } from "@/lib/applog"
 import {
   acquisition, activitySeries, breakdown, currentPlan, customerState, deviceName, eventLabel, firstSeen, isPaying, journey, lastActive, overview, CUSTOMER_PLATFORMS, customerPlatform, normalizePlatform, type CustomerPlatform, posthogCustomerLink, sentryCustomerLink, sentryIssueLink, shortDate, utcDay,
-  type Customer, type CustomerIssue, CUSTOMER_SORTS, type CustomerSort, matchesSearch, sortCustomers, sortName, sortsUp, riskReasons, RISK_REASONS, type CustomerLinks, type JourneyItem, type Session, atRisk, contact, grantEnds, isGrant, place, readAnalysis, usesNow, locationCountry, storeCountry, deviceLocale, localeLanguage, type AnalysisAction, type AnalysisSection, type CustomerAnalysis, type Finding, type FindingTone } from "@/lib/customers"
+  type Customer, type CustomerIssue, type RcSubscription, CUSTOMER_SORTS, type CustomerSort, matchesSearch, sortCustomers, sortName, sortsUp, riskReasons, RISK_REASONS, type CustomerLinks, type JourneyItem, type Session, atRisk, contact, grantEnds, isGrant, place, readAnalysis, usesNow, locationCountry, storeCountry, deviceLocale, localeLanguage, type AnalysisAction, type AnalysisSection, type CustomerAnalysis, type Finding, type FindingTone } from "@/lib/customers"
 import { clock, dateTime, dayLabel, money, number, plural, relative, time } from "@/lib/format"
 import { AdsSection } from "./reviews"
 import { FunnelSection } from "./funnel"
@@ -562,15 +562,18 @@ function Acquisition({ c }: { c: Customer }) {
   )
 }
 
+/** A plan's USD catalog price, 0 when the catalog has none. */
+const price = (s: RcSubscription) => Number(s.priceUsd) || 0
+
 /** What one subscription or purchase has brought in so far, labelled so it isn't read as the price. */
 function RevenueFigure({ usd, what }: { usd: number; what: string }) {
-  return <span className="ml-auto text-right tabular-nums" title={`Revenue from ${what} so far, before store fees`}>{money(Number(usd) || 0, "USD")}<span className="ml-1 text-xs text-muted-foreground">total</span></span>
+  return <span className="ml-auto text-right tabular-nums" title={`Revenue from ${what} so far, before store fees`}>{money(usd, "USD")} <span className="text-xs text-muted-foreground">total</span></span>
 }
 
 /** The customer's lifetime revenue, the first figure in their portrait. */
 function TotalRevenue({ c, events }: { c: Customer; events: CustomerEvent[] }) {
-  const payments = events.filter((e) => e.usd > 0 && e.kind !== "refund").length, refunds = events.filter((e) => e.kind === "refund").length
-  const note = c.spent > 0 ? [payments && plural(payments, "payment"), refunds && plural(refunds, "refund"), "before store fees"].filter(Boolean).join(" · ")
+  const payments = paymentCount(events), refunds = events.filter((e) => e.kind === "refund").length
+  const note = c.spent > 0 || payments || refunds ? [payments && plural(payments, "payment"), refunds && plural(refunds, "refund"), "before store fees"].filter(Boolean).join(" · ")
     : c.status === "trialing" ? "in a free trial, nothing paid yet" : "nothing paid yet"
   return (
     <div className={cn("total-revenue rounded-lg border px-4 py-2.5 lg:min-w-56 lg:text-right", c.spent > 0 ? "border-emerald-500/30 bg-emerald-500/5" : "bg-card")}>
@@ -583,7 +586,7 @@ function TotalRevenue({ c, events }: { c: Customer; events: CustomerEvent[] }) {
 
 const SUB_STATUS: Record<string, string> = { active: "Active", trialing: "In trial", expired: "Expired", in_grace_period: "Grace period", in_billing_retry: "Billing retry", paused: "Paused" }
 function Plans({ c, app, events, project }: { c: Customer; app: App; events: CustomerEvent[]; project?: string }) {
-  const rc = c.revenuecat, payments = events.filter((e) => e.usd > 0 && e.kind !== "refund").length
+  const rc = c.revenuecat, payments = paymentCount(events)
   const priced = (rc?.subscriptions ?? []).some((s) => !isGrant(s)) || !!rc?.purchases?.length
   return (
     <Section title="Plans and payments" icon={CreditCard} description={`${money(c.spent, "USD")} total revenue${payments ? ` from ${plural(payments, "payment")}` : ""}`}
@@ -599,7 +602,7 @@ function Plans({ c, app, events, project }: { c: Customer; app: App; events: Cus
           </li>
         ) : (
           <li key={i} className="text-sm">
-            <div className="flex flex-wrap items-center gap-x-2"><Repeat className={cn("size-4 shrink-0", s.access ? "text-sky-600 dark:text-sky-400" : "text-muted-foreground")} aria-hidden /><b className="font-medium">{productName(s.product, app.name) || "Subscription"}</b>{s.period && <span className="text-muted-foreground">{Number(s.priceUsd) > 0 && `${money(Number(s.priceUsd), "USD")} `}per {s.period}</span>}<RevenueFigure usd={s.usd} what="this subscription" /></div>
+            <div className="flex flex-wrap items-center gap-x-2"><Repeat className={cn("size-4 shrink-0", s.access ? "text-sky-600 dark:text-sky-400" : "text-muted-foreground")} aria-hidden /><b className="font-medium">{productName(s.product, app.name) || "Subscription"}</b>{(s.period || price(s)) && <span className="text-muted-foreground" title={price(s) ? "Catalog price in US dollars; the store charges in the customer’s currency" : undefined}>{[price(s) && money(price(s), "USD"), s.period && `per ${s.period}`].filter(Boolean).join(" ")}</span>}<RevenueFigure usd={s.usd} what="this subscription" /></div>
             <div className="mt-0.5 flex flex-wrap gap-x-3 pl-6 text-xs text-muted-foreground">
               <span>{SUB_STATUS[s.status] ?? s.status}{s.access && s.autoRenew === "will_not_renew" ? ", won’t renew" : ""}</span>
               {s.ownership === "family_shared" && <span className="font-medium text-sky-700 dark:text-sky-300">Family Sharing</span>}
@@ -612,7 +615,7 @@ function Plans({ c, app, events, project }: { c: Customer; app: App; events: Cus
         ))}
         {(rc?.purchases ?? []).map((p, i) => (
           <li key={`p${i}`} className="text-sm">
-            <div className="flex flex-wrap items-center gap-x-2"><ShoppingBag className={cn("size-4 shrink-0", p.status === "refunded" ? "text-muted-foreground" : "text-emerald-600 dark:text-emerald-400")} aria-hidden /><b className="font-medium">{productName(p.product, app.name) || "Purchase"}</b><span className="text-muted-foreground">one-time</span><RevenueFigure usd={p.status === "refunded" ? 0 : p.usd} what="this purchase" /></div>
+            <div className="flex flex-wrap items-center gap-x-2"><ShoppingBag className={cn("size-4 shrink-0", p.status === "refunded" ? "text-muted-foreground" : "text-emerald-600 dark:text-emerald-400")} aria-hidden /><b className="font-medium">{productName(p.product, app.name) || "Purchase"}</b><span className="text-muted-foreground">one-time</span><RevenueFigure usd={p.usd} what="this purchase" /></div>
             <div className="mt-0.5 flex flex-wrap gap-x-3 pl-6 text-xs text-muted-foreground"><span>{p.status === "refunded" ? "Refunded" : "Owned"}</span><span className="inline-flex items-center gap-1"><StoreIcon store={p.store} />{RC_STORES[p.store] ?? p.store}</span>{p.at > 0 && <span>{shortDate(p.at)}</span>}</div>
           </li>
         ))}
@@ -998,13 +1001,13 @@ function CustomerPortrait({ app, id }: { app: App; id: string }) {
           )}
           {(who.email || who.phone) && (
             <p className="customer-contact mt-0.5 flex flex-wrap gap-x-3 text-sm">
-              {who.email && <a href={`mailto:${who.email}`} className="inline-flex items-center gap-1 hover:underline"><Mail className="size-3.5 text-muted-foreground" />{who.email}</a>}
+              {who.email && <a href={`mailto:${who.email}`} className="inline-flex min-w-0 items-center gap-1 break-all hover:underline"><Mail className="size-3.5 text-muted-foreground" />{who.email}</a>}
               {who.phone && <a href={`tel:${who.phone.replace(/[^\d+]/g, "")}`} className="inline-flex items-center gap-1 hover:underline"><Phone className="size-3.5 text-muted-foreground" />{who.phone}</a>}
             </p>
           )}
           {since > 0 && <p className="mt-0.5 flex items-center gap-1 text-sm text-muted-foreground"><CalendarDays className="size-3.5 shrink-0" />With you for {plural(days(Date.now() - since), "day")}, since {shortDate(since)}</p>}
         </div>
-        <div className="flex w-full flex-col gap-2 lg:w-auto lg:shrink-0 lg:items-end">
+        <div className="flex w-full flex-col gap-2 lg:w-auto lg:max-w-sm lg:shrink-0 lg:items-end">
           <TotalRevenue c={c} events={events} />
           <div className="flex flex-wrap gap-2 lg:justify-end">
           {!hasAnalysis && <Button size="sm" onClick={analyze} disabled={asking || working || !a}>{working ? <LoaderCircle className="animate-spin" /> : <Sparkles />}{working ? "Analyzing…" : "Analyze with AI"}</Button>}

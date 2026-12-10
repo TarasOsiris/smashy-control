@@ -185,6 +185,8 @@ const quiet = (c: Change) => c.minor || !!splitGuide(c.details).guide?.none
 
 /** Customer event kinds that are a payment. */
 export const PAYMENT_KINDS = new Set(["new", "conversion", "renewal", "purchase"])
+/** How many of a customer's events took money. */
+export const paymentCount = (events: CustomerEvent[]) => events.filter((e) => e.usd > 0 && PAYMENT_KINDS.has(e.kind)).length
 
 type DayRevenue = { revenue: number; payments: number; refunds: number; source: "events" | "chart" }
 

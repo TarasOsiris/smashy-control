@@ -48,10 +48,24 @@ internal object Portrait {
         }
     }
 
+    /**
+     * The plan's price a month, as the Customers tab's monthlyValue: its USD catalog price, else `usd` (all it has brought in)
+     * split over the periods it ran. A Family Sharing member pays nothing themselves.
+     */
+    fun monthlyValue(p: JsonObject): Double {
+        if (p.str("ownership") == "family_shared") return 0.0
+        val m = months[p.str("period")] ?: 1.0
+        catalogPrice(p)?.let { return it / m }
+        val start = p.long("startsAt"); val periods = if (start > 0) maxOf(1L, Math.round((ends(p) - start) / (m * 30.44 * DAY))) else 1L
+        return p.num("usd") / periods / m
+    }
+    /** The plan's USD catalog price, when the catalog has a sane one. */
+    fun catalogPrice(p: JsonObject): Double? = (p["priceUsd"] as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() && it > 0 && it <= 1_000_000 }
+
     /** About to stop paying (the Customers tab's "At risk"): reason, when access ends, and the plan's value per month. */
     fun risk(c: JsonObject): Triple<String, Long, Double>? {
         val p = plan(c)?.takeUnless(::grant) ?: return null
-        val monthly = p.num("usd") / (months[p.str("period")] ?: 1.0); val cancelled = p.str("autoRenew") == "will_not_renew"
+        val monthly = monthlyValue(p); val cancelled = p.str("autoRenew") == "will_not_renew"
         return when {
             c.str("status") in setOf("in_grace_period", "in_billing_retry") -> Triple("payment failing", ends(p), monthly)
             cancelled && c.str("status") == "active" -> Triple("turned off renewal", ends(p), monthly)
