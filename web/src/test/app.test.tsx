@@ -415,6 +415,25 @@ describe("apps", () => {
     expect(document.querySelector(".matched-id")).toBeNull()
   })
 
+  it("points to a match on another platform", async () => {
+    mockApi(routes())
+    await renderApp("#apps?app=captions-bro&tab=customers&platform=mac&q=9c8817f3-e912-5613-bc9f-424afd9980a9")
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Show the match on all platforms" }))
+    expect(location.hash).not.toContain("platform=")
+    expect(document.querySelectorAll(".customer-item")).toHaveLength(1)
+  })
+
+  it("keeps an at-risk reason from hiding a search match", async () => {
+    const standard = routes(), list = customers(), sample = list.customers[0]
+    const plan = (sample.revenuecat as { subscriptions: Record<string, unknown>[] }).subscriptions[0]
+    const cancelled = { ...sample, id: "cancelled-1", revenuecat: { ...sample.revenuecat, subscriptions: [{ ...plan, autoRenew: "will_not_renew" }] } }
+    const failing = { ...sample, id: "failing-1", status: "in_billing_retry" }
+    mockApi((path) => path.startsWith("/api/customers?") ? { ...list, customers: [cancelled, failing] } : standard(path))
+    await renderApp("#apps?app=captions-bro&tab=customers&show=risk&reason=Payment+failing&q=cancelled-1")
+    await waitFor(() => expect([...document.querySelectorAll(".customer-item")].map((r) => r.getAttribute("data-customer"))).toEqual(["cancelled-1"]))
+    expect(document.querySelectorAll(".risk-reasons button")).toHaveLength(1)
+  })
+
   it("sorts customers from the column headings and the menu, either way round, and clears the view", async () => {
     mockApi(routes())
     await renderApp("#apps?app=captions-bro&tab=customers&show=all")

@@ -424,15 +424,15 @@ function CustomerRows({ app, list, search }: { app: App; list: Customer[]; searc
   )
 }
 
-/** The search field: Escape or the cross clears it. On a phone it moves to the top when picked, so the matches show above the keyboard. */
+/** The search field: Escape or the cross clears it. On a phone, a tap moves it to the top, so the matches show above the keyboard. */
 function CustomerSearch({ value, onChange }: { value: string; onChange: (v: string) => void }) {
   const mobile = useIsMobile()
   return (
     <InputGroup className="mb-3 h-10 w-full scroll-mt-18 sm:max-w-lg md:h-8">
       <InputGroupAddon><Search /></InputGroupAddon>
-      <InputGroupInput value={value} onChange={(e) => onChange(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape" && value) { e.preventDefault(); e.stopPropagation(); onChange("") } }}
+      <InputGroupInput value={value} onChange={(e) => onChange(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape" && value) { e.preventDefault(); e.stopPropagation(); onChange("") } else if (e.key === "Enter" && mobile) e.currentTarget.blur() }}
         placeholder="RevenueCat or other ID, name, email" aria-label="Find a customer by RevenueCat ID, other ID, name, email, country, plan or version"
-        onFocus={(e) => { if (mobile) e.currentTarget.parentElement?.scrollIntoView({ block: "start" }) }}
+        onClick={(e) => { if (mobile) e.currentTarget.parentElement?.scrollIntoView({ block: "start" }) }}
         autoCapitalize="none" autoCorrect="off" spellCheck={false} enterKeyHint="search" />
       {value && <InputGroupAddon align="inline-end"><InputGroupButton size="icon-xs" className="max-md:size-8" aria-label="Clear search" onClick={() => onChange("")}><X /></InputGroupButton></InputGroupAddon>}
     </InputGroup>
@@ -458,15 +458,19 @@ export function CustomersTab({ app }: { app: App }) {
     <Empty className="border"><EmptyHeader><EmptyTitle>No customers imported yet</EmptyTitle>
       <EmptyDescription>The host collects all RevenueCat customers hourly, including free users, with their activity from PostHog and errors from Sentry.</EmptyDescription></EmptyHeader></Empty>
   )
-  const scoped = customers.filter((c) => platform === "all" || customerPlatform(c) === platform)
+  const onPlatform = (c: Customer) => platform === "all" || customerPlatform(c) === platform
+  const scoped = customers.filter(onPlatform)
   const needle = search.trim()
   // A search narrows every group, so each button counts the matches it holds.
-  const matched = needle ? scoped.filter((c) => matchesSearch(c, needle)) : scoped
-  // A reason no one on this platform has filters nothing, so the list never empties without a card to undo it.
-  const active = filter === "risk" && scoped.some((c) => atRisk(c)?.reason === reason) ? reason : ""
+  const found = needle ? customers.filter((c) => matchesSearch(c, needle)) : customers, matched = needle ? found.filter(onPlatform) : scoped
+  // A reason that no match on this platform has filters nothing, so the list never empties without a card to undo it.
+  const active = filter === "risk" && matched.some((c) => atRisk(c)?.reason === reason) ? reason : ""
   const inFilter = matched.filter((c) => matches(c, filter))
   const shown = sortCustomers(active ? inFilter.filter((c) => atRisk(c)?.reason === active) : inFilter, sort, reversed)
   const elsewhere = matched.length - inFilter.length
+  // An ID can belong to a customer on another platform.
+  const otherPlatforms = needle ? found.length - matched.length : 0
+  const matchCount = (n: number) => (n === 1 ? "the match" : `${number(n)} matches`)
   const count = (f: Filter) => (f === filter ? inFilter : matched.filter((c) => matches(c, f))).length
   const showGroup = (f: Filter) => setParams({ show: f === "paying" ? null : f, reason: null })
   const sortBy = (s: CustomerSort, back: boolean) => setSort(back ? `-${s}` : s)
@@ -522,14 +526,15 @@ export function CustomersTab({ app }: { app: App }) {
           </p>
         )}
       </div>
-      {filter === "risk" && <RiskReasons list={scoped} reason={active} onReason={setReason} />}
+      {filter === "risk" && <RiskReasons list={matched} reason={active} onReason={setReason} />}
       {shown.length ? (
         <CustomerList app={app} list={shown} search={needle} sort={sort} reversed={reversed} onSort={sortBy} />
       ) : (
         <Empty className="customers-empty border border-solid">
           <EmptyHeader><EmptyDescription className="wrap-anywhere">{needle ? <>No {noun}{where} match “{needle}”.</> : <>No {noun}{where} right now.</>}</EmptyDescription></EmptyHeader>
           <EmptyContent>
-            {elsewhere > 0 ? <Button variant="outline" size="sm" onClick={() => showGroup("all")}>Show {elsewhere === 1 ? "the match" : `${number(elsewhere)} matches`} in All</Button>
+            {elsewhere > 0 ? <Button variant="outline" size="sm" onClick={() => showGroup("all")}>Show {matchCount(elsewhere)} in All</Button>
+              : otherPlatforms > 0 ? <Button variant="outline" size="sm" onClick={() => setParams({ platform: null, show: "all", reason: null })}>Show {matchCount(otherPlatforms)} on all platforms</Button>
               : needle ? <Button variant="outline" size="sm" onClick={() => setSearch("")}>Clear search</Button>
                 : filter !== "all" && <Button variant="outline" size="sm" onClick={() => showGroup("all")}>Show all customers</Button>}
           </EmptyContent>

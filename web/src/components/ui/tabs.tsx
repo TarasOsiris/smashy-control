@@ -55,19 +55,31 @@ function TabsList({
   return variant === "line" ? <TabsScroller>{list}</TabsScroller> : list
 }
 
-/** Lets a row of tabs wider than the screen scroll on its own instead of widening the page, with the open tab in view. */
+/** Lets a row of tabs wider than the screen scroll on its own, with the open tab in view, so it does not widen the page. */
 function TabsScroller({ children }: { children: React.ReactNode }) {
   const ref = React.useRef<HTMLDivElement>(null)
-  const last = React.useRef<{ tab: Element | null; width: number }>({ tab: null, width: 0 })
-  // Runs on every render, but moves only for another tab or when labels change width, so it never undoes a manual scroll.
-  React.useLayoutEffect(() => {
+  const last = React.useRef<Element | null>(null)
+  const center = React.useCallback(() => {
     const box = ref.current, tab = box?.querySelector<HTMLElement>("[role=tab][data-state=active]")
-    if (!box || !tab || (last.current.tab === tab && last.current.width === box.scrollWidth)) return
-    last.current = { tab, width: box.scrollWidth }
+    if (!box || !tab) return
+    last.current = tab
     box.scrollLeft = tab.offsetLeft - (box.clientWidth - tab.offsetWidth) / 2
+  }, [])
+  // Another tab opened. Other renders do not move the row, so a manual scroll stays.
+  React.useLayoutEffect(() => {
+    if (ref.current?.querySelector("[role=tab][data-state=active]") !== last.current) center()
   })
+  // The screen rotated, or a count in a label changed the width of the row.
+  React.useEffect(() => {
+    const box = ref.current
+    if (!box) return
+    const observer = new ResizeObserver(center)
+    observer.observe(box)
+    if (box.firstElementChild) observer.observe(box.firstElementChild)
+    return () => observer.disconnect()
+  }, [center])
   // The bottom padding leaves room for the open tab's underline, which sits below the row.
-  return <div ref={ref} data-slot="tabs-scroller" className="relative -mb-1.5 max-w-full overflow-x-auto overflow-y-hidden pb-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">{children}</div>
+  return <div ref={ref} data-slot="tabs-scroller" className="relative -mb-1.5 max-w-full overflow-x-auto overflow-y-hidden pb-1.5 no-scrollbar">{children}</div>
 }
 
 function TabsTrigger({

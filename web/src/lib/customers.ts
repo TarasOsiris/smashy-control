@@ -452,16 +452,18 @@ export function sortCustomers(list: Customer[], sort: CustomerSort, reversed = f
   ).map((x) => x.c)
 }
 
-/** An ID a customer has besides the RevenueCat ID the panel lists them under, and what kind it is. */
-export type OtherId = { label: string; id: string }
+/** An ID that a customer has in addition to the RevenueCat ID in the list. `random` IDs can match in part. */
+type OtherId = { label: string; id: string; random?: boolean }
 /** An attribute that holds an ID, by its name: "$appleAdsCampaignId", "asa_campaign_id", "userID". */
 const ID_NAME = /(?:^|_)id$|I[dD]$/
-/** The customer's other IDs: RevenueCat aliases, PostHog persons and the IDs among their attributes (Apple Ads campaign, ad group, ...). */
-export function otherIds(c: Customer): OtherId[] {
+/** The customer's other IDs: RevenueCat aliases, PostHog persons and the IDs in their attributes (Apple Ads campaign, ad group, ...). */
+function otherIds(c: Customer): OtherId[] {
+  // RevenueCat and PostHog can hold different values under one name, so each source keeps its own.
+  const attributes = [c.revenuecat?.attributes, c.posthog?.properties].flatMap((x) => Object.entries(x ?? {}))
   return [
-    ...(c.revenuecat?.aliases ?? []).map((id) => ({ label: "Other RevenueCat ID", id })),
-    ...(c.posthog?.persons ?? []).map((id) => ({ label: "PostHog person", id })),
-    ...Object.entries({ ...c.posthog?.properties, ...c.revenuecat?.attributes }).filter(([k, v]) => ID_NAME.test(k) && v).map(([label, id]) => ({ label, id: String(id) })),
+    ...(c.revenuecat?.aliases ?? []).map((id) => ({ label: "Other RevenueCat ID", id, random: true })),
+    ...(c.posthog?.persons ?? []).map((id) => ({ label: "PostHog person", id, random: true })),
+    ...attributes.filter(([k, v]) => ID_NAME.test(k) && v).map(([label, id]) => ({ label, id: String(id) })),
   ]
 }
 
@@ -480,17 +482,19 @@ function searchableOf(c: Customer) {
   return found
 }
 const searchWords = (query: string) => query.trim().toLowerCase().split(/\s+/).filter(Boolean)
-/** The shortest part of another ID that finds it, as long as the panel's short IDs: less would match words like "de" in random IDs. */
+/** The shortest part of a random ID that finds it, as long as the short IDs in the panel. A shorter part ("de") matches by chance. */
 const ID_PART = 6
-/** The other ID that answers a word of a search, when the customer's main details don't. */
-function idFor(c: Customer, word: string) {
+/** How a customer matches one word of a search: true for their main details, else the other ID that matches it. */
+function matchOf(c: Customer, word: string): true | OtherId | undefined {
   const { text, ids } = searchableOf(c), part = word.replace(/^#/, "")
-  return text.includes(word) || part.length < ID_PART ? undefined : ids.find((x) => x.id.toLowerCase().includes(part))
+  if (text.includes(word)) return true
+  // An attribute can hold readable text ("pro_yearly"), so only the full value matches.
+  return ids.find(({ id, random }) => id.toLowerCase() === part || (random && part.length >= ID_PART && id.toLowerCase().includes(part)))
 }
 /**
- * Whether a customer answers a search: every word is in their ID (full or short), name, email, location, last seen or store
- * country (code or name), device language, plan or app version, or is at least six characters of one of their other IDs.
+ * Whether a customer matches a search. Every word must be in their main details or match one of their other IDs.
+ * The main details are the ID (full or short), name, email, countries, device language, plans and app version.
  */
-export const matchesSearch = (c: Customer, query: string) => searchWords(query).every((w) => searchableOf(c).text.includes(w) || !!idFor(c, w))
-/** The other ID a search found the customer by, so the list can say why they are in it; undefined when their main details match. */
-export const matchedId = (c: Customer, query: string) => searchWords(query).map((w) => idFor(c, w)).find(Boolean)
+export const matchesSearch = (c: Customer, query: string) => searchWords(query).every((w) => matchOf(c, w))
+/** The other ID that a search found the customer by, for the list to show. It is undefined when their main details match. */
+export const matchedId = (c: Customer, query: string) => searchWords(query).map((w) => matchOf(c, w)).find((m) => typeof m === "object")

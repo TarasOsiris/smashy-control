@@ -228,16 +228,18 @@ describe("sorting and finding customers", () => {
 
   it("finds customers by their other IDs and says which one matched", () => {
     const alias = "$RCAnonymousID:11111111111111111111111111decade", person = "9c8817f3-e912-5613-bc9f-424afd9980a9"
-    const c = customer({ id: "$RCAnonymousID:00000000000000000000000000e2348a", posthog: { persons: [person], properties: { asa_keyword_id: "7654321" } } as unknown as Customer["posthog"] },
-      { aliases: [alias], attributes: { $appleAdsCampaignId: "1234567890", $campaign: "Summer 998877" } })
-    for (const q of [alias, "#decade", "DECADE"]) expect(matchedId(c, q)).toEqual({ label: "Other RevenueCat ID", id: alias })
-    expect(matchedId(c, person)).toEqual({ label: "PostHog person", id: person })
+    const c = customer({ id: "$RCAnonymousID:00000000000000000000000000e2348a", posthog: { persons: [person], properties: { asa_keyword_id: "7654321", asa_campaign_id: "123" } } as unknown as Customer["posthog"] },
+      { aliases: [alias], attributes: { $appleAdsCampaignId: "1234567890", asa_campaign_id: "456", $campaign: "Summer 998877", last_product_id: "pro_lifetime" } })
+    for (const q of [alias, "#decade", "DECADE"]) expect(matchedId(c, q)).toMatchObject({ label: "Other RevenueCat ID", id: alias })
+    expect(matchedId(c, person)).toMatchObject({ label: "PostHog person", id: person })
     expect(matchedId(c, "1234567890")).toEqual({ label: "$appleAdsCampaignId", id: "1234567890" })
     expect(matchedId(c, "7654321")).toEqual({ label: "asa_keyword_id", id: "7654321" })
+    // Both sources keep their value, and a full ID can be short.
+    for (const id of ["123", "456"]) expect(matchedId(c, id)).toEqual({ label: "asa_campaign_id", id })
     for (const q of [alias, person, "1234567890", "e2348a decade"]) expect(matchesSearch(c, q)).toBe(true)
-    // The main ID needs no explanation, short parts of other IDs match by chance, and a campaign's name is not an ID.
+    // The main ID needs no explanation. Short parts match by chance, attributes match only in full, and a campaign name is not an ID.
     expect(matchedId(c, "e2348a")).toBeUndefined()
-    for (const q of ["decad", "998877", "france decade"]) expect(matchesSearch(c, q)).toBe(false)
+    for (const q of ["decad", "998877", "france decade", "lifetime", "123456"]) expect(matchesSearch(c, q)).toBe(false)
   })
 })
 
