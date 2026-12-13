@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { accessEnds, locationCountry, storeCountry, deviceLocale, localeLanguage, acquisition, utcDay, activitySeries, atRisk, monthlyValue, matchesSearch, sortCustomers, breakdown, contact, customerPlatform, normalizePlatform, customerState, readAnalysis, eventLabel, firstSeen, journey, overview, place, usesNow, sentryCustomerLink, sentryIssueLink, sessionsOf, type Customer, type RecentEvent } from "@/lib/customers"
+import { accessEnds, locationCountry, storeCountry, deviceLocale, localeLanguage, acquisition, utcDay, activitySeries, atRisk, monthlyValue, matchedId, matchesSearch, sortCustomers, breakdown, contact, customerPlatform, normalizePlatform, customerState, readAnalysis, eventLabel, firstSeen, journey, overview, place, usesNow, sentryCustomerLink, sentryIssueLink, sessionsOf, type Customer, type RecentEvent } from "@/lib/customers"
 import type { CustomerEvent } from "@/lib/applog"
 
 const D = 86400000, NOW = Date.UTC(2026, 10, 14, 15)
@@ -224,6 +224,20 @@ describe("sorting and finding customers", () => {
     const c = customer({ id: "$RCAnonymousID:00000000000000000000000000e2348a" }, { country: "DE", attributes: { $displayName: "Olena K", $email: "olena@example.com" } })
     for (const q of ["e2348a", "#e2348a", "olena", "EXAMPLE.com", "germany", "de yearly", "  "]) expect(matchesSearch(c, q)).toBe(true)
     for (const q of ["france", "olena monthly"]) expect(matchesSearch(c, q)).toBe(false)
+  })
+
+  it("finds customers by their other IDs and says which one matched", () => {
+    const alias = "$RCAnonymousID:11111111111111111111111111decade", person = "9c8817f3-e912-5613-bc9f-424afd9980a9"
+    const c = customer({ id: "$RCAnonymousID:00000000000000000000000000e2348a", posthog: { persons: [person], properties: { asa_keyword_id: "7654321" } } as unknown as Customer["posthog"] },
+      { aliases: [alias], attributes: { $appleAdsCampaignId: "1234567890", $campaign: "Summer 998877" } })
+    for (const q of [alias, "#decade", "DECADE"]) expect(matchedId(c, q)).toEqual({ label: "Other RevenueCat ID", id: alias })
+    expect(matchedId(c, person)).toEqual({ label: "PostHog person", id: person })
+    expect(matchedId(c, "1234567890")).toEqual({ label: "$appleAdsCampaignId", id: "1234567890" })
+    expect(matchedId(c, "7654321")).toEqual({ label: "asa_keyword_id", id: "7654321" })
+    for (const q of [alias, person, "1234567890", "e2348a decade"]) expect(matchesSearch(c, q)).toBe(true)
+    // The main ID needs no explanation, short parts of other IDs match by chance, and a campaign's name is not an ID.
+    expect(matchedId(c, "e2348a")).toBeUndefined()
+    for (const q of ["decad", "998877", "france decade"]) expect(matchesSearch(c, q)).toBe(false)
   })
 })
 

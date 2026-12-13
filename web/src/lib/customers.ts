@@ -452,23 +452,45 @@ export function sortCustomers(list: Customer[], sort: CustomerSort, reversed = f
   ).map((x) => x.c)
 }
 
-/** Each customer's searchable text, built once per customer object (the list keeps its objects until the next fetch). */
-const searchText = new WeakMap<Customer, string>()
-function textOf(c: Customer) {
-  let text = searchText.get(c)
-  if (text === undefined) {
+/** An ID a customer has besides the RevenueCat ID the panel lists them under, and what kind it is. */
+export type OtherId = { label: string; id: string }
+/** An attribute that holds an ID, by its name: "$appleAdsCampaignId", "asa_campaign_id", "userID". */
+const ID_NAME = /(?:^|_)id$|I[dD]$/
+/** The customer's other IDs: RevenueCat aliases, PostHog persons and the IDs among their attributes (Apple Ads campaign, ad group, ...). */
+export function otherIds(c: Customer): OtherId[] {
+  return [
+    ...(c.revenuecat?.aliases ?? []).map((id) => ({ label: "Other RevenueCat ID", id })),
+    ...(c.posthog?.persons ?? []).map((id) => ({ label: "PostHog person", id })),
+    ...Object.entries({ ...c.posthog?.properties, ...c.revenuecat?.attributes }).filter(([k, v]) => ID_NAME.test(k) && v).map(([label, id]) => ({ label, id: String(id) })),
+  ]
+}
+
+/** Each customer's searchable text and other IDs, built once per customer object (the list keeps its objects until the next fetch). */
+const searchable = new WeakMap<Customer, { text: string; ids: OtherId[] }>()
+function searchableOf(c: Customer) {
+  let found = searchable.get(c)
+  if (!found) {
     const who = contact(c), rc = c.revenuecat, version = usesNow(c).version, locale = deviceLocale(c)
     const countries = [...new Set([locationCountry(c), rc?.country, storeCountry(c).country].filter((x): x is string => !!x))]
-    text = [c.id, customerName(c.id), who.name, who.email, ...countries.flatMap((x) => [x, countryName(x)]), locale && `${locale} ${languageName(locale)}`,
+    const text = [c.id, customerName(c.id), who.name, who.email, ...countries.flatMap((x) => [x, countryName(x)]), locale && `${locale} ${languageName(locale)}`,
       ...(rc?.subscriptions ?? []).map((s) => s.product), ...(rc?.purchases ?? []).map((p) => p.product), version && `version ${version}`].join("\n").toLowerCase()
-    searchText.set(c, text)
+    found = { text, ids: otherIds(c) }
+    searchable.set(c, found)
   }
-  return text
+  return found
 }
-/** Whether a customer answers a search: every word is in their ID (full or short), name, email, location, last seen or store country (code or name), device language, plan or app version. */
-export function matchesSearch(c: Customer, query: string) {
-  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
-  if (!words.length) return true
-  const text = textOf(c)
-  return words.every((w) => text.includes(w))
+const searchWords = (query: string) => query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+/** The shortest part of another ID that finds it, as long as the panel's short IDs: less would match words like "de" in random IDs. */
+const ID_PART = 6
+/** The other ID that answers a word of a search, when the customer's main details don't. */
+function idFor(c: Customer, word: string) {
+  const { text, ids } = searchableOf(c), part = word.replace(/^#/, "")
+  return text.includes(word) || part.length < ID_PART ? undefined : ids.find((x) => x.id.toLowerCase().includes(part))
 }
+/**
+ * Whether a customer answers a search: every word is in their ID (full or short), name, email, location, last seen or store
+ * country (code or name), device language, plan or app version, or is at least six characters of one of their other IDs.
+ */
+export const matchesSearch = (c: Customer, query: string) => searchWords(query).every((w) => searchableOf(c).text.includes(w) || !!idFor(c, w))
+/** The other ID a search found the customer by, so the list can say why they are in it; undefined when their main details match. */
+export const matchedId = (c: Customer, query: string) => searchWords(query).map((w) => idFor(c, w)).find(Boolean)

@@ -399,6 +399,22 @@ describe("apps", () => {
     expect(screen.getByRole("textbox", { name: /Find a customer/ })).toHaveValue("e2348a")
   })
 
+  it("finds a customer by another ID from the top of the tab, with the summaries out of the way", async () => {
+    mockApi(routes())
+    await renderApp("#apps?app=captions-bro&tab=customers")
+    const user = userEvent.setup(), field = await screen.findByRole("textbox", { name: /Find a customer/ }), summary = document.querySelector(".customers-summary")
+    expect(field.compareDocumentPosition(summary!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(summary).toBeVisible()
+    await user.click(field); await user.paste("9c8817f3-e912-5613-bc9f-424afd9980a9")
+    await waitFor(() => expect(document.querySelectorAll(".customer-item")).toHaveLength(1))
+    expect(document.querySelector(`[data-customer="${SUBSCRIBER}"] .matched-id`)).toHaveTextContent("PostHog person: 9c8817f3-e912-5613-bc9f-424afd9980a9")
+    expect(summary).not.toBeVisible()
+    await user.keyboard("{Escape}")
+    expect(field).toHaveValue("")
+    expect(summary).toBeVisible()
+    expect(document.querySelector(".matched-id")).toBeNull()
+  })
+
   it("sorts customers from the column headings and the menu, either way round, and clears the view", async () => {
     mockApi(routes())
     await renderApp("#apps?app=captions-bro&tab=customers&show=all")

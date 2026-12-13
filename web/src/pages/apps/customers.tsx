@@ -9,13 +9,14 @@ import { api, ApiError } from "@/lib/api"
 import { customerName, customerUrl, PAYMENT_KINDS, paymentCount, productName, type App, type CustomerEvent } from "@/lib/applog"
 import {
   acquisition, activitySeries, breakdown, currentPlan, customerState, deviceName, eventLabel, firstSeen, isPaying, journey, lastActive, overview, CUSTOMER_PLATFORMS, customerPlatform, normalizePlatform, type CustomerPlatform, posthogCustomerLink, sentryCustomerLink, sentryIssueLink, shortDate, utcDay,
-  type Customer, type CustomerIssue, type RcSubscription, CUSTOMER_SORTS, type CustomerSort, matchesSearch, sortCustomers, sortName, sortsUp, riskReasons, RISK_REASONS, type CustomerLinks, type JourneyItem, type Session, atRisk, contact, grantEnds, isGrant, place, readAnalysis, usesNow, locationCountry, storeCountry, deviceLocale, localeLanguage, type AnalysisAction, type AnalysisSection, type CustomerAnalysis, type Finding, type FindingTone } from "@/lib/customers"
+  type Customer, type CustomerIssue, type RcSubscription, CUSTOMER_SORTS, type CustomerSort, matchedId, matchesSearch, sortCustomers, sortName, sortsUp, riskReasons, RISK_REASONS, type CustomerLinks, type JourneyItem, type Session, atRisk, contact, grantEnds, isGrant, place, readAnalysis, usesNow, locationCountry, storeCountry, deviceLocale, localeLanguage, type AnalysisAction, type AnalysisSection, type CustomerAnalysis, type Finding, type FindingTone } from "@/lib/customers"
 import { clock, dateTime, dayLabel, money, number, plural, relative, time } from "@/lib/format"
 import { AdsSection } from "./reviews"
 import { FunnelSection } from "./funnel"
 import { isFailure } from "@/lib/health"
 import { useCustomer, useCustomerAnalysis, useCustomers } from "@/lib/queries"
 import { hrefWith, setParams, useParam, useRoute } from "@/lib/router"
+import { useIsMobile } from "@/hooks/use-mobile"
 import { cn } from "@/lib/utils"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
@@ -249,11 +250,11 @@ function CustomerPlatformBadge({ platform }: { platform: CustomerPlatform }) {
   return <span aria-label={`Platform: ${CUSTOMER_PLATFORMS[platform]}`}><PlatformChip platform={platform} label={CUSTOMER_PLATFORMS[platform]} /></span>
 }
 
-function CustomerRow({ app, c }: { app: App; c: Customer }) {
+function CustomerRow({ app, c, search }: { app: App; c: Customer; search: string }) {
   const state = customerState(c), plan = currentPlan(c), rc = c.revenuecat, buy = rc?.purchases?.[0]
   const product = productName(plan?.product || buy?.product || "", app.name), store = plan?.store || buy?.store || ""
   const country = locationCountry(c), bought = storeCountry(c), locale = deviceLocale(c)
-  const seen = lastActive(c), risk = atRisk(c), who = contact(c), route = useRoute(), now = usesNow(c), platform = customerPlatform(c)
+  const seen = lastActive(c), risk = atRisk(c), who = contact(c), route = useRoute(), now = usesNow(c), platform = customerPlatform(c), other = matchedId(c, search)
   return (
     <li>
       <a href={hrefWith({ customer: c.id }, route)} data-customer={c.id} data-platform={platform} className="customer-item grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-4 py-3 transition-colors hover:bg-muted/40 md:grid-cols-[minmax(0,1fr)_6rem_6rem_5.5rem]">
@@ -276,6 +277,7 @@ function CustomerRow({ app, c }: { app: App; c: Customer }) {
             {risk && <span className="at-risk inline-flex items-center gap-1 font-medium text-amber-700 dark:text-amber-300"><TriangleAlert className="size-3.5 shrink-0" />{risk.reason}{risk.monthly > 0 && ` · ${money(risk.monthly, "USD")}/month`}</span>}
             <ErrorBadge c={c} />
           </span>
+          {other && <span className="matched-id mt-1 flex items-start gap-1 text-xs text-muted-foreground"><Fingerprint className="mt-px size-3.5 shrink-0" aria-hidden /><span className="min-w-0 break-all">{other.label}: <span className="font-mono text-foreground">{other.id}</span></span></span>}
         </span>
         <span className="customer-revenue text-right" title={`Total revenue from this customer: ${money(c.spent, "USD")}, before store fees`}>
           <b className={cn("tabular-nums", c.spent > 0 ? "font-semibold" : "font-normal text-muted-foreground")}>{money(c.spent, "USD")}</b>
@@ -384,7 +386,7 @@ const PAGE = 50
 const expanded = new Map<string, number>()
 
 /** The customers of the current view under headings that sort them; the headings stay put (and keep focus) as the order changes. */
-function CustomerList({ app, list, sort, reversed, onSort }: { app: App; list: Customer[]; sort: CustomerSort; reversed: boolean; onSort: (s: CustomerSort, reversed: boolean) => void }) {
+function CustomerList({ app, list, search, sort, reversed, onSort }: { app: App; list: Customer[]; search: string; sort: CustomerSort; reversed: boolean; onSort: (s: CustomerSort, reversed: boolean) => void }) {
   const header = { sort, reversed, onSort }
   return (
     <div className="overflow-hidden rounded-lg border bg-card">
@@ -394,13 +396,13 @@ function CustomerList({ app, list, sort, reversed, onSort }: { app: App; list: C
         <SortHeader value="usage" {...header}>Last 30 days</SortHeader>
         <SortHeader value="active" {...header} className="justify-self-end">Last active</SortHeader>
       </div>
-      <CustomerRows app={app} list={list} />
+      <CustomerRows app={app} list={list} search={search} />
     </div>
   )
 }
 
 /** The rows, 50 at a time; a new view starts again at 50 (rows still in it stay mounted), and "Show all" stays all as the list grows. */
-function CustomerRows({ app, list }: { app: App; list: Customer[] }) {
+function CustomerRows({ app, list, search }: { app: App; list: Customer[]; search: string }) {
   const view = hrefWith({ customer: null, range: null }, useRoute())
   const [paged, setPaged] = useState(() => ({ view, limit: expanded.get(view) ?? PAGE }))
   if (paged.view !== view) setPaged({ view, limit: expanded.get(view) ?? PAGE })
@@ -408,7 +410,7 @@ function CustomerRows({ app, list }: { app: App; list: Customer[] }) {
   const show = (n: number) => { expanded.set(view, n); setPaged({ view, limit: n }) }
   return (
     <>
-      <ul className="customer-list divide-y">{list.slice(0, limit).map((c) => <CustomerRow key={c.id} app={app} c={c} />)}</ul>
+      <ul className="customer-list divide-y">{list.slice(0, limit).map((c) => <CustomerRow key={c.id} app={app} c={c} search={search} />)}</ul>
       {list.length > limit && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-2 text-sm text-muted-foreground">
           <span className="tabular-nums">Showing {number(limit)} of {number(list.length)}</span>
@@ -422,14 +424,17 @@ function CustomerRows({ app, list }: { app: App; list: Customer[] }) {
   )
 }
 
-/** The search field: Escape or the cross clears it. */
+/** The search field: Escape or the cross clears it. On a phone it moves to the top when picked, so the matches show above the keyboard. */
 function CustomerSearch({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const mobile = useIsMobile()
   return (
-    <InputGroup className="h-7 w-full sm:w-72">
+    <InputGroup className="mb-3 h-10 w-full scroll-mt-18 sm:max-w-lg md:h-8">
       <InputGroupAddon><Search /></InputGroupAddon>
       <InputGroupInput value={value} onChange={(e) => onChange(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape" && value) { e.preventDefault(); e.stopPropagation(); onChange("") } }}
-        placeholder="Name, email, ID, country or plan" aria-label="Find a customer by name, email, ID, country, plan or version" />
-      {value && <InputGroupAddon align="inline-end"><InputGroupButton size="icon-xs" aria-label="Clear search" onClick={() => onChange("")}><X /></InputGroupButton></InputGroupAddon>}
+        placeholder="RevenueCat or other ID, name, email" aria-label="Find a customer by RevenueCat ID, other ID, name, email, country, plan or version"
+        onFocus={(e) => { if (mobile) e.currentTarget.parentElement?.scrollIntoView({ block: "start" }) }}
+        autoCapitalize="none" autoCorrect="off" spellCheck={false} enterKeyHint="search" />
+      {value && <InputGroupAddon align="inline-end"><InputGroupButton size="icon-xs" className="max-md:size-8" aria-label="Clear search" onClick={() => onChange("")}><X /></InputGroupButton></InputGroupAddon>}
     </InputGroup>
   )
 }
@@ -470,7 +475,8 @@ export function CustomersTab({ app }: { app: App }) {
   const where = platform === "all" ? "" : ` on ${CUSTOMER_PLATFORMS[platform as CustomerPlatform]}`
   const [, , noun] = GROUPS[filter], SortIcon = SORT_ICONS[sort], flip = `Reverse order: ${sortName(sort, !reversed)}`
   return (
-    <div className="customers-tab">
+    <div className={cn("customers-tab", needle && "max-md:min-h-dvh")}>
+      <CustomerSearch value={search} onChange={setSearch} />
       <LinkNote links={links} app={app} />
       {!!links.pending && <p className="mb-3 text-sm text-muted-foreground">{number(customers.length)} of {number(links.discovered ?? customers.length + links.pending)} customers imported. {plural(links.pending, "customer")} are waiting for their billing history to be checked. The customer list updates as the import progresses.</p>}
       <div className="mb-4 space-y-1.5">
@@ -480,11 +486,14 @@ export function CustomersTab({ app }: { app: App }) {
             <ToggleGroupItem key={p} value={p}><PlatformIcon platform={p} />{CUSTOMER_PLATFORMS[p]} {number(customers.filter((c) => customerPlatform(c) === p).length)}</ToggleGroupItem>
           ))}
         </ToggleGroup>
-        <p className="text-xs text-muted-foreground">Last seen platform. Summary figures and customer counts below follow this selection.</p>
+        <p hidden={!!needle} className="text-xs text-muted-foreground">Last seen platform. Summary figures and customer counts below follow this selection.</p>
       </div>
-      <Overview list={scoped} />
-      {platform === "all" && <FunnelSection app={app} />}
-      {platform === "all" && <AdsSection app={app} />}
+      {/* A search is about its matches, so they move up under the field; the summaries stay mounted to come back as they were. */}
+      <div hidden={!!needle} className="customers-summary">
+        <Overview list={scoped} />
+        {platform === "all" && <FunnelSection app={app} />}
+        {platform === "all" && <AdsSection app={app} />}
+      </div>
       <div className="customer-toolbar mb-3 space-y-2">
         <ToggleGroup type="single" variant="outline" size="sm" value={filter} onValueChange={(v) => v && showGroup(v as Filter)} aria-label="Show" className="flex flex-wrap justify-start">
           {FILTERS.map((f) => {
@@ -493,7 +502,6 @@ export function CustomersTab({ app }: { app: App }) {
           })}
         </ToggleGroup>
         <div className="flex flex-wrap items-center gap-2">
-          <CustomerSearch value={search} onChange={setSearch} />
           <div className="flex items-center gap-1">
             <Select value={sort} onValueChange={(v) => sortBy(v as CustomerSort, false)}>
               <SelectTrigger size="sm" aria-label="Sort"><SelectValue><SortIcon />{sortName(sort, reversed)}</SelectValue></SelectTrigger>
@@ -516,10 +524,10 @@ export function CustomersTab({ app }: { app: App }) {
       </div>
       {filter === "risk" && <RiskReasons list={scoped} reason={active} onReason={setReason} />}
       {shown.length ? (
-        <CustomerList app={app} list={shown} sort={sort} reversed={reversed} onSort={sortBy} />
+        <CustomerList app={app} list={shown} search={needle} sort={sort} reversed={reversed} onSort={sortBy} />
       ) : (
         <Empty className="customers-empty border border-solid">
-          <EmptyHeader><EmptyDescription>{needle ? <>No {noun}{where} match “{needle}”.</> : <>No {noun}{where} right now.</>}</EmptyDescription></EmptyHeader>
+          <EmptyHeader><EmptyDescription className="wrap-anywhere">{needle ? <>No {noun}{where} match “{needle}”.</> : <>No {noun}{where} right now.</>}</EmptyDescription></EmptyHeader>
           <EmptyContent>
             {elsewhere > 0 ? <Button variant="outline" size="sm" onClick={() => showGroup("all")}>Show {elsewhere === 1 ? "the match" : `${number(elsewhere)} matches`} in All</Button>
               : needle ? <Button variant="outline" size="sm" onClick={() => setSearch("")}>Clear search</Button>

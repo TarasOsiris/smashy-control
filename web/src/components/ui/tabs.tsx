@@ -44,7 +44,7 @@ function TabsList({
   ...props
 }: React.ComponentProps<typeof TabsPrimitive.List> &
   VariantProps<typeof tabsListVariants>) {
-  return (
+  const list = (
     <TabsPrimitive.List
       data-slot="tabs-list"
       data-variant={variant}
@@ -52,6 +52,22 @@ function TabsList({
       {...props}
     />
   )
+  return variant === "line" ? <TabsScroller>{list}</TabsScroller> : list
+}
+
+/** Lets a row of tabs wider than the screen scroll on its own instead of widening the page, with the open tab in view. */
+function TabsScroller({ children }: { children: React.ReactNode }) {
+  const ref = React.useRef<HTMLDivElement>(null)
+  const last = React.useRef<{ tab: Element | null; width: number }>({ tab: null, width: 0 })
+  // Runs on every render, but moves only for another tab or when labels change width, so it never undoes a manual scroll.
+  React.useLayoutEffect(() => {
+    const box = ref.current, tab = box?.querySelector<HTMLElement>("[role=tab][data-state=active]")
+    if (!box || !tab || (last.current.tab === tab && last.current.width === box.scrollWidth)) return
+    last.current = { tab, width: box.scrollWidth }
+    box.scrollLeft = tab.offsetLeft - (box.clientWidth - tab.offsetWidth) / 2
+  })
+  // The bottom padding leaves room for the open tab's underline, which sits below the row.
+  return <div ref={ref} data-slot="tabs-scroller" className="relative -mb-1.5 max-w-full overflow-x-auto overflow-y-hidden pb-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">{children}</div>
 }
 
 function TabsTrigger({
