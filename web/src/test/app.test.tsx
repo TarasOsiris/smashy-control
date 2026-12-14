@@ -41,6 +41,23 @@ describe("sign-in", () => {
     expect(calls.find((c) => c.path === "/api/login")?.headers["X-Admin-Request"]).toBe("1")
   })
 
+  it.each(["Sign out", "a session that ended elsewhere"])("shows the sign-in page after %s", async (how) => {
+    let session: unknown = owner
+    const signedOut = { authenticated: false, setupRequired: false, owner: null, csrf: null }
+    mockApi((path) => {
+      if (path === "/api/logout") { session = signedOut; return { ok: true } }
+      if (path !== "/api/session" && session === signedOut) return json({ error: "Please sign in." }, 401)
+      return routes(session)(path)
+    })
+    await renderApp()
+    const user = userEvent.setup()
+    await screen.findByRole("heading", { name: "Apps" })
+    if (how === "Sign out") await user.click(screen.getByRole("button", { name: "Sign out" }))
+    else { session = signedOut; act(() => { location.hash = "#projects" }) }
+    expect(await screen.findByLabelText("Username")).toBeInTheDocument()
+    expect(screen.queryByRole("heading", { name: "Apps" })).toBeNull()
+  })
+
   it("clears a rejected code, offers recovery codes and goes back with the username kept", async () => {
     const calls = mockApi((path) => {
       if (path === "/api/session") return { authenticated: false, setupRequired: false, owner: null, csrf: null }

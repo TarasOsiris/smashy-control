@@ -7,7 +7,7 @@ import type { BotLogsData, BotWebsiteData } from "./bot"
 import type { AdsData, ReviewsData, WebsiteData, WebsiteOverview } from "./insights"
 import type { AsoData, AsoOverview } from "./aso"
 import type { CustomerSummary, Snooze } from "./portfolio"
-import { useSession } from "./session"
+import { notSession, useSession } from "./session"
 
 export type Container = { uuid: string; name: string }
 export type Resource = {
@@ -135,7 +135,7 @@ export function useRefreshPage() {
   const client = useQueryClient()
   return async () => {
     if (!onlineManager.isOnline()) throw new Error("You’re offline, so nothing was refreshed.")
-    const notSession = (q: Query) => q.queryKey[0] !== "session", isProjects = (q: Query) => q.queryKey[0] === "projects"
+    const isProjects = (q: Query) => q.queryKey[0] === "projects"
     const cache = client.getQueryCache(), queries = cache.findAll({ type: "active", predicate: notSession }), started = Date.now()
     // A projects request already on its way (even a first load, which a refetch would join) gives way to the forced one.
     if (queries.some(isProjects)) { await client.cancelQueries({ queryKey: ["projects"] }); discover = true }

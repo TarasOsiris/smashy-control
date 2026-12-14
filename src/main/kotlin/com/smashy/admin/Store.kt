@@ -102,13 +102,17 @@ class Store(path: String) : AutoCloseable {
         val token = randomToken(); execute("INSERT INTO sessions(hash,expires,member_id) VALUES(?,?,?)",digest(token),now+SESSION_SECONDS*1000L,member)
         return token
     }
-    /** Keep a valid session for another full period, so an account stays signed in until it signs out. */
-    @Synchronized fun renewSession(token: String, now: Long = System.currentTimeMillis()) {
-        execute("UPDATE sessions SET expires=? WHERE hash=? AND expires>?",now+SESSION_SECONDS*1000L,digest(token),now)
+    /** Keep a valid session for another full period, at most once a day. True if it was renewed: only then does the cookie need it too. */
+    @Synchronized fun renewSession(token: String, now: Long = System.currentTimeMillis()): Boolean {
+        val user = sessionUser(token,now) ?: return false
+        val expires = now+SESSION_SECONDS*1000L
+        // Read before the update: an update waits for the host's imports, even when it changes nothing.
+        if (user.long("expires") > expires-DAY) return false
+        return execute("UPDATE sessions SET expires=? WHERE hash=?",expires,digest(token)) == 1
     }
     /** The signed-in account: the owner (member null) or a member that still exists. */
     @Synchronized fun sessionUser(token: String, now: Long = System.currentTimeMillis()): JsonObject? =
-        if (token.length != 43) null else rows("SELECT s.member_id member, m.name, m.role FROM sessions s LEFT JOIN members m ON m.id=s.member_id WHERE s.hash=? AND s.expires>? AND (s.member_id IS NULL OR m.id IS NOT NULL)",digest(token),now).firstOrNull()
+        if (token.length != 43) null else rows("SELECT s.member_id member, s.expires, m.name, m.role FROM sessions s LEFT JOIN members m ON m.id=s.member_id WHERE s.hash=? AND s.expires>? AND (s.member_id IS NULL OR m.id IS NOT NULL)",digest(token),now).firstOrNull()
     @Synchronized fun session(token: String, now: Long = System.currentTimeMillis()): Boolean = sessionUser(token,now) != null
     /** "apps": the app log only. "admin": everything except the owner's own password, two-factor and recovery key. */
     val memberRoles = setOf("apps","admin")

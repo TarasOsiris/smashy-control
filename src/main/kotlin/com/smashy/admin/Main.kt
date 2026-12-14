@@ -150,8 +150,9 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
         get("/api/session") {
             val token=call.request.cookies["admin_session"].orEmpty()
             val user=store.sessionUser(token); val authenticated=user!=null
-            // The panel calls this each time it opens, so each visit renews the sign-in.
-            if(authenticated) { store.renewSession(token); call.setSession(token) }
+            // The panel calls this each time it opens, so visits renew the sign-in. If the database is busy, the next visit does it.
+            try { if(authenticated && store.renewSession(token)) call.setSession(token) }
+            catch(e: java.sql.SQLException) { call.application.log.warn("Session renewal failed ({})",e.javaClass.simpleName) }
             val member=user?.let { (it["member"] as? JsonPrimitive)?.longOrNull != null } == true
             call.json(obj("authenticated" to authenticated,"setupRequired" to (store.owner() == null),"owner" to if(!authenticated) null else if(member) user!!.str("name") else store.owner(),
                 "role" to if(!authenticated) null else if(member) user!!.str("role") else "owner","csrf" to if(authenticated) digest("csrf:$token") else null,

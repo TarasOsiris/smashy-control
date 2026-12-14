@@ -63,19 +63,20 @@ class AdminTest {
         Store(":memory:").use { db ->
             val setup=randomToken();db.prepareSetup(setup);db.setup(setup,"taras",password)
             application {adminModule(db,Projects(),Bot(),origin)}
-            val now=System.currentTimeMillis();val day=86400000L
+            val now=System.currentTimeMillis()
+            suspend fun visit(token:String)=client.get("/api/session"){header(HttpHeaders.Cookie,"admin_session=$token")}.headers[HttpHeaders.SetCookie]
             // A sign-in that has one day left.
-            val token=db.newSession(now-399*day);assertTrue(db.session(token,now));assertFalse(db.session(token,now+2*day))
-            val visit=client.get("/api/session"){header(HttpHeaders.Cookie,"admin_session=$token")}
-            val cookie=visit.headers[HttpHeaders.SetCookie].orEmpty()
+            val token=db.newSession(now-399*DAY);assertTrue(db.session(token,now));assertFalse(db.session(token,now+2*DAY))
+            val cookie=visit(token).orEmpty()
             assertContains(cookie,"admin_session=$token");assertContains(cookie,"Max-Age=${400*86400}");assertContains(cookie,"HttpOnly",ignoreCase=true);assertContains(cookie,"Secure",ignoreCase=true);assertContains(cookie,"SameSite=Strict")
-            assertTrue(db.session(token,now+399*day));assertFalse(db.session(token,now+401*day))
+            assertTrue(db.session(token,now+399*DAY));assertFalse(db.session(token,now+401*DAY))
+            // The next visit on the same day changes nothing, so it cannot replace a newer cookie.
+            assertNull(visit(token))
             // A visit does not bring back a session that ended, and an anonymous visit gets no cookie.
             assertContains(client.post("/api/logout"){write(token=token)}.headers[HttpHeaders.SetCookie].orEmpty(),"Max-Age=0")
-            val expired=db.newSession(now-401*day)
-            for(ended in listOf(token,expired,"")){
-                assertNull(client.get("/api/session"){header(HttpHeaders.Cookie,"admin_session=$ended")}.headers[HttpHeaders.SetCookie]);assertFalse(db.session(ended))
-            }
+            val expired=db.newSession(now-401*DAY)
+            assertFalse(db.renewSession(token));assertFalse(db.renewSession(expired))
+            for(ended in listOf(token,expired,"")){assertNull(visit(ended));assertFalse(db.session(ended))}
         }
     }
     @Test fun `actions are deduplicated and logged and log secrets are redacted`()=testApplication {
