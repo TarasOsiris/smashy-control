@@ -9,7 +9,7 @@ import java.nio.file.Files
 import java.util.Base64
 
 fun Route.featureRoutes(f:Features,security:AccountSecurity,vault:Vault,secureCookies:Boolean) {
-    fun ApplicationCall.renew(){response.cookies.append(Cookie("admin_session",f.db.newSession(),path="/",maxAge=43200,httpOnly=true,secure=secureCookies,extensions=mapOf("SameSite" to "Strict")))}
+    fun ApplicationCall.renew()=sessionCookie(f.db.newSession(),secureCookies)
     fun ApplicationCall.proof(body:kotlinx.serialization.json.JsonObject){verificationAttempt(f.db);security.requirePassword(body.str("password"));require(security.verify(body.str("code"))){"Enter a fresh authenticator or recovery code."}}
     suspend fun ApplicationCall.audited(target:String,action:String,block:suspend()->Unit){
         val id=request.headers["X-Request-ID"].orEmpty()

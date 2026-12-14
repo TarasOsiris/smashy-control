@@ -64,6 +64,9 @@ suspend fun ApplicationCall.input(): JsonObject {
     return try { Json.parseToJsonElement(bytes.decodeToString()).jsonObject } catch (_: Exception) { throw IllegalArgumentException("Expected a JSON object.") }
 }
 
+internal fun ApplicationCall.sessionCookie(token: String, secure: Boolean, maxAge: Int = SESSION_SECONDS) =
+    response.cookies.append(Cookie("admin_session",token,path="/",maxAge=maxAge,httpOnly=true,secure=secure,extensions=mapOf("SameSite" to "Strict")))
+
 fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotControl, origin: String, secureCookies: Boolean = true, secrets: List<String> = emptyList(),features:Features?=null,account:AccountSecurity=AccountSecurity(store,Vault(ByteArray(32).also{java.security.SecureRandom().nextBytes(it)})),vault:Vault?=null,screensDir:Path?=null,coolifyUrl:String?=null,manualImports:Boolean=false) {
     install(Compression) { gzip { minimumSize(1000) } }
     intercept(ApplicationCallPipeline.Plugins) {
@@ -110,7 +113,7 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
             finish()
         }
     }
-    fun ApplicationCall.setSession(token: String) { response.cookies.append(Cookie("admin_session",token,path="/",maxAge=43200,httpOnly=true,secure=secureCookies,extensions=mapOf("SameSite" to "Strict"))) }
+    fun ApplicationCall.setSession(token: String) = sessionCookie(token,secureCookies)
     suspend fun ApplicationCall.operation(target: String, action: String, block: suspend () -> Unit) {
         val requestId=request.headers["X-Request-ID"].orEmpty()
         if (!store.beginAction(actor(store),target,action,requestId)) throw ApiError(HttpStatusCode.Conflict,"This action was already submitted. Refresh to see its result.")
@@ -147,6 +150,8 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
         get("/api/session") {
             val token=call.request.cookies["admin_session"].orEmpty()
             val user=store.sessionUser(token); val authenticated=user!=null
+            // The panel calls this each time it opens, so each visit renews the sign-in.
+            if(authenticated) { store.renewSession(token); call.setSession(token) }
             val member=user?.let { (it["member"] as? JsonPrimitive)?.longOrNull != null } == true
             call.json(obj("authenticated" to authenticated,"setupRequired" to (store.owner() == null),"owner" to if(!authenticated) null else if(member) user!!.str("name") else store.owner(),
                 "role" to if(!authenticated) null else if(member) user!!.str("role") else "owner","csrf" to if(authenticated) digest("csrf:$token") else null,
@@ -184,7 +189,7 @@ fun Application.adminModule(store: Store, projects: ProjectControl, bot: BotCont
             val token=store.newSession(); call.setSession(token); store.audit(store.owner().orEmpty(),"account","login","completed"); call.json(obj("ok" to true))
         }
         post("/api/logout") {
-            store.logout(call.attributes[sessionKey]); call.response.cookies.append(Cookie("admin_session","",path="/",maxAge=0,secure=secureCookies,httpOnly=true,extensions=mapOf("SameSite" to "Strict")))
+            store.logout(call.attributes[sessionKey]); call.sessionCookie("",secureCookies,maxAge=0)
             store.audit(call.actor(store),"account","logout","completed"); call.json(obj("ok" to true))
         }
         post("/api/password") {

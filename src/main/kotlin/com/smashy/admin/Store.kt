@@ -42,6 +42,8 @@ object Passwords {
     } catch (_: Exception) { false }
 }
 
+/** How long a sign-in lasts without a visit: 400 days, the longest that browsers keep a cookie. Each visit starts it again. */
+internal const val SESSION_SECONDS = 400 * 86400
 class Store(path: String) : AutoCloseable {
     private val db = run {
         if (path != ":memory:") Files.createDirectories(Path.of(path).toAbsolutePath().parent)
@@ -97,8 +99,12 @@ class Store(path: String) : AutoCloseable {
     }
     @Synchronized fun newSession(now: Long = System.currentTimeMillis(), member: Long? = null): String {
         execute("DELETE FROM sessions WHERE expires<=?",now)
-        val token = randomToken(); execute("INSERT INTO sessions(hash,expires,member_id) VALUES(?,?,?)",digest(token),now+12*3600000,member)
+        val token = randomToken(); execute("INSERT INTO sessions(hash,expires,member_id) VALUES(?,?,?)",digest(token),now+SESSION_SECONDS*1000L,member)
         return token
+    }
+    /** Keep a valid session for another full period, so an account stays signed in until it signs out. */
+    @Synchronized fun renewSession(token: String, now: Long = System.currentTimeMillis()) {
+        execute("UPDATE sessions SET expires=? WHERE hash=? AND expires>?",now+SESSION_SECONDS*1000L,digest(token),now)
     }
     /** The signed-in account: the owner (member null) or a member that still exists. */
     @Synchronized fun sessionUser(token: String, now: Long = System.currentTimeMillis()): JsonObject? =
