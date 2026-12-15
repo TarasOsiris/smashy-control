@@ -36,6 +36,22 @@ describe("Paid usage", () => {
     expect(location.hash).toBe(view)
   })
 
+  it("shows the location and purchase store beside each customer, even without daily data", async () => {
+    const data = customers(), [subscriber, , buyer] = data.customers
+    const play = { ...buyer, revenuecat: { ...buyer.revenuecat, country: "", purchases: [{ store: "play_store", country: "UA", status: "owned" }] } }
+    const unknown = { ...buyer, id: "no-details", revenuecat: null }
+    mockApi((path) => path.startsWith("/api/customers?") ? { ...data, customers: [subscriber, play, unknown] } : routes()(path))
+    await renderApp(url)
+    const table = within(await screen.findByRole("table", { name: "Daily events in UTC" }))
+    const appleRow = within(table.getByRole("link", { name: /#e2348a/ }))
+    expect(appleRow.getByRole("img", { name: "United States" })).toHaveTextContent("🇺🇸")
+    expect(appleRow.getByRole("img", { name: "App Store" }).querySelector("svg")).toBeInTheDocument()
+    const playRow = within(table.getByRole("link", { name: /#111111/ }))
+    expect(playRow.getByRole("img", { name: "Store country · Ukraine" })).toHaveTextContent("🇺🇦")
+    expect(playRow.getByRole("img", { name: "Google Play" }).querySelector("svg")).toBeInTheDocument()
+    expect(within(table.getByRole("link", { name: /no-details/ })).queryByRole("img")).toBeNull()
+  })
+
   it("separates dates after the last import from zero events and excludes expired subscribers", async () => {
     const data = customers(), [s, , buyer] = data.customers
     const old = { ...s, posthogChecked: Date.now() - 86400000, posthog: { ...s.posthog, daily: [[utcDay(2), 8, 0]] } }

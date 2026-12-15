@@ -1,13 +1,16 @@
 import { useCallback, type RefObject } from "react"
 import { ChevronLeft, ChevronRight } from "lucide-react"
+import { StoreIcon } from "@/components/platform-icon"
 import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { customerName } from "@/lib/applog"
-import { activitySeries, contact, customerState, isPaying, matchesSearch, utcDay, type Customer } from "@/lib/customers"
+import { countryCode, countryName, flag } from "@/lib/countries"
+import { activitySeries, contact, currentPlan, customerState, isGrant, isPaying, locationCountry, matchesSearch, utcDay, type Customer } from "@/lib/customers"
 import { plural } from "@/lib/format"
 import { hrefWith, setParams, useParam, useRoute } from "@/lib/router"
 import { cn } from "@/lib/utils"
+import { RC_STORES } from "./log"
 
 const periods = ["7", "14", "30", "90", "180"] as const
 const metrics = ["events", "sessions"] as const
@@ -89,6 +92,24 @@ function ActivityBreakdown({ totals, total, threshold, selected }: {
         ))}
       </div>
     </div>
+  )
+}
+
+function CustomerIdentity({ customer, name }: { customer: Customer; name: string }) {
+  const plan = currentPlan(customer)
+  const purchase = customer.revenuecat?.purchases?.find((p) => p.status !== "refunded")
+  const payment = plan?.access && !isGrant(plan) ? plan : purchase ?? plan
+  const location = countryCode(locationCountry(customer))
+  const country = location || countryCode(payment?.country)
+  const countryLabel = location ? countryName(country) : `Store country · ${countryName(country)}`
+  const store = payment?.store === "play" ? "play_store" : payment?.store
+  const showStore = store === "app_store" || store === "mac_app_store" || store === "play_store"
+  return (
+    <span className="flex items-center gap-1.5 text-sm font-medium">
+      {country && <span role="img" aria-label={countryLabel} title={countryLabel} className="shrink-0 text-base leading-none">{flag(country)}</span>}
+      {showStore && <span role="img" aria-label={RC_STORES[store]} title={RC_STORES[store]} className="shrink-0"><StoreIcon store={store} className="size-4" /></span>}
+      <span className="min-w-0 wrap-anywhere max-sm:line-clamp-2 sm:truncate">{name}</span>
+    </span>
   )
 }
 
@@ -181,7 +202,7 @@ export function PaidUsage({ customers, search, connected, scroll }: {
                 <tr key={c.id} className="group hover:bg-muted/50">
                   <th scope="row" className="sticky left-0 border-b bg-card text-left font-normal group-hover:bg-muted">
                     <a href={hrefWith({ customer: c.id }, route)} title={`${name} · ${c.id}`} className="block w-36 px-3 py-2 hover:underline focus-visible:-outline-offset-2 sm:w-48">
-                      <span className="block truncate text-sm font-medium">{name}</span>
+                      <CustomerIdentity customer={c} name={name} />
                       <span className="block truncate text-muted-foreground">{hasData ? `${plural(active, "day")} · ${customerState(c).label}` : gap}</span>
                     </a>
                   </th>
