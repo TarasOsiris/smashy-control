@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react"
+import { useRef, useState, type ReactNode } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import {
   Activity, ArrowDown, ArrowDownWideNarrow, ArrowLeft, ArrowUp, ArrowUpDown, ArrowUpNarrowWide, Bug, CalendarClock, CalendarDays, CalendarPlus, ChevronDown, CircleCheck, CircleDollarSign, CircleHelp, CircleSlash, Clock, Copy, Cpu, CreditCard, Dot, Download, Flag, Gift, Hash, History,
@@ -12,6 +12,7 @@ import {
   type Customer, type CustomerIssue, type RcSubscription, CUSTOMER_SORTS, type CustomerSort, matchedId, matchesSearch, sortCustomers, sortName, sortsUp, riskReasons, RISK_REASONS, type CustomerLinks, type JourneyItem, type Session, atRisk, contact, grantEnds, isGrant, place, readAnalysis, usesNow, locationCountry, storeCountry, deviceLocale, localeLanguage, type AnalysisAction, type AnalysisSection, type CustomerAnalysis, type Finding, type FindingTone } from "@/lib/customers"
 import { clock, dateTime, dayLabel, money, number, plural, relative, time } from "@/lib/format"
 import { AdsSection } from "./reviews"
+import { PaidUsage } from "./paid-usage"
 import { FunnelSection } from "./funnel"
 import { isFailure } from "@/lib/health"
 import { useCustomer, useCustomerAnalysis, useCustomers } from "@/lib/queries"
@@ -442,6 +443,8 @@ function CustomerSearch({ value, onChange }: { value: string; onChange: (v: stri
 export function CustomersTab({ app }: { app: App }) {
   const { params } = useRoute(), selected = params.get("customer")
   const query = useCustomers(app.id)
+  const usage = params.get("tab") === "usage"
+  const scroll = useRef({ view: "", left: 0, top: 0 })
   // The list's filter, sort and search live in the address, so a link (and the way back from a portrait) keeps them.
   const [platform, setPlatform] = useParam("platform", "all", ["all", ...Object.keys(CUSTOMER_PLATFORMS)])
   const [filter] = useParam<Filter>("show", "paying", FILTERS), [reason, setReason] = useParam<string>("reason", ""), [search, setSearch] = useParam<string>("q", "")
@@ -457,6 +460,19 @@ export function CustomersTab({ app }: { app: App }) {
   if (!customers.length) return (
     <Empty className="border"><EmptyHeader><EmptyTitle>No customers imported yet</EmptyTitle>
       <EmptyDescription>The host collects all RevenueCat customers hourly, including free users, with their activity from PostHog and errors from Sentry.</EmptyDescription></EmptyHeader></Empty>
+  )
+  const header = (
+    <>
+      <CustomerSearch value={search} onChange={usage ? (q) => setParams({ q, page: null }) : setSearch} />
+      <LinkNote links={links} app={app} />
+      {!!links.pending && <p className="mb-3 text-sm text-muted-foreground">{number(customers.length)} of {number(links.discovered ?? customers.length + links.pending)} customers imported. {plural(links.pending, "customer")} are waiting for their billing history to be checked. The customer list updates as the import progresses.</p>}
+    </>
+  )
+  if (usage) return (
+    <div className="max-md:min-h-dvh">
+      {header}
+      <PaidUsage customers={customers} search={search.trim()} connected={!!links.posthog} scroll={scroll} />
+    </div>
   )
   const onPlatform = (c: Customer) => platform === "all" || customerPlatform(c) === platform
   const scoped = customers.filter(onPlatform)
@@ -480,9 +496,7 @@ export function CustomersTab({ app }: { app: App }) {
   const [, , noun] = GROUPS[filter], SortIcon = SORT_ICONS[sort], flip = `Reverse order: ${sortName(sort, !reversed)}`
   return (
     <div className={cn("customers-tab", needle && "max-md:min-h-dvh")}>
-      <CustomerSearch value={search} onChange={setSearch} />
-      <LinkNote links={links} app={app} />
-      {!!links.pending && <p className="mb-3 text-sm text-muted-foreground">{number(customers.length)} of {number(links.discovered ?? customers.length + links.pending)} customers imported. {plural(links.pending, "customer")} are waiting for their billing history to be checked. The customer list updates as the import progresses.</p>}
+      {header}
       <div className="mb-4 space-y-1.5">
         <ToggleGroup type="single" variant="outline" size="sm" value={platform} onValueChange={(v) => v && setPlatform(v)} aria-label="Customer platform" className="flex flex-wrap justify-start">
           <ToggleGroupItem value="all"><MonitorSmartphone />All platforms {number(customers.length)}</ToggleGroupItem>
@@ -978,7 +992,7 @@ function CustomerPortrait({ app, id }: { app: App; id: string }) {
   }
   const a = analysis.data, working = a?.status === "queued" || a?.status === "running", hasAnalysis = !!a?.analysis?.result
   const route = useRoute()
-  const back = <a href={hrefWith({ customer: null, range: null }, route)} className="mb-4 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" />All customers</a>
+  const back = <a href={hrefWith({ customer: null, range: null }, route)} className="mb-4 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" />{route.params.get("tab") === "usage" ? "Paid usage" : "All customers"}</a>
   if (!query.data) {
     if (query.error instanceof ApiError && query.error.status === 404) return <>{back}<Empty className="border"><EmptyHeader><EmptyTitle>No portrait yet</EmptyTitle><EmptyDescription>This customer is new to the panel. Their portrait arrives with the next hourly import.</EmptyDescription></EmptyHeader></Empty></>
     if (query.error) return <>{back}<Alert variant="destructive"><OctagonAlert /><AlertDescription>{query.error.message}</AlertDescription></Alert></>

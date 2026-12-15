@@ -1,4 +1,4 @@
-import { CircleAlert, FlaskConical, FolderGit2, Globe, Package, Pencil, Plus, ScrollText, Star, TrendingUp, Users } from "lucide-react"
+import { CalendarDays, CircleAlert, FlaskConical, FolderGit2, Globe, Package, Pencil, Plus, ScrollText, Star, TrendingUp, Users } from "lucide-react"
 import { LOG_VIEWS, PLATFORM_ORDER, releaseLines, staleImports, timeline, type App, type AppsData, type LogView } from "@/lib/applog"
 import { relative } from "@/lib/format"
 import { useAnalytics, useAppsData, useAsoOverview, useCustomerSummary, useCustomers, useReviews, useWebsiteOverview } from "@/lib/queries"
@@ -130,7 +130,7 @@ function AppDetail({ app, data }: { app: App; data: AppsData }) {
   const { platform, view, set } = useLogParams(app.platformKeys), ids = new Set([app.id]), analytics = useAnalytics().data
   // Everyone sees the log, versions and the testing queue; only the owner and admins see the app's customers.
   const asked = params.get("tab") ?? "log"
-  const tab = asked === "versions" || asked === "testing" || asked === "reviews" || asked === "website" || asked === "aso" || (fullAccess && asked === "customers") ? asked : "log"
+  const tab = asked === "versions" || asked === "testing" || asked === "reviews" || asked === "website" || asked === "aso" || (fullAccess && (asked === "customers" || asked === "usage")) ? asked : "log"
   const reviews = useReviews(app.id).data
   const website = useWebsiteOverview().data?.apps?.find((w) => w.appId === app.id)
   // Recommendations in the first market's latest Pumf.it report, for the ASO tab's label.
@@ -176,6 +176,7 @@ function AppDetail({ app, data }: { app: App; data: AppsData }) {
           <TabsTrigger value="website"><Globe />Website</TabsTrigger>
           <TabsTrigger value="aso"><TrendingUp />ASO{!!advice && <span className="text-xs tabular-nums text-muted-foreground" title="Recommendations in the latest Pumf.it report">{advice}</span>}</TabsTrigger>
           {fullAccess && <TabsTrigger value="customers"><Users />Customers{paying !== undefined && <span className="text-xs tabular-nums text-muted-foreground">{paying}</span>}</TabsTrigger>}
+          {fullAccess && <TabsTrigger value="usage"><CalendarDays />Paid usage</TabsTrigger>}
         </TabsList>
         <TabsContent value="log">{log}</TabsContent>
         <TabsContent value="versions"><VersionsTab app={app} data={data} analytics={analytics} /></TabsContent>
@@ -184,6 +185,7 @@ function AppDetail({ app, data }: { app: App; data: AppsData }) {
         <TabsContent value="website"><WebsiteTab app={app} /></TabsContent>
         <TabsContent value="aso"><AsoTab app={app} /></TabsContent>
         {fullAccess && <TabsContent value="customers"><CustomersTab app={app} /></TabsContent>}
+        {fullAccess && <TabsContent value="usage"><CustomersTab key={app.id} app={app} /></TabsContent>}
       </Tabs>
     </>
   )

@@ -1,11 +1,11 @@
 import { Fragment, useEffect, type ReactNode } from "react"
 import {
-  Activity, ChevronRight, DatabaseBackup, FlaskConical, LayoutGrid, Layers, MessageSquare, Package, ScrollText, Server, Settings, Star, User, UserCheck, Users, Workflow, type LucideIcon,
+  Activity, CalendarDays, ChevronRight, DatabaseBackup, FlaskConical, LayoutGrid, Layers, MessageSquare, Package, ScrollText, Server, Settings, Star, User, UserCheck, Users, Workflow, type LucideIcon,
 } from "lucide-react"
 import { customerName } from "@/lib/applog"
 import { contact } from "@/lib/customers"
 import { display, useAppsData, useCustomers, useProjects } from "@/lib/queries"
-import { href, useRoute } from "@/lib/router"
+import { href, hrefWith, useRoute } from "@/lib/router"
 import { useSession } from "@/lib/session"
 import { cn } from "@/lib/utils"
 import { AppIcon } from "./app-icon"
@@ -15,7 +15,7 @@ type Crumb = { label: string; href: string; icon: ReactNode }
 const icon = (Icon: LucideIcon) => <Icon className="size-4 shrink-0" aria-hidden />
 
 const APP_TABS: Record<string, [string, LucideIcon]> = {
-  log: ["Log", ScrollText], versions: ["Versions", Package], testing: ["Testing", FlaskConical], reviews: ["Reviews", Star], customers: ["Customers", Users],
+  log: ["Log", ScrollText], versions: ["Versions", Package], testing: ["Testing", FlaskConical], reviews: ["Reviews", Star], customers: ["Customers", Users], usage: ["Paid usage", CalendarDays],
 }
 const INFRA: Record<string, [string, LucideIcon]> = {
   overview: ["Overview", Server], projects: ["All projects", Layers], operations: ["Operations", Workflow], monitoring: ["Monitoring", Activity], backups: ["Backups", DatabaseBackup],
@@ -24,7 +24,7 @@ const BOT_TABS: Record<string, [string, LucideIcon]> = { claims: ["Claims", User
 
 /** Where the page sits, from the section down to the open app, tab, customer or project; each step links back to its view. */
 function useCrumbs(): Crumb[] {
-  const { page, params } = useRoute(), { fullAccess } = useSession(), apps = useAppsData().data
+  const route = useRoute(), { page, params } = route, { fullAccess } = useSession(), apps = useAppsData().data
   const app = page === "apps" ? apps?.apps.find((a) => a.slug === params.get("app")) : undefined
   const tab = params.get("tab") ?? "", customer = params.get("customer"), open = params.get("open")
   // Both lists are already loaded by the page that shows them; the trail only reads the cache.
@@ -48,10 +48,15 @@ function useCrumbs(): Crumb[] {
   const crumbs: Crumb[] = [{ label: "All apps", href: "#apps", icon: icon(LayoutGrid) }]
   if (!app) return crumbs
   crumbs.push({ label: app.name, href: href("apps", { app: app.slug }), icon: <AppIcon app={app} className="size-4 shrink-0 rounded text-[7px]" /> })
-  if (APP_TABS[tab] && tab !== "log") crumbs.push({ label: APP_TABS[tab][0], href: href("apps", { app: app.slug, tab }), icon: icon(APP_TABS[tab][1]) })
-  if (tab === "customers" && customer) {
+  const customerTab = tab === "customers" || tab === "usage"
+  if (customerTab && !fullAccess) return crumbs
+  if (APP_TABS[tab] && tab !== "log") {
+    const link = customerTab ? hrefWith({ customer: null, range: null }, route) : href("apps", { app: app.slug, tab })
+    crumbs.push({ label: APP_TABS[tab][0], href: link, icon: icon(APP_TABS[tab][1]) })
+  }
+  if (customerTab && customer) {
     const c = customers?.find((x) => x.id === customer)
-    crumbs.push({ label: (c && contact(c).name) || customerName(customer), href: href("apps", { app: app.slug, tab, customer }), icon: icon(User) })
+    crumbs.push({ label: (c && contact(c).name) || customerName(customer), href: hrefWith({}, route), icon: icon(User) })
   }
   return crumbs
 }
