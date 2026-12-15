@@ -62,10 +62,49 @@ describe("Paid usage", () => {
     await user.click(screen.getByRole("button", { name: "Next" }))
     expect(table.querySelectorAll("tbody tr")).toHaveLength(1)
     expect(table).toHaveTextContent("paid-50")
+    await user.click(screen.getByRole("button", { name: /^Active, 51 customers, 100%/ }))
+    expect(table.querySelectorAll("tbody tr")).toHaveLength(50)
+    expect(location.hash).toBe(url + "&days=7&activity=active")
     await user.type(screen.getByRole("textbox", { name: /Find a customer/ }), "nobody")
     expect(await screen.findByText("No paid customers match this search")).toBeVisible()
     await user.keyboard("{Escape}")
     await waitFor(() => expect(screen.getByText("Page 1 of 2")).toBeVisible())
+  })
+
+  it("groups customers by active days and filters the table without a change to the chart totals", async () => {
+    const user = userEvent.setup(), data = customers(), [s, , buyer] = data.customers
+    const sample = (id: string, days: number, ago = 0, checked = 0) => ({
+      ...s, id, posthogChecked: Date.now() - checked * 86400000,
+      posthog: { ...s.posthog, daily: Array.from({ length: days }, (_, i) => [utcDay(i + ago), 5, 0]) },
+    })
+    const people = [sample("frequent", 7), sample("regular", 6), sample("quiet", 1, 20), sample("late", 1, 20, 1), buyer]
+    mockApi((path) => path.startsWith("/api/customers?") ? { ...data, customers: people } : routes()(path))
+    await renderApp(url)
+    const chart = within(await screen.findByRole("group", { name: "Customer activity" }))
+    const group = (name: RegExp) => chart.getByRole("button", { name })
+    expect(group(/^Very active/)).toHaveAccessibleName("Very active, 1 customer, 20%, 7+ active days")
+    expect(group(/^Active/)).toHaveAccessibleName("Active, 1 customer, 20%, 1–6 active days")
+    expect(group(/^Dormant/)).toHaveAccessibleName("Dormant, 1 customer, 20%, 0 active days")
+    expect(group(/^Unknown/)).toHaveAccessibleName(/^Unknown, 2 customers, 40%/)
+    await user.click(group(/^Dormant/))
+    const table = screen.getByRole("table")
+    expect(table.querySelectorAll("tbody tr")).toHaveLength(1)
+    expect(table).toHaveTextContent("quiet")
+    expect(table.querySelector("thead td")).toHaveTextContent("0 / 1")
+    expect(group(/^Unknown/)).toHaveAccessibleName(/^Unknown, 2 customers, 40%/)
+    await user.click(group(/^Unknown/))
+    expect(table).toHaveTextContent("late")
+    expect(table.querySelectorAll("tbody tr")).toHaveLength(2)
+    await user.click(group(/^Dormant/))
+    await user.click(screen.getByRole("radio", { name: "30d" }))
+    expect(table).toHaveTextContent("No customers in this group.")
+    await user.click(screen.getByRole("button", { name: "All groups" }))
+    await user.click(screen.getByRole("radio", { name: "7d" }))
+    expect(group(/^Very active/)).toHaveAccessibleName("Very active, 2 customers, 40%, 4+ active days")
+    await user.click(screen.getByRole("radio", { name: "Sessions" }))
+    expect(group(/^Very active/)).toHaveAccessibleName("Very active, 2 customers, 40%, 4+ active days")
+    await user.type(screen.getByRole("textbox", { name: /Find a customer/ }), "regular")
+    expect(group(/^Very active/)).toHaveAccessibleName(/^Very active, 1 customer, 100%/)
   })
 
   it("does not request customer data for an app log member", async () => {

@@ -23,28 +23,73 @@ const shades = [
   "bg-blue-700 text-white dark:bg-blue-400 dark:text-slate-950",
 ]
 
-/** The daily totals include every match, even when the table shows only one page. */
-function usageRows(customers: Customer[], days: number, now: number) {
+const groups = [
+  { key: "very", label: "Very active", color: "bg-teal-600 dark:bg-teal-400" },
+  { key: "active", label: "Active", color: "bg-blue-500 dark:bg-blue-400" },
+  { key: "dormant", label: "Dormant", color: "bg-amber-500 dark:bg-amber-400" },
+  { key: "unknown", label: "Unknown", color: "bg-slate-400 dark:bg-slate-500" },
+] as const
+type ActivityGroup = typeof groups[number]["key"]
+const percent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 })
+
+/** The chart covers all search matches. The daily totals cover the selected group on all pages. */
+function usageRows(customers: Customer[], days: number, selected: ActivityGroup | undefined) {
+  const now = Date.now()
   const dates = activitySeries(undefined, days, now).reverse().map(({ day }) => ({ day, active: 0, checked: 0 }))
-  const rows = customers.map((customer) => {
+  const today = dates[0].day, threshold = Math.ceil(days / 2)
+  const totals = { very: 0, active: 0, dormant: 0, unknown: 0 }
+  const rows = []
+  let missing = 0
+  for (const customer of customers) {
     const daily = customer.posthog?.daily
     const checked = daily?.length ? utcDay(customer.posthogChecked || now) : ""
     const byDay = new Map(daily?.map((item) => [item[0], item]))
-    let active = 0, hasData = false
+    let active = 0
+    for (const { day } of dates) if (byDay.get(day)?.[1]) active++
+    const hasData = active > 0 || checked >= dates[days - 1].day
+    if (!hasData) missing++
+    const complete = !!customer.posthogChecked && checked >= today
+    const group = active ? (active >= threshold ? "very" : "active") : (complete ? "dormant" : "unknown")
+    totals[group]++
+    if (selected && group !== selected) continue
     for (const column of dates) {
       const events = byDay.get(column.day)?.[1]
-      if (column.day > checked && !events) continue
-      hasData = true
-      column.checked++
-      if (events) {
-        active++
-        column.active++
-      }
+      if (column.day <= checked || events) column.checked++
+      if (events) column.active++
     }
-    return { customer, byDay, checked, active, hasData }
-  })
+    rows.push({ customer, byDay, checked, active, hasData })
+  }
   rows.sort((a, b) => b.active - a.active || Number(b.hasData) - Number(a.hasData) || b.customer.spent - a.customer.spent)
-  return { rows, dates }
+  return { rows, dates, totals, threshold, missing }
+}
+
+function ActivityBreakdown({ totals, total, threshold, selected }: {
+  totals: Record<ActivityGroup, number>; total: number; threshold: number; selected?: ActivityGroup
+}) {
+  const rules = { very: `${threshold}+ active days`, active: `1–${threshold - 1} active days`, dormant: "0 active days", unknown: "Gaps and no events" }
+  return (
+    <div role="group" aria-label="Customer activity" className="rounded-lg border bg-card p-3">
+      <p className="mb-2 text-xs text-muted-foreground">Select a group to filter the table.</p>
+      <div className="flex h-4 overflow-hidden rounded-full" aria-hidden>
+        {groups.map(({ key, color }) => <span key={key} className={color} style={{ flexGrow: totals[key] }} />)}
+      </div>
+      <div className="mt-2 grid grid-cols-2 gap-1 lg:grid-cols-4">
+        {groups.map(({ key, label, color }) => (
+          <button key={key} type="button" aria-pressed={selected === key} disabled={!totals[key] && selected !== key}
+            aria-label={`${label}, ${plural(totals[key], "customer")}, ${percent.format(totals[key] / total)}, ${rules[key]}`}
+            onClick={() => setParams({ activity: selected === key ? null : key, page: null })}
+            className="rounded-md border border-transparent p-2 text-left enabled:cursor-pointer enabled:hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring aria-pressed:border-foreground/40 aria-pressed:bg-muted">
+            <span className="flex items-center gap-1.5 font-medium"><span className={cn("size-2.5 rounded-full", color)} />{label}</span>
+            <span className="flex items-baseline gap-2 tabular-nums">
+              <strong className="text-lg font-semibold">{count(totals[key])}</strong>
+              <span className="text-xs text-muted-foreground">{percent.format(totals[key] / total)}</span>
+            </span>
+            <span className="block text-xs text-muted-foreground">{rules[key]}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  )
 }
 
 function dataGap(c: Customer, connected: boolean) {
@@ -58,30 +103,29 @@ export function PaidUsage({ customers, search, connected, scroll }: {
   customers: Customer[]; search: string; connected: boolean; scroll: RefObject<{ view: string; left: number; top: number }>
 }) {
   const route = useRoute()
-  const [period, setPeriod] = useParam("days", "14", periods)
+  const [period] = useParam("days", "14", periods)
   const [metric, setMetric] = useParam("metric", "events", metrics)
   const paid = customers.filter(isPaying)
   const matches = search ? paid.filter((c) => matchesSearch(c, search)) : paid
-  const { rows, dates } = usageRows(matches, Number(period), Date.now())
+  const selected = groups.find((g) => g.key === route.params.get("activity"))
+  const { rows, dates, totals, threshold, missing } = usageRows(matches, Number(period), selected?.key)
   const pages = Math.ceil(rows.length / pageSize)
   const page = Math.min(pages, Math.max(1, Math.floor(Number(route.params.get("page"))) || 1))
   const start = (page - 1) * pageSize
-  // Keep both axes on return from a portrait. A new page, period or search starts at the first cell.
-  const view = `${page}:${period}:${search}`
+  // Keep both axes on return from a portrait. A new page, group, period or search starts at the first cell.
+  const view = `${page}:${period}:${selected?.key}:${search}`
   const table = useCallback((box: HTMLDivElement | null) => {
     if (!box) return
     box.scrollLeft = scroll.current.view === view ? scroll.current.left : 0
     box.scrollTop = scroll.current.view === view ? scroll.current.top : 0
     return () => { scroll.current = { view, left: box.scrollLeft, top: box.scrollTop } }
   }, [scroll, view])
-  const active = rows.filter((r) => r.active).length
-  const missing = rows.filter((r) => !r.hasData).length
   const levels = metric === "events" ? [1, 10, 50, 100] : [1, 2, 3, 5]
 
-  if (!rows.length) return (
+  if (!matches.length) return (
     <Empty className="border"><EmptyHeader>
       <EmptyTitle>{paid.length ? "No paid customers match this search" : "No paid customers yet"}</EmptyTitle>
-      <EmptyDescription>{paid.length ? "Clear the search to see all paid customers." : "This page shows current subscribers and customers who paid for permanent access."}</EmptyDescription>
+      <EmptyDescription>{paid.length ? "Clear the search to see paid customers." : "This page shows current subscribers and customers who paid for permanent access."}</EmptyDescription>
     </EmptyHeader></Empty>
   )
   return (
@@ -89,17 +133,24 @@ export function PaidUsage({ customers, search, connected, scroll }: {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-base font-semibold">Daily usage by paid customer</h2>
-          <p role="status" className="text-sm text-muted-foreground">{plural(rows.length, "customer")} · {missing < rows.length && <>{count(active)} active in {period} days · </>}{count(missing)} without daily data</p>
+          <p role="status" className="text-sm text-muted-foreground">{plural(matches.length, "customer")} · Last {period} days · {count(totals.very + totals.active)} with events · {count(missing)} without daily data</p>
         </div>
         <div className="flex flex-wrap gap-2">
           <ToggleGroup type="single" variant="outline" spacing={0} value={metric} onValueChange={(v) => v && setMetric(v as typeof metric)} aria-label="Daily count">
             <ToggleGroupItem value="events">Events</ToggleGroupItem><ToggleGroupItem value="sessions">Sessions</ToggleGroupItem>
           </ToggleGroup>
-          <ToggleGroup type="single" variant="outline" spacing={0} value={period} onValueChange={(v) => v && setPeriod(v as typeof period)} aria-label="Usage period">
+          <ToggleGroup type="single" variant="outline" spacing={0} value={period} onValueChange={(v) => v && setParams({ days: v === "14" ? null : v, page: null })} aria-label="Usage period">
             {periods.map((p) => <ToggleGroupItem key={p} value={p}>{p}d</ToggleGroupItem>)}
           </ToggleGroup>
         </div>
       </div>
+      <ActivityBreakdown totals={totals} total={matches.length} threshold={threshold} selected={selected?.key} />
+      {selected && (
+        <div className="flex items-center gap-3">
+          <span role="status" className="font-medium">{selected.label} · {plural(rows.length, "customer")}</span>
+          <Button size="sm" variant="outline" onClick={() => setParams({ activity: null, page: null })}>All groups</Button>
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
         <span>Daily {metric} (UTC)</span>
         {levels.map((n, i) => <span key={n} className={cn("rounded px-1.5 py-1", shades[i + 1])}>{n}+</span>)}
@@ -122,6 +173,7 @@ export function PaidUsage({ customers, search, connected, scroll }: {
             </tr>
           </thead>
           <tbody>
+            {!rows.length && <tr><td colSpan={dates.length + 1} className="py-4 text-left"><span className="sticky left-3 text-muted-foreground">No customers in this group.</span></td></tr>}
             {rows.slice(start, start + pageSize).map(({ customer: c, byDay, active, checked, hasData }) => {
               const name = contact(c).name || customerName(c.id)
               const gap = dataGap(c, connected)
