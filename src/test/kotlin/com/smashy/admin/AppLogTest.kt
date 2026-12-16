@@ -322,7 +322,9 @@ class AppLogTest {
             assertEquals(4, log.importCustomers(obj("app" to captions, "project" to "projf6cc2c24", "events" to listOf(
                 event("txn:sub1:1", "trial", now - 3_000), event("txn:sub1:2", "conversion", now - 2_000, 19.99), event("cancel:sub1:1", "cancel", now - 1_000),
                 event("cancel:sub2:1", "trial_cancel", now - 500),
-                event("bad key!", "trial", now), event("txn:sub1:3", "teleport", now), event("txn:sub1:4", "trial", 0)))))
+                event("bad key!", "trial", now), event("txn:sub1:4", "trial", 0)))))
+            // A kind the panel does not know fails the whole import, so the host sends it again after the panel learns it.
+            assertFailsWith<IllegalArgumentException> { log.importCustomers(obj("app" to captions, "project" to "projf6cc2c24", "events" to listOf(event("txn:sub1:5", "trial", now), event("txn:sub1:3", "teleport", now)))) }
             // Re-importing the same key updates the event instead of adding another.
             log.importCustomers(obj("app" to captions, "project" to "projf6cc2c24", "events" to listOf(event("txn:sub1:2", "conversion", now - 2_000, 21.0))))
             val events = log.customerEvents(captions)

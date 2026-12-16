@@ -912,18 +912,17 @@ def rc_products(key,project):
 def gross(revenue):
  return round(float((revenue or {}).get('gross') or 0),2),((revenue or {}).get('currency') or '')[:3]
 def trial_cancelled_at(key,project,customer,sub):
- """When RevenueCat recorded the cancellation of this subscription's current trial (epoch milliseconds), or None."""
- try:items=rc_list(key,'/projects/'+project+'/customers/'+urllib.parse.quote(customer,safe='')+'/events?environment=production')
- except (urllib.error.URLError,ValueError):return None
+ """When RevenueCat recorded the cancellation of this subscription's current trial (epoch milliseconds), or None.
+ A failed request fails the import, so the next run tries again instead of keeping a wrong date."""
+ items=rc_list(key,'/projects/'+project+'/customers/'+urllib.parse.quote(customer,safe='')+'/events?environment=production')
  start=sub.get('current_period_starts_at') or 0
  times=[e.get('occurred_at') for e in items if e.get('type')=='PURCHASES_CANCELLATION' and (e.get('body') or {}).get('original_transaction_id')==sub.get('store_subscription_identifier')]
  times=[int(t) for t in times if isinstance(t,(int,float)) and t>=start]
  return max(times) if times else None
-def subscription_events(key,project,customer,sub,products,previous,now,known,resend_trial_cancel=False):
+def subscription_events(key,project,customer,sub,products,previous,now,known,resend_trial_cancel):
  """Events of one subscription: trial start, first payment (new or converted trial), renewals and expiry from its
  transactions, plus cancellations, resumptions and billing problems noticed between imports. Returns events and the
- state signature to remember. resend_trial_cancel sends a trial cancellation that an earlier import noticed again, dated
- when RevenueCat recorded it."""
+ state signature to remember. resend_trial_cancel sends an open trial cancellation again, dated when RevenueCat recorded it."""
  sid=sub['id'];product=products.get(sub.get('product_id'),{})
  base={'customer':customer,'product':product.get('name',''),'period':product.get('period',''),'store':(sub.get('store') or '')[:40],'country':(sub.get('country') or '')[:2],'ownership':(sub.get('ownership') or '')[:30]}
  status=sub.get('status');renew=sub.get('auto_renewal_status')
@@ -947,8 +946,11 @@ def subscription_events(key,project,customer,sub,products,previous,now,known,res
  # Cancelling, resuming and billing trouble carry no date in RevenueCat: they are dated when an import first notices them.
  if known and not shared:
   was=previous or [None,'will_renew',None,None]
-  if status in LIVE_SUBSCRIPTION and renew=='will_not_renew' and was[1]!='will_not_renew':events.append({**base,'key':'cancel:'+sid+':'+str(sub.get('current_period_starts_at')),'at':int(now*1000),'kind':'cancel' if status!='trialing' else 'trial_cancel'})
-  elif resend_trial_cancel and status=='trialing' and renew=='will_not_renew':events.append({**base,'key':'cancel:'+sid+':'+str(sub.get('current_period_starts_at')),'at':trial_cancelled_at(key,project,customer,sub) or int(now*1000),'kind':'trial_cancel'})
+  cancelled_at=None
+  if status in LIVE_SUBSCRIPTION and renew=='will_not_renew' and was[1]!='will_not_renew':cancelled_at=int(now*1000)
+  # Without RevenueCat's record the date is unknown, so nothing is sent (the first-import rule).
+  elif resend_trial_cancel and status=='trialing' and renew=='will_not_renew':cancelled_at=trial_cancelled_at(key,project,customer,sub)
+  if cancelled_at:events.append({**base,'key':'cancel:'+sid+':'+str(sub.get('current_period_starts_at')),'at':cancelled_at,'kind':'cancel' if status!='trialing' else 'trial_cancel'})
   if previous and status in LIVE_SUBSCRIPTION and renew=='will_renew' and was[1]=='will_not_renew':events.append({**base,'key':'resume:'+sid+':'+str(int(now)),'at':int(now*1000),'kind':'resume'})
   if status in ('in_grace_period','in_billing_retry') and was[0] not in ('in_grace_period','in_billing_retry'):events.append({**base,'key':'billing:'+sid+':'+str(sub.get('current_period_starts_at')),'at':int(now*1000),'kind':'billing'})
  return events,signature
@@ -958,7 +960,7 @@ def customer_events(key,project,products,cache,now):
  known=bool(cache.get('ready'));subs=cache.setdefault('subs',{});spend=cache.setdefault('customers',{})
  events=[];one_time=any(p['one_time'] for p in products.values());refresh_ownership=cache.get('ownershipVersion')!=1
  # Until December 2026 the panel dropped trial cancellations, so the first import after the fix sends the open ones again.
- resend=known and cache.get('trialCancelVersion')!=1
+ resend=cache.get('trialCancelVersion')!=1
  for customer,(status,total) in rc_customers(key,project).items():
   live=any(v['customer']==customer and v['signature'][0] in LIVE_SUBSCRIPTION for v in subs.values())
   # Lapsed subscribers and one-time buyers whose spend has not changed have nothing new.

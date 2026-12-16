@@ -283,9 +283,10 @@ class CustomerEventTest(unittest.TestCase):
         self.products={'prodY':{'name':'Captions Bro Yearly','period':'year','store_id':'yearly','one_time':False}}
         self.subs={'sub1':{'id':'sub1','product_id':'prodY','store':'app_store','country':'US','environment':'production','status':'active','auto_renewal_status':'will_renew','current_period_starts_at':2000,'ends_at':None,'total_revenue_in_usd':{'gross':19.99}}}
         self.transactions={'sub1':[{'id':'t2','purchased_at':2000,'revenue_in_usd':{'gross':19.99,'currency':'USD'},'revenue_in_local_currency':{'gross':18.99,'currency':'EUR'}},{'id':'t1','purchased_at':1000,'revenue_in_usd':{'gross':0},'revenue_in_local_currency':{'gross':0}}]}
-        self.calls=[]
+        self.calls=[];self.events=[]
     def rc_list(self,key,path,limit=2000):
         self.calls.append(path)
+        if '/events' in path:return self.events
         if path.endswith('/subscriptions'):return list(self.subs.values())
         if '/transactions' in path:return self.transactions[path.split('/subscriptions/')[1].split('/')[0]]
         return []
@@ -328,20 +329,18 @@ class CustomerEventTest(unittest.TestCase):
     def test_cancelled_trials_are_sent_again_once_at_the_time_revenuecat_recorded(self):
         self.subs['sub1'].update(status='trialing',auto_renewal_status='will_not_renew',store_subscription_identifier='GPA.1',total_revenue_in_usd={'gross':0})
         self.transactions['sub1']=[{'id':'t1','purchased_at':2000,'revenue_in_usd':{'gross':0},'revenue_in_local_currency':{'gross':0}}]
-        cancellations=[{'type':'PURCHASES_CANCELLATION','occurred_at':2500,'body':{'original_transaction_id':'GPA.1'}},
-                       {'type':'PURCHASES_CANCELLATION','occurred_at':2600,'body':{'original_transaction_id':'GPA.other'}},
-                       {'type':'PURCHASES_CANCELLATION','occurred_at':1500,'body':{'original_transaction_id':'GPA.1'}}]
-        base=self.rc_list
-        self.rc_list=lambda key,path,limit=2000:(self.calls.append(path) or cancellations) if '/events' in path else base(key,path,limit)
-        # An import before the fix noticed the cancellation; the panel dropped it.
+        self.events=[{'type':'PURCHASES_CANCELLATION','occurred_at':2500,'body':{'original_transaction_id':'GPA.1'}},
+                     {'type':'PURCHASES_CANCELLATION','occurred_at':2600,'body':{'original_transaction_id':'GPA.other'}},
+                     {'type':'PURCHASES_CANCELLATION','occurred_at':1500,'body':{'original_transaction_id':'GPA.1'}}]
+        # A cache from before the fix: the trial was already cancelled, and its cancellation was never kept.
         cache={}
-        self.run_import(cache,now=5);self.run_import(cache,now=6);cache.pop('trialCancelVersion')
+        self.run_import(cache,now=5);cache.pop('trialCancelVersion')
         events=self.run_import(cache,now=7)
         self.assertEqual([(e['key'],e['kind'],e['at']) for e in events],[('cancel:sub1:2000','trial_cancel',2500)])
         self.assertEqual(self.run_import(cache,now=8),[])
-        # Without RevenueCat's record, the import dates it when it noticed it.
-        cancellations.clear();cache.pop('trialCancelVersion')
-        self.assertEqual([e['at'] for e in self.run_import(cache,now=9)],[9000])
+        # Without RevenueCat's record the date is unknown, so nothing is sent.
+        self.events=[];cache.pop('trialCancelVersion')
+        self.assertEqual(self.run_import(cache,now=9),[])
 
     def test_first_import_does_not_invent_cancellation_dates(self):
         self.subs['sub1']['auto_renewal_status']='will_not_renew'

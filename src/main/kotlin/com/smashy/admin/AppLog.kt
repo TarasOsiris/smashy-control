@@ -392,6 +392,8 @@ class AppLog(private val db: Store, seedApps: Boolean = false) {
         val project = value.str("project"); require(project.matches(Regex("(proj)?[a-f0-9]{6,20}"))) { "Invalid RevenueCat project." }
         val events = (value["events"] as? JsonArray).orEmpty().map { it.jsonObject }
         require(events.size <= 5000) { "Too many events in one import." }
+        // An unknown kind means the host script and the panel disagree: fail the import so the host retries it, instead of losing the events.
+        events.map { it.str("kind") }.firstOrNull { it !in customerKinds }?.let { throw IllegalArgumentException("Unknown customer event kind: ${it.take(40)}.") }
         val now = System.currentTimeMillis()
         fun text(e: JsonObject, key: String, max: Int) = e.str(key).trim().take(max)
         fun amount(e: JsonObject, key: String) = ((e[key] as? JsonPrimitive)?.doubleOrNull ?: 0.0).takeIf { it.isFinite() && it in -100_000.0..100_000.0 } ?: 0.0
@@ -399,7 +401,7 @@ class AppLog(private val db: Store, seedApps: Boolean = false) {
         return db.atomic {
             events.sumOf { e ->
                 val key = e.str("key"); val kind = e.str("kind"); val customer = e.str("customer"); val at = e.long("at")
-                if (!releaseKey.matches(key) || kind !in customerKinds || customer.isEmpty() || customer.length > 300 || at !in 1..(now + 86_400_000)) return@sumOf 0
+                if (!releaseKey.matches(key) || customer.isEmpty() || customer.length > 300 || at !in 1..(now + 86_400_000)) return@sumOf 0
                 val currency = text(e, "currency", 3).uppercase().takeIf { it.matches(Regex("[A-Z]{3}")) }.orEmpty()
                 db.execute("INSERT INTO app_customer_events(app_id,key,at,kind,project,customer,product,period,store,country,usd,amount,currency,ownership,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) " +
                     "ON CONFLICT(app_id,key) DO UPDATE SET at=excluded.at, kind=excluded.kind, project=excluded.project, customer=excluded.customer, product=excluded.product, period=excluded.period, store=excluded.store, " +
