@@ -189,14 +189,52 @@ describe("reviews, ads, uptime and conversion", () => {
     expect(shown).toHaveLength(1); expect(shown[0]).toMatch(/★★☆☆☆.*Body c.*Android.*German.*Version 0\.1\.18/)
   })
 
-  it("puts Apple Ads spend next to the customers it brought, by campaign and keyword", async () => {
-    mockApi((path) => path.startsWith("/api/ads") ? ads : routes()(path))
+  it("shows Apple Ads in its own tab: totals against the period before, campaigns with status and budget, and their keywords", async () => {
+    const day = (ago: number) => new Date(Date.now() - ago * D).toISOString().slice(0, 10)
+    const paused = { ...ads.campaigns[0], campaignId: 2, campaign: "Captions Bro Canada", status: "PAUSED", dailyBudget: 5, countries: ["CA"], firstDay: null, lastDay: null, spend: 0, impressions: 0, taps: 0, installs: 0, totalInstalls: 0, customers: 0, trials: 0, paying: 0, revenue: 0, costPerTrial: null, costPerPaying: null }
+    const data = { ...ads, updated: Date.now() - 3600000, campaigns: [paused, { ...ads.campaigns[0], status: "RUNNING", dailyBudget: 10, countries: ["US"] }],
+      keywords: [{ ...ads.keywords[0], status: "RUNNING", bid: 1.4 }, { ...ads.keywords[0], campaignId: 2, campaign: "Captions Bro Canada", keywordId: 4, keyword: "untertitel", spend: 5 }],
+      days: [{ day: day(1), campaignId: 1, campaign: "Captions Bro US", spend: 120, currency: "USD", impressions: 9000, taps: 400, installs: 80, totalInstalls: 90 }] }
+    const asked: string[] = []
+    mockApi((path) => {
+      if (!path.startsWith("/api/ads")) return routes()(path)
+      asked.push(path); const days = Number(new URLSearchParams(path.split("?")[1]).get("days")) || null
+      // The 30 days before spent $60 for 30 installs; the import does not reach back 90 days before the 90-day window.
+      return { ...data, rangeDays: days, since: days ? day(days - 1) : data.since, previous: days ? { spend: 60, installs: 30, complete: days === 30 } : null }
+    })
+    await renderApp("#apps?app=captions-bro&tab=ads")
+    expect(await screen.findByRole("tab", { name: /Apple Ads\s*1/ })).toHaveAttribute("aria-selected", "true")
+    await waitFor(() => expect(document.querySelector('[data-ad-kpi="spend"]')).toHaveTextContent(/Spend, last 30 days\$120\.00\+?\$60\.00vs the 30 days before/))
+    expect(asked).toContain("/api/ads?app=1&days=30")
+    expect(document.querySelector('[data-ad-kpi="cpi"]')).toHaveTextContent(/Cost per install\$1\.50\$0\.50vs \$2\.00/)
+    expect(document.querySelector('[data-ad-kpi="paying"]')).toHaveTextContent(/Paying customers3\$40\.00 a payer/)
+    expect(document.querySelector('[data-ad-kpi="revenue"]')).toHaveTextContent(/They paid\$119\.94.*1\.00× the spend/)
+    // The running campaign first, with its budget and countries; the paused one stays listed.
+    let rows = [...document.querySelectorAll(".ad-row")].map((r) => r.textContent)
+    expect(rows[0]).toMatch(/Captions Bro US.*Running.*🇺🇸.*\$10\.00.*\$120\.00.*9,000.*400.*4%.*80.*\$1\.50.*6.*3.*\$119\.94.*\$40\.00/)
+    expect(rows[1]).toMatch(/Captions Bro Canada.*Paused.*🇨🇦.*No delivery in this period.*\$5\.00.*\$0\.00/)
+    const user = userEvent.setup()
+    // A campaign opens its keywords.
+    await user.click(screen.getByRole("button", { name: "Captions Bro US" }))
+    expect(location.hash).toMatch(/ads=keywords/); expect(location.hash).toMatch(/campaign=1/)
+    rows = [...document.querySelectorAll(".ad-row")].map((r) => r.textContent)
+    expect(rows).toHaveLength(1); expect(rows[0]).toMatch(/subtitles.*Running.*Captions Bro US › Exact.*exact.*\$1\.40.*\$80\.00/)
+    await user.click(screen.getByRole("button", { name: /All campaigns/ }))
+    expect(document.querySelectorAll(".ad-row")).toHaveLength(2)
+    expect(document.querySelector('[data-ad-kpi="installs"]')).toHaveTextContent(/Installs80167%.*vs before/)
+    // Without the full 90 days before, no comparison: the spend a day instead.
+    await user.click(screen.getByRole("radio", { name: "90d" }))
+    await waitFor(() => expect(document.querySelector('[data-ad-kpi="spend"]')).toHaveTextContent(/Spend, last 90 days\$120\.00\$1\.33 a day/))
+    await user.click(screen.getByRole("radio", { name: "All" }))
+    await waitFor(() => expect(asked).toContain("/api/ads?app=1"))
+    expect(document.querySelector('[data-ad-kpi="spend"]')).toHaveTextContent(/Spend, since 2026-10-15/)
+  })
+
+  it("leaves the Apple Ads tab out for an app without campaigns", async () => {
+    mockApi((path) => path.startsWith("/api/ads") ? { since: null, currency: null, revenueCurrency: "USD", days: [], campaigns: [], adGroups: [], keywords: [], customers: { attributed: 0, sinceFirstAdDay: 0, matched: 0 } } : routes()(path))
     await renderApp("#apps?app=captions-bro&tab=customers")
-    const section = await waitFor(() => { const s = document.querySelector(".ads-section"); expect(s).not.toBeNull(); return s as HTMLElement })
-    expect(section).toHaveTextContent(/since 2026-10-15: \$120\.00 spent, \$119\.94 from the customers it brought/)
-    expect(section.querySelector(".ad-row")).toHaveTextContent(/Captions Bro US.*\$120\.00.*400.*80.*6.*3.*\$119\.94.*\$20\.00.*\$40\.00/)
-    await userEvent.setup().click(within(section).getByRole("radio", { name: "Keywords" }))
-    expect(section.querySelector(".ad-row")).toHaveTextContent(/subtitles.*Captions Bro US › Exact · exact.*\$80\.00/)
+    await screen.findByRole("tab", { name: /Customers/ })
+    expect(screen.queryByRole("tab", { name: /Apple Ads/ })).toBeNull()
   })
 
   it("lists website uptime with failures first and certificates about to expire", async () => {

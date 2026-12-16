@@ -176,8 +176,62 @@ class InsightsTest {
             assertFailsWith<IllegalArgumentException> { insights.importAds(obj("app" to app, "from" to day1, "to" to day2, "rows" to listOf(JsonObject(ad(day1, "campaign", 1.0) + ("currency" to JsonPrimitive("dollars")))))) }
             assertEquals(35.0, insights.ads(app)["campaigns"]!!.jsonArray.single().jsonObject["spend"]!!.jsonPrimitive.double)
             assertFailsWith<NoSuchElementException> { insights.ads(9999) }
-            assertEquals(obj("since" to null, "currency" to null, "revenueCurrency" to "USD", "days" to emptyList<String>(), "campaigns" to emptyList<String>(), "adGroups" to emptyList<String>(), "keywords" to emptyList<String>(),
+            assertEquals(obj("since" to null, "rangeDays" to null, "updated" to null, "currency" to null, "revenueCurrency" to "USD", "days" to emptyList<String>(), "campaigns" to emptyList<String>(), "adGroups" to emptyList<String>(), "keywords" to emptyList<String>(),
                 "customers" to obj("attributed" to 0, "sinceFirstAdDay" to 0, "matched" to 0)), insights.ads(log.apps().first { it.str("name") == "Tennis Tracker" }.long("id")))
+        }
+    }
+
+    @Test fun `apple ads show what each campaign is now and narrow to a window`() {
+        Store(":memory:").use { db ->
+            val log = AppLog(db, seedApps = true); val insights = Insights(db); val app = captions(log); val now = System.currentTimeMillis()
+            fun day(ago: Long) = java.time.LocalDate.now(java.time.ZoneOffset.UTC).minusDays(ago).toString()
+            fun state(level: String, campaign: Long, name: String, status: String, amount: Double, group: Long = 0, keyword: Long = 0, countries: List<String> = emptyList()) = obj(
+                "level" to level, "campaignId" to campaign, "adGroupId" to group, "keywordId" to keyword, "name" to name, "status" to status, "amount" to amount, "currency" to "USD", "countries" to countries, "matchType" to if (level == "keyword") "EXACT" else "")
+            insights.importAds(obj("app" to app, "from" to day(30), "to" to day(0), "rows" to listOf(ad(day(20), "campaign", 10.0), ad(day(2), "campaign", 4.0), ad(day(2), "keyword", 4.0, adGroup = 222, keyword = 333)),
+                "entities" to listOf(state("campaign", 111, "Captions Bro Ukraine", "RUNNING", 7.0, countries = listOf("UA")), state("campaign", 555, "Captions Bro Canada", "PAUSED", 5.0, countries = listOf("CA")),
+                    state("keyword", 111, "captions", "PAUSED", 1.2, group = 222, keyword = 333), state("adgroup", 111, "Video editors", "RUNNING", 0.8, group = 222),
+                    // Listed, but no delivery in the window.
+                    state("keyword", 111, "subtitles", "PAUSED", 0.9, group = 222, keyword = 335),
+                    // Skipped: a keyword without its ad group.
+                    state("keyword", 111, "subtitles", "RUNNING", 1.0, keyword = 334))))
+            log.importPortraits(obj("app" to app, "project" to "projf6cc2c24", "customers" to listOf(
+                obj("id" to "old", "status" to "active", "spent" to 9.99, "revenuecat" to obj("firstSeen" to now - 15L * 86_400_000, "attributes" to obj("\$campaign" to "Captions Bro Ukraine"))),
+                obj("id" to "new", "status" to "active", "spent" to 4.99, "revenuecat" to obj("firstSeen" to now, "attributes" to obj("\$campaign" to "Captions Bro Ukraine"))))))
+            val all = insights.ads(app)
+            assertEquals(day(20), all.str("since")); assertEquals(JsonNull, all["previous"]); assertTrue(all.long("updated") >= now)
+            val campaigns = all["campaigns"]!!.jsonArray.map { it.jsonObject }.associateBy { it.long("campaignId") }
+            val ukraine = campaigns.getValue(111)
+            assertEquals(listOf("RUNNING", "UA"), listOf(ukraine.str("status"), ukraine["countries"]!!.jsonArray.single().jsonPrimitive.content)); assertEquals(7.0, ukraine["dailyBudget"]!!.jsonPrimitive.double)
+            assertEquals(listOf(14.0, 2L, 14.98), listOf(ukraine["spend"]!!.jsonPrimitive.double, ukraine.long("paying"), ukraine["revenue"]!!.jsonPrimitive.double))
+            // The paused campaign delivered nothing, but it still shows with its budget and no customers.
+            val canada = campaigns.getValue(555)
+            assertEquals(listOf("Captions Bro Canada", "PAUSED"), listOf(canada.str("campaign"), canada.str("status"))); assertEquals(0.0, canada["spend"]!!.jsonPrimitive.double)
+            assertEquals(JsonNull, canada["firstDay"]); assertEquals(0L, canada.long("customers"))
+            val keywords = all["keywords"]!!.jsonArray.map { it.jsonObject }
+            assertEquals(listOf("captions", "subtitles"), keywords.map { it.str("keyword") })
+            assertEquals("PAUSED", keywords[0].str("status")); assertEquals(1.2, keywords[0]["bid"]!!.jsonPrimitive.double); assertFalse(keywords[0].containsKey("countries"))
+            assertEquals(listOf("Captions Bro Ukraine", "Video editors", "EXACT", "USD"), listOf("campaign", "adGroup", "matchType", "currency").map { keywords[1].str(it) })
+            assertEquals(listOf(0.0, 0.9), listOf(keywords[1]["spend"]!!.jsonPrimitive.double, keywords[1]["bid"]!!.jsonPrimitive.double)); assertEquals(JsonNull, keywords[1]["firstDay"])
+            // The last 7 days: only the recent spend, and only the customer first seen in that window.
+            val week = insights.ads(app, 7)
+            assertEquals(day(6), week.str("since")); assertEquals(7L, week.long("rangeDays"))
+            // Nothing spent in the 7 days before, and the import reaches back that far.
+            assertEquals(obj("spend" to 0.0, "installs" to 0, "complete" to true), week["previous"])
+            assertEquals(obj("spend" to 10.0, "installs" to 10, "complete" to false), insights.ads(app, 20)["previous"])
+            val recent = week["campaigns"]!!.jsonArray.map { it.jsonObject }.first { it.long("campaignId") == 111L }
+            assertEquals(listOf(4.0, 1L, 4.99), listOf(recent["spend"]!!.jsonPrimitive.double, recent.long("paying"), recent["revenue"]!!.jsonPrimitive.double))
+            assertEquals(2, week["days"]!!.jsonArray.size, "the daily series is not cut to the window")
+            // Entities are replaced with each import that has them, and kept by one that does not.
+            insights.importAds(obj("app" to app, "from" to day(1), "to" to day(0), "rows" to emptyList<String>()))
+            assertEquals(2, insights.ads(app)["campaigns"]!!.jsonArray.size)
+            insights.importAds(obj("app" to app, "from" to day(1), "to" to day(0), "rows" to emptyList<String>(), "entities" to listOf(state("campaign", 111, "Captions Bro Ukraine", "PAUSED", 7.0))))
+            assertEquals(listOf("PAUSED"), insights.ads(app)["campaigns"]!!.jsonArray.map { it.jsonObject.str("status") })
+            // An entity that does not fit is left out, and the spend still imports.
+            for (bad in listOf(obj("status" to "running!"), obj("amount" to -1.0), obj("countries" to listOf("Ukraine")), obj("matchType" to "exact match"))) {
+                assertEquals(1, insights.importAds(obj("app" to app, "from" to day(1), "to" to day(0), "rows" to listOf(ad(day(1), "campaign", 1.0)), "entities" to listOf(JsonObject(state("campaign", 111, "x", "RUNNING", 1.0) + bad)))))
+                assertEquals(JsonNull, insights.ads(app)["campaigns"]!!.jsonArray.single().jsonObject["status"])
+            }
+            assertFailsWith<IllegalArgumentException> { insights.ads(app, 0) }
         }
     }
 
@@ -208,6 +262,8 @@ class InsightsTest {
             val ads = client.get("/api/ads?app=$app") { header(HttpHeaders.Cookie, owner) }
             assertEquals(HttpStatusCode.OK, ads.status, ads.bodyAsText()); assertTrue(Json.parseToJsonElement(ads.bodyAsText()).jsonObject["campaigns"] is JsonArray)
             assertEquals(HttpStatusCode.BadRequest, client.get("/api/ads") { header(HttpHeaders.Cookie, owner) }.status)
+            assertEquals(HttpStatusCode.OK, client.get("/api/ads?app=$app&days=30") { header(HttpHeaders.Cookie, owner) }.status)
+            assertEquals(HttpStatusCode.BadRequest, client.get("/api/ads?app=$app&days=week") { header(HttpHeaders.Cookie, owner) }.status)
         }
     }
 

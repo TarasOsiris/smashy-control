@@ -153,8 +153,9 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
             customerAnalysisInput, readOnly = false, additionalScope = "customers") { a, g ->
             analyses.requestCustomer(log, requireApp(a).long("id"), analysisCustomer(a), actor(g))
         },
-        McpTool("get_ad_performance", "Get Apple Ads performance", "customers", "Apple Search Ads spend of one app per campaign and keyword (impressions, taps, installs) next to the customers the ads brought (by their attribution): trials, paying customers, revenue, and cost per trial and per paying customer. Empty until Apple Ads credentials are configured on the host.",
-            schema(appRequired, "keywords" to i("How many keywords to include, biggest spend first.", 0, 200, 30), required = listOf("app"))) { a, _ -> adPerformance(a) },
+        McpTool("get_ad_performance", "Get Apple Ads performance", "customers", "Apple Ads spend of one app per campaign, ad group and keyword (impressions, taps, installs) next to the customers the ads brought (by their attribution): trials, paying customers, revenue, and cost per trial and per paying customer, with what each is now (running or paused, a campaign's daily budget and countries, a bid). Empty until Apple Ads credentials are configured on the host.",
+            schema(appRequired, "days" to i("Only the last this many days, counting today (UTC); leave out for every imported day.", 1, 3650),
+                "keywords" to i("How many keywords to include, biggest spend first.", 0, 200, 30), required = listOf("app"))) { a, _ -> adPerformance(a) },
         McpTool("list_projects", "List server projects", "infra", "Every Coolify resource (applications, services, databases): status, domain, project and environment, the owner's display name and notes, containers, runtime share over 24 hours, error lines seen in its logs, and open incidents.",
             schema("status" to s("Only these resources.", listOf("all", "problems", "running", "stopped")), "search" to s("Only resources whose name, domain, project or notes contain this."), "refresh" to b("Read Coolify again instead of the 10-second cache.", false))) { a, _ -> listProjects(a) },
         McpTool("get_project_logs", "Get project logs", "infra", "The latest container log lines of a Coolify resource (up to 150), with credentials redacted. Each read is recorded in the panel's audit trail.",
@@ -407,14 +408,16 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
     }
 
     private fun adPerformance(a: JsonObject): JsonElement {
-        val app = requireApp(a); val ads = insights.ads(app.long("id")); val keywords = a.int("keywords", 30, 0..200)
-        if (ads["since"] is JsonNull || ads["since"] == null) return o("app" to app.str("slug"), "note" to "No Apple Ads data: the import runs once ~/.config/smashy-control/apple-ads.json exists on the host.")
-        fun row(r: JsonObject, vararg names: String) = JsonObject(r.filterKeys { it in names.toSet() + setOf("spend", "currency", "impressions", "taps", "installs", "totalInstalls", "trials", "paying", "revenue", "costPerTrial", "costPerPaying") })
+        val app = requireApp(a); val days = a.wholeOrNull("days", 1L..3650)?.toInt()
+        val ads = insights.ads(app.long("id"), days); val keywords = a.int("keywords", 30, 0..200)
+        if ((ads["since"] is JsonNull || ads["since"] == null) && ads.list("campaigns").isEmpty()) return o("app" to app.str("slug"), "note" to "No Apple Ads data: the import runs once ~/.config/smashy-control/apple-ads.json exists on the host.")
+        fun row(r: JsonObject, vararg names: String) = JsonObject(r.filterKeys { it in names.toSet() + setOf("status", "spend", "currency", "impressions", "taps", "installs", "totalInstalls", "trials", "paying", "revenue", "costPerTrial", "costPerPaying") })
         return o("app" to app.str("slug"), "since" to ads["since"], "spendCurrency" to ads["currency"], "revenueCurrency" to ads["revenueCurrency"], "customers" to ads["customers"],
-            "campaigns" to ads.list("campaigns").map { row(it, "campaign", "firstDay", "lastDay") },
-            "adGroups" to ads.list("adGroups").map { row(it, "campaign", "adGroup") },
-            "keywords" to ads.list("keywords").sortedByDescending { it.num("spend") }.take(keywords).map { row(it, "campaign", "adGroup", "keyword", "matchType") },
-            "about" to "Customers count toward a campaign or keyword by their Apple Search Ads attribution, only those first seen since the first imported ad day; revenue is what they paid so far, before store fees.")
+            "campaigns" to ads.list("campaigns").map { row(it, "campaign", "firstDay", "lastDay", "dailyBudget", "countries") },
+            "adGroups" to ads.list("adGroups").map { row(it, "campaign", "adGroup", "bid") },
+            "keywords" to ads.list("keywords").sortedByDescending { it.num("spend") }.take(keywords).map { row(it, "campaign", "adGroup", "keyword", "matchType", "bid") },
+            "about" to "Customers count toward a campaign or keyword by their Apple Search Ads attribution, only those first seen since the window's first day; revenue is what they paid so far, before store fees. Status, budget and bids are as of the last import.",
+            "previous" to ads["previous"])
     }
 
     private fun websiteAnalytics(a: JsonObject): JsonElement {

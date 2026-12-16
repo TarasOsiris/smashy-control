@@ -1,7 +1,7 @@
-import { CalendarDays, CircleAlert, FlaskConical, FolderGit2, Globe, Package, Pencil, Plus, ScrollText, Star, TrendingUp, Users } from "lucide-react"
+import { CalendarDays, CircleAlert, FlaskConical, FolderGit2, Globe, Megaphone, Package, Pencil, Plus, ScrollText, Star, TrendingUp, Users } from "lucide-react"
 import { LOG_VIEWS, PLATFORM_ORDER, releaseLines, staleImports, timeline, type App, type AppsData, type LogView } from "@/lib/applog"
 import { relative } from "@/lib/format"
-import { useAnalytics, useAppsData, useAsoOverview, useCustomerSummary, useCustomers, useReviews, useWebsiteOverview } from "@/lib/queries"
+import { useAds, useAnalytics, useAppsData, useAsoOverview, useCustomerSummary, useCustomers, useReviews, useWebsiteOverview } from "@/lib/queries"
 import { href, navigate, useRoute } from "@/lib/router"
 import { useSession } from "@/lib/session"
 import { cn } from "@/lib/utils"
@@ -28,6 +28,7 @@ import { ratingsFor } from "@/lib/insights"
 import { ReviewsTab, useLowReviews } from "./reviews"
 import { WebsiteTab } from "./website"
 import { AsoTab } from "./aso"
+import { AdsTab } from "./ads"
 import { useMemo } from "react"
 
 function StaleWarning({ data, error }: { data?: AppsData; error?: Error | null }) {
@@ -130,7 +131,10 @@ function AppDetail({ app, data }: { app: App; data: AppsData }) {
   const { platform, view, set } = useLogParams(app.platformKeys), ids = new Set([app.id]), analytics = useAnalytics().data
   // Everyone sees the log, versions and the testing queue; only the owner and admins see the app's customers.
   const asked = params.get("tab") ?? "log"
-  const tab = asked === "versions" || asked === "testing" || asked === "reviews" || asked === "website" || asked === "aso" || (fullAccess && (asked === "customers" || asked === "usage")) ? asked : "log"
+  const tab = asked === "versions" || asked === "testing" || asked === "reviews" || asked === "website" || asked === "aso" || (fullAccess && (asked === "customers" || asked === "usage" || asked === "ads")) ? asked : "log"
+  // The Apple Ads tab shows for apps that have campaigns (or when a link asks for it).
+  const ads = useAds(app.id, fullAccess, 30).data, hasAds = !!ads?.since || !!ads?.campaigns?.length || tab === "ads"
+  const runningAds = ads?.campaigns?.filter((c) => c.status === "RUNNING").length
   const reviews = useReviews(app.id).data
   const website = useWebsiteOverview().data?.apps?.find((w) => w.appId === app.id)
   // Recommendations in the first market's latest Pumf.it report, for the ASO tab's label.
@@ -177,6 +181,7 @@ function AppDetail({ app, data }: { app: App; data: AppsData }) {
           <TabsTrigger value="aso"><TrendingUp />ASO{!!advice && <span className="text-xs tabular-nums text-muted-foreground" title="Recommendations in the latest Pumf.it report">{advice}</span>}</TabsTrigger>
           {fullAccess && <TabsTrigger value="customers"><Users />Customers{paying !== undefined && <span className="text-xs tabular-nums text-muted-foreground">{paying}</span>}</TabsTrigger>}
           {fullAccess && <TabsTrigger value="usage"><CalendarDays />Paid usage</TabsTrigger>}
+          {fullAccess && hasAds && <TabsTrigger value="ads"><Megaphone />Apple Ads{!!runningAds && <span className="text-xs tabular-nums text-muted-foreground" title="Campaigns running now">{runningAds}</span>}</TabsTrigger>}
         </TabsList>
         <TabsContent value="log">{log}</TabsContent>
         <TabsContent value="versions"><VersionsTab app={app} data={data} analytics={analytics} /></TabsContent>
@@ -186,6 +191,7 @@ function AppDetail({ app, data }: { app: App; data: AppsData }) {
         <TabsContent value="aso"><AsoTab app={app} /></TabsContent>
         {fullAccess && <TabsContent value="customers"><CustomersTab app={app} /></TabsContent>}
         {fullAccess && <TabsContent value="usage"><CustomersTab key={app.id} app={app} /></TabsContent>}
+        {fullAccess && <TabsContent value="ads"><AdsTab key={app.id} app={app} /></TabsContent>}
       </Tabs>
     </>
   )

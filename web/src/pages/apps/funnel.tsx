@@ -33,7 +33,7 @@ function Steps({ title, icon: Icon, steps, note }: { title: string; icon: typeof
 
 /** From opening the app to renewing, over 90 days, and what Apple Ads returned for what it cost (owner only). */
 export function FunnelSection({ app }: { app: App }) {
-  const data = useAppsData().data, analytics = useAnalytics().data, ads = useAds(app.id).data
+  const data = useAppsData().data, analytics = useAnalytics().data, ads = useAds(app.id, true, FUNNEL_DAYS).data
   const website = useWebsiteOverview().data?.apps?.find((w) => w.appId === app.id)
   if (!data) return null
   const f = funnel(data, app, analytics, ads, Date.now(), website)

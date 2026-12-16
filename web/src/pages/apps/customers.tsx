@@ -11,7 +11,6 @@ import {
   acquisition, activitySeries, breakdown, currentPlan, customerState, deviceName, eventLabel, firstSeen, isPaying, journey, lastActive, overview, CUSTOMER_PLATFORMS, customerPlatform, normalizePlatform, type CustomerPlatform, posthogCustomerLink, sentryCustomerLink, sentryIssueLink, shortDate, utcDay,
   type Customer, type CustomerIssue, type RcSubscription, CUSTOMER_SORTS, type CustomerSort, matchedId, matchesSearch, sortCustomers, sortName, sortsUp, riskReasons, RISK_REASONS, type CustomerLinks, type JourneyItem, type Session, atRisk, contact, grantEnds, isGrant, place, readAnalysis, usesNow, locationCountry, storeCountry, deviceLocale, localeLanguage, type AnalysisAction, type AnalysisSection, type CustomerAnalysis, type Finding, type FindingTone } from "@/lib/customers"
 import { clock, dateTime, dayLabel, money, number, plural, relative, time } from "@/lib/format"
-import { AdsSection } from "./reviews"
 import { PaidUsage } from "./paid-usage"
 import { FunnelSection } from "./funnel"
 import { isFailure } from "@/lib/health"
@@ -510,7 +509,6 @@ export function CustomersTab({ app }: { app: App }) {
       <div hidden={!!needle} className="customers-summary">
         <Overview list={scoped} />
         {platform === "all" && <FunnelSection app={app} />}
-        {platform === "all" && <AdsSection app={app} />}
       </div>
       <div className="customer-toolbar mb-3 space-y-2">
         <ToggleGroup type="single" variant="outline" size="sm" value={filter} onValueChange={(v) => v && showGroup(v as Filter)} aria-label="Show" className="flex flex-wrap justify-start">

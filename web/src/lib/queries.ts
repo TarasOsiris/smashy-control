@@ -79,8 +79,11 @@ export function useReviews(app?: number) {
   return useQuery({ queryKey: ["reviews", app ?? "all"], refetchInterval: 600000, queryFn: () => api<ReviewsData>(`/api/reviews${app ? `?app=${app}` : ""}`) })
 }
 /** Apple Ads spend of an app, joined with the customers it brought (owner only). */
-export function useAds(app: number, enabled = true) {
-  return useQuery({ queryKey: ["ads", app], enabled, refetchInterval: 600000, queryFn: () => api<AdsData>(`/api/ads?app=${app}`) })
+export function useAds(app: number, enabled = true, days?: number) {
+  // The import runs every 6 hours, so a few minutes stale is fine. Another window of the same app shows the last one while it loads.
+  return useQuery({ queryKey: ["ads", app, days ?? "all"], enabled, staleTime: 300000, refetchInterval: 600000,
+    placeholderData: (previous, query) => (query?.queryKey[1] === app ? previous : undefined),
+    queryFn: () => api<AdsData>(`/api/ads?app=${app}${days ? `&days=${days}` : ""}`) })
 }
 /** GA4 landing page traffic overview across apps; updates hourly. */
 export function useWebsiteOverview() {

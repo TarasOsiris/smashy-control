@@ -941,7 +941,7 @@ class UptimeTest(unittest.TestCase):
 
 
 class AppleAdsTest(unittest.TestCase):
-    """Apple Ads has no credentials on this host yet: the token and report calls are mocked to Apple's documented shapes."""
+    """The token and Apple Ads Platform API calls are mocked to the shapes the live API answered with."""
     config={'client_id':'SEARCHADS.client','team_id':'SEARCHADS.team','key_id':'key-1','org_id':'40669820'}
 
     def write_config(self,directory,mode=0o600):
@@ -979,16 +979,35 @@ class AppleAdsTest(unittest.TestCase):
         self.assertEqual((claims['iss'],claims['sub'],jwt.get_unverified_header(sent['client_secret'])['kid']),('SEARCHADS.team','SEARCHADS.client','key-1'))
 
     def reports(self,url,headers,data=None,method=None,timeout=30):
-        self.assertEqual((method,headers['Authorization'],headers['X-AP-Context']),('POST','Bearer access','orgId=40669820'))
+        """Apple Ads Platform API v1 answers, in the shapes the live API gave on 2026-12-16."""
+        self.assertEqual((method,headers['Authorization'],headers['X-AP-Context']),('POST','Bearer access','adAccountId=40669820'))
         body=json.loads(data);self.bodies.append((url,body))
-        metrics=lambda date,amount,impressions:{'date':date,'impressions':impressions,'taps':impressions//20,'tapInstalls':impressions//100,'totalInstalls':impressions//90,'localSpend':{'amount':amount,'currency':'USD'}}
-        if url.endswith('/reports/campaigns'):
-            rows=[{'metadata':{'campaignId':111,'campaignName':'Captions Bro Ukraine','adamId':6770987720},'granularity':[metrics('2026-11-12','12.50',1000),metrics('2026-11-13','7.25',500)]},
-                  {'metadata':{'campaignId':555,'campaignName':'Someone else','adamId':999},'granularity':[metrics('2026-11-13','3.00',100)]}]
-            page=rows[body['selector']['pagination']['offset']:][:1]
-            return {'data':{'reportingDataResponse':{'row':page}},'pagination':{'totalResults':2,'startIndex':body['selector']['pagination']['offset'],'itemsPerPage':1}}
-        if url.endswith('/reports/campaigns/111/adgroups'):return {'data':{'reportingDataResponse':{'row':[{'metadata':{'adGroupId':222,'adGroupName':'Video editors'},'granularity':[metrics('2026-11-12','10.00',800)]}]}},'pagination':{'totalResults':1}}
-        if url.endswith('/reports/campaigns/111/keywords'):return {'data':{'reportingDataResponse':{'row':[{'metadata':{'keywordId':333,'keyword':'captions','matchType':'EXACT','adGroupId':222,'adGroupName':'Video editors'},'granularity':[metrics('2026-11-12','6.00',400)]}]}},'pagination':{'totalResults':1}}
+        money=lambda amount:{'amount':amount,'currency':'USD'}
+        metrics=lambda date,amount,impressions:{'date':date,'impressions':impressions,'taps':impressions//20,'tapInstalls':impressions//100,'totalInstalls':impressions//90,'localSpend':money(amount)}
+        offset=body['pagination']['offset']
+        if url==maintenance.ADS_API+'/campaigns/query':
+            return {'result':[{'id':111,'name':'Captions Bro Ukraine','promotedObjectId':'6770987720','status':'ENABLED','displayStatus':'RUNNING','dailyBudget':{'value':money('7')},'startTime':'2026-11-01T10:00:00.000','targeting':{'countryOrRegion':{'include':['UA']}}},
+                              {'id':112,'name':'Captions Bro Canada','promotedObjectId':'6770987720','status':'PAUSED','displayStatus':'PAUSED','dailyBudget':{'value':money('5')},'startTime':'2026-11-02T10:00:00.000','targeting':{'countryOrRegion':{'include':['CA']}}},
+                              {'id':555,'name':'Someone else','promotedObjectId':'999','displayStatus':'RUNNING'}],'pagination':{'offset':0,'pageSize':3,'totalCount':3}}
+        if url.endswith('/reports/apps/campaigns/query'):
+            rows=[{'metadata':{'id':111,'name':'Captions Bro Ukraine','promotedObjectId':'6770987720'},'granularMetrics':[metrics('2026-11-12','12.50',1000),metrics('2026-11-13','7.25',500),{'date':'2026-11-11'},metrics('2026-11-10','0',0)]},
+                  {'metadata':{'id':555,'name':'Someone else','promotedObjectId':'999'},'granularMetrics':[metrics('2026-11-13','3.00',100)]}]
+            return {'result':{'rows':rows[offset:][:1]},'pagination':{'offset':offset,'pageSize':1,'totalCount':2}}
+        campaign=body.get('filters',[{}])[0].get('value')
+        if url==maintenance.ADS_API+'/adgroups/query':
+            items={111:[{'id':222,'name':'Video editors','campaignId':111,'displayStatus':'RUNNING','bidStrategy':{'bid':money('0.8')}}]}.get(campaign[0],[])
+            return {'result':items,'pagination':{'totalCount':len(items)}}
+        if url==maintenance.ADS_API+'/keywords/query':
+            # The list also holds keywords that did not deliver in the window.
+            items={111:[{'id':333,'text':'captions','matchType':'EXACT','adGroupId':222,'campaignId':111,'displayStatus':'PAUSED','bid':money('1.2')},
+                        {'id':334,'text':'subtitles','matchType':'BROAD','adGroupId':222,'campaignId':111,'displayStatus':'ON HOLD','bid':money('0.9'),'deleted':True}]}.get(campaign[0],[])
+            return {'result':items,'pagination':{'totalCount':len(items)}}
+        if url.endswith('/reports/apps/adgroups/query'):
+            rows={'111':[{'metadata':{'id':222,'name':'Video editors','campaignId':111,'displayStatus':'RUNNING','bidStrategy':{'bid':money('0.8')}},'granularMetrics':[metrics('2026-11-12','10.00',800)]}]}.get(campaign[0],[])
+            return {'result':{'rows':rows},'pagination':{'totalCount':len(rows)}}
+        if url.endswith('/reports/apps/keywords/query'):
+            rows={'111':[{'metadata':{'id':333,'text':'captions','matchType':'EXACT','adGroupId':222,'campaignId':111,'displayStatus':'PAUSED','bid':money('1.2'),'adGroup':{'name':'Video editors'}},'granularMetrics':[metrics('2026-11-12','6.00',400)]}]}.get(campaign[0],[])
+            return {'result':{'rows':rows},'pagination':{'totalCount':len(rows)}}
         raise AssertionError(url)
 
     def run_import(self,state,now,directory,mode=0o600,config=True):
@@ -1007,21 +1026,44 @@ class AppleAdsTest(unittest.TestCase):
             state={}
             sent=self.run_import(state,now=1794550000,directory=directory)
             self.assertEqual(self.tokens,1)
-            # The first import reads 30 days, page by page, ad groups and keywords only for campaigns of known apps.
-            self.assertEqual([url.rsplit('/v5',1)[1] for url,_ in self.bodies],['/reports/campaigns','/reports/campaigns','/reports/campaigns/111/adgroups','/reports/campaigns/111/keywords'])
-            body=self.bodies[0][1]
-            self.assertEqual((body['startTime'],body['endTime'],body['granularity'],body['timeZone'],body['returnRowTotals']),('2026-10-14','2026-11-13','DAILY','UTC',False))
-            self.assertEqual(self.bodies[3][1]['selector']['orderBy'],[{'field':'keywordId','sortOrder':'ASCENDING'}])
-            self.assertEqual([s['app'] for s in sent],[1,2]);self.assertEqual(sent[1]['rows'],[])
-            self.assertEqual((sent[0]['from'],sent[0]['to']),('2026-10-14','2026-11-13'))
-            rows=sent[0]['rows']
+            # The first import reads 90 days, page by page. Per campaign of a known app it reads the ad group and keyword lists,
+            # and the reports only for a campaign that delivered in the window (not the paused one).
+            lists=['/adgroups/query','/keywords/query']
+            self.assertEqual([url.rsplit('/v1',1)[1] for url,_ in self.bodies],['/campaigns/query','/reports/apps/campaigns/query','/reports/apps/campaigns/query',
+                '/reports/apps/adgroups/query','/adgroups/query','/reports/apps/keywords/query','/keywords/query',*lists])
+            body=self.bodies[1][1]
+            self.assertEqual((body['timeRange'],body['pagination']),({'start':'2026-08-15','end':'2026-11-13','timeZone':'UTC','granularity':'DAILY'},{'offset':0,'pageSize':1000}))
+            self.assertEqual(self.bodies[3][1]['filters'],[{'field':'campaignId','operator':'EQUALS','value':['111']}])
+            self.assertEqual(self.bodies[4][1]['filters'],[{'field':'campaignId','operator':'EQUALS','value':[111]}])
+            # Each app gets the window in pieces of 30 days; only the last piece carries the entities.
+            self.assertEqual([(s['app'],s['from'],s['to'],'entities' in s) for s in sent],[(app,*w) for app in (1,2) for w in
+                (('2026-08-15','2026-09-13',False),('2026-09-14','2026-10-13',False),('2026-10-14','2026-11-12',False),('2026-11-13','2026-11-13',True))])
+            self.assertEqual([r for s in sent[4:] for r in s['rows']],[]);self.assertEqual(sent[7]['entities'],[])
+            rows=[r for s in sent[:4] for r in s['rows']]
             self.assertEqual(rows[0],{'level':'campaign','campaignId':111,'campaign':'Captions Bro Ukraine','adGroupId':0,'adGroup':'','keywordId':0,'keyword':'','matchType':'','day':'2026-11-12','spend':12.5,'currency':'USD','impressions':1000,'taps':50,'installs':10,'totalInstalls':11})
-            self.assertEqual([(r['level'],r['day'],r['spend']) for r in rows],[('campaign','2026-11-12',12.5),('campaign','2026-11-13',7.25),('adgroup','2026-11-12',10.0),('keyword','2026-11-12',6.0)])
-            self.assertEqual({k:rows[3][k] for k in ('campaignId','campaign','adGroupId','adGroup','keywordId','keyword','matchType')},{'campaignId':111,'campaign':'Captions Bro Ukraine','adGroupId':222,'adGroup':'Video editors','keywordId':333,'keyword':'captions','matchType':'EXACT'})
-            # Within six hours nothing runs; after that only the last seven days are read again.
+            self.assertEqual(sent[3]['rows'],[r for r in rows if r['day']=='2026-11-13'])
+            # Days without delivery are left out, whether Apple leaves their figures out or sends zeros.
+            self.assertEqual(sorted((r['level'],r['day'],r['spend']) for r in rows),[('adgroup','2026-11-12',10.0),('campaign','2026-11-12',12.5),('campaign','2026-11-13',7.25),('keyword','2026-11-12',6.0)])
+            keyword=next(r for r in rows if r['level']=='keyword')
+            self.assertEqual({k:keyword[k] for k in ('campaignId','campaign','adGroupId','adGroup','keywordId','keyword','matchType')},{'campaignId':111,'campaign':'Captions Bro Ukraine','adGroupId':222,'adGroup':'Video editors','keywordId':333,'keyword':'captions','matchType':'EXACT'})
+            # What each campaign, ad group and keyword is now; the other advertiser's app and the deleted keyword are left out.
+            self.assertEqual(sent[3]['entities'],[
+                {'level':'campaign','campaignId':111,'adGroupId':0,'keywordId':0,'name':'Captions Bro Ukraine','status':'RUNNING','amount':7.0,'currency':'USD','countries':['UA'],'matchType':''},
+                {'level':'campaign','campaignId':112,'adGroupId':0,'keywordId':0,'name':'Captions Bro Canada','status':'PAUSED','amount':5.0,'currency':'USD','countries':['CA'],'matchType':''},
+                {'level':'adgroup','campaignId':111,'adGroupId':222,'keywordId':0,'name':'Video editors','status':'RUNNING','amount':0.8,'currency':'USD','countries':[],'matchType':''},
+                {'level':'keyword','campaignId':111,'adGroupId':222,'keywordId':333,'name':'captions','status':'PAUSED','amount':1.2,'currency':'USD','countries':[],'matchType':'EXACT'}])
+            self.assertEqual(maintenance.ads_state('keyword',{'id':1,'adGroupId':2,'campaignId':3,'displayStatus':'On hold'})['status'],'ON_HOLD')
+            # Within six hours nothing runs; after that only the last 14 days are read again, in one piece.
             self.assertEqual(self.run_import(state,now=1794550000+3600,directory=directory),[])
             sent=self.run_import(state,now=1794550000+6*3600,directory=directory)
-            self.assertEqual(sent[0]['from'],'2026-11-06')
+            self.assertEqual([(s['from'],s['to']) for s in sent],[('2026-10-30','2026-11-13')]*2)
+
+    def test_an_incomplete_answer_stops_the_import_before_anything_is_replaced(self):
+        for answer in ({'error':{'message':'busy'}},{'result':{'rows':[]},'pagination':{'totalCount':5}}):
+            with self.subTest(answer=answer),patch.object(maintenance,'http_json',return_value=answer):
+                with self.assertRaisesRegex(RuntimeError,'Apple Ads /reports/apps/campaigns/query'):maintenance.ads_report('access',1,'campaigns','2026-11-01','2026-11-02')
+        with patch.object(maintenance,'http_json',return_value={'result':[],'pagination':{'totalCount':0}}):
+            self.assertEqual(maintenance.ads_query('access',1,'/campaigns/query',{}),[])
 
     def test_nothing_runs_without_the_config_and_a_shared_config_is_refused(self):
         with tempfile.TemporaryDirectory() as directory:

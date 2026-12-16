@@ -39,11 +39,15 @@ const amount = (delta: number, format: Kpi["format"]) => (format === "money" ? m
 export const signedDelta = (delta: number, format: Kpi["format"]) => (delta > 0 ? "+" : delta < 0 ? "−" : "") + amount(delta, format)
 export const TONE_TEXT: Record<KpiTone, string> = { good: "text-emerald-700 dark:text-emerald-300", warn: "text-amber-700 dark:text-amber-300", bad: "text-destructive" }
 
-/** Up or down, by a percentage when the earlier figure was large enough, otherwise by the plain difference. */
-export function ChangeTag({ change, delta, format }: { change?: number | null; delta?: number | null; format: Kpi["format"] }) {
+/**
+ * Up or down, by a percentage when the earlier figure was large enough, otherwise by the plain difference. `better` says
+ * which way is good (green): up by default, down for a cost, none for a figure such as spend.
+ */
+export function ChangeTag({ change, delta, format, better = "up" }: { change?: number | null; delta?: number | null; format: Kpi["format"]; better?: "up" | "down" | "none" }) {
   const direction = change ?? delta
   if (direction == null) return null
-  const tint = direction > 0 ? "text-emerald-700 dark:text-emerald-300" : direction < 0 ? "text-destructive" : ""
+  const good = better === "none" || direction === 0 ? null : (direction > 0) === (better === "up")
+  const tint = good === true ? "text-emerald-700 dark:text-emerald-300" : good === false ? "text-destructive" : ""
   return (
     <span className={cn("kpi-change inline-flex items-center font-medium tabular-nums", tint)}>
       {direction > 0 ? <ArrowUp className="size-3" aria-hidden /> : direction < 0 ? <ArrowDown className="size-3" aria-hidden /> : null}

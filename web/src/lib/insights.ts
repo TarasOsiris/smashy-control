@@ -5,12 +5,33 @@ export type RatingSummary = { appId: number; platform: string; day: string; coun
 export type ReviewsData = { reviews: Review[]; ratings: unknown[]; summary: RatingSummary[] }
 
 export type AdTotals = { spend: number; currency: string; impressions: number; taps: number; installs: number; totalInstalls: number; customers: number; trials: number; paying: number; revenue: number; costPerTrial: number | null; costPerPaying: number | null }
+/** What a campaign, ad group or keyword is now, as of the last import: Apple Ads' status (RUNNING, PAUSED, ON_HOLD …), a campaign's countries. */
+export type AdState = { status?: string | null; amountCurrency?: string | null; countries?: string[] }
+export type AdCampaign = AdTotals & AdState & { campaignId: number; campaign: string; firstDay: string | null; lastDay: string | null; dailyBudget?: number }
+export type AdGroup = AdTotals & AdState & { campaignId: number; campaign: string; adGroupId: number; adGroup: string; bid?: number }
+export type AdKeyword = AdTotals & AdState & { campaignId: number; campaign: string; adGroupId: number; adGroup: string; keywordId: number; keyword: string; matchType: string; bid?: number }
+/** One campaign's delivery on one UTC day. */
+export type AdDay = { day: string; campaignId: number; campaign: string; spend: number; currency: string; impressions: number; taps: number; installs: number; totalInstalls: number }
 export type AdsData = {
-  since: string | null; currency: string; revenueCurrency: string
-  campaigns: (AdTotals & { campaignId: number; campaign: string; firstDay: string; lastDay: string })[]
-  adGroups: (AdTotals & { campaignId: number; campaign: string; adGroupId: number; adGroup: string })[]
-  keywords: (AdTotals & { campaignId: number; campaign: string; adGroupId: number; adGroup: string; keywordId: number; keyword: string; matchType: string })[]
+  /** The window's first day (or the first imported day), and the window asked for (null: every imported day). */
+  since: string | null; rangeDays?: number | null; updated?: number | null; currency: string; revenueCurrency: string
+  /** Spend and installs of the same number of days before the window; `complete` when the import covers all of them. */
+  previous?: { spend: number; installs: number; complete: boolean } | null
+  /** Campaign days of the last 180 days, newest first, whatever the window. */
+  days?: AdDay[]
+  campaigns: AdCampaign[]
+  adGroups: AdGroup[]
+  keywords: AdKeyword[]
+  /** Customers with an Apple Ads attribution; of them first seen in the window (or since the first ad day); of those matched to a row. */
   customers: { attributed: number; sinceFirstAdDay: number; matched: number }
+}
+
+/** What the campaigns spent and brought, added up, with the return on ad spend when spend and revenue are both in USD. */
+export function adTotals(ads: AdsData) {
+  const sum = (key: "spend" | "impressions" | "taps" | "installs" | "trials" | "paying" | "revenue") => ads.campaigns.reduce((n, c) => n + c[key], 0)
+  const spend = sum("spend"), revenue = sum("revenue")
+  return { spend, impressions: sum("impressions"), taps: sum("taps"), installs: sum("installs"), trials: sum("trials"), paying: sum("paying"), revenue,
+    roas: spend > 0 && ads.currency === "USD" ? revenue / spend : null }
 }
 
 export type Uptime = { uuid: string; url: string; lastCheck: number; ok: boolean; status: number; error: string; certDays: number | null; checks: number; succeeded: number; successPct: number; medianMs: number | null }

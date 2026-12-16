@@ -468,55 +468,108 @@ def reviews(state,now=None):
  if failed:raise RuntimeError('Review import failed for '+', '.join(failed))
 ADS_EVERY=6*3600
 ADS_CONFIG=pathlib.Path.home()/'.config/smashy-control/apple-ads.json'
-ADS_API='https://api.searchads.apple.com/api/v5'
-# Per campaign, the ad group and keyword reports, each sorted by its own ID so pages stay stable.
-ADS_LEVELS=(('adgroup','/adgroups','adGroupId'),('keyword','/keywords','keywordId'))
+ADS_API='https://api.ads.apple.com/v1'
+# Per campaign, the ad group and keyword lists and reports of the Apple Ads Platform API.
+ADS_LEVELS=(('adgroup','adgroups'),('keyword','keywords'))
+# Days handed to the panel in one import: each import must stay under its 50,000-row limit.
+ADS_CHUNK_DAYS=30
 def ads_token(config,now):
  """An Apple Ads API access token (one hour): OAuth client credentials whose client secret is an ES256 JWT signed with the API private key."""
  import jwt
  secret=jwt.encode({'iss':config['team_id'],'sub':config['client_id'],'aud':'https://appleid.apple.com','iat':int(now),'exp':int(now)+3600},pathlib.Path(config['private_key_path']).expanduser().read_text(),algorithm='ES256',headers={'kid':config['key_id']})
  body=urllib.parse.urlencode({'grant_type':'client_credentials','client_id':config['client_id'],'client_secret':secret,'scope':'searchadsorg'}).encode()
  return http_json('https://appleid.apple.com/auth/oauth2/token',{'Content-Type':'application/x-www-form-urlencoded'},data=body,method='POST')['access_token']
-def ads_report(token,org,path,start,end,order):
- """Every row of one daily Apple Ads report (Campaign Management API v5), 1000 per page."""
- rows=[];offset=0
+def ads_query(token,account,path,body):
+ """Every item of one Apple Ads Platform API query, 1000 per page: report rows (`result.rows`) or objects (`result`). An answer without a result, or that stops before its total, raises: the import replaces stored data, so a partial answer must not reach it."""
+ items=[];offset=0
  while True:
-  body={'startTime':start,'endTime':end,'granularity':'DAILY','timeZone':'UTC','returnRecordsWithNoMetrics':False,'returnRowTotals':False,'returnGrandTotals':False,
-        'selector':{'orderBy':[{'field':order,'sortOrder':'ASCENDING'}],'pagination':{'offset':offset,'limit':1000}}}
-  data=http_json(ADS_API+path,{'Authorization':'Bearer '+token,'X-AP-Context':'orgId='+str(org),'Content-Type':'application/json'},data=json.dumps(body).encode(),method='POST',timeout=60)
-  page=((data.get('data') or {}).get('reportingDataResponse') or {}).get('row') or []
-  rows+=page;offset+=len(page)
-  if not page or offset>=int((data.get('pagination') or {}).get('totalResults') or 0) or offset>=20000:return rows
+  data=http_json(ADS_API+path,{'Authorization':'Bearer '+token,'X-AP-Context':'adAccountId='+str(account),'Content-Type':'application/json'},
+                 data=json.dumps({**body,'pagination':{'offset':offset,'pageSize':1000}}).encode(),method='POST',timeout=60)
+  result=data.get('result')
+  page=result.get('rows') if isinstance(result,dict) else result
+  if not isinstance(page,list):raise RuntimeError('Apple Ads '+path+' answered without a result')
+  total=int((data.get('pagination') or {}).get('totalCount') or 0)
+  items+=page;offset+=len(page)
+  if offset>=total or offset>=20000:return items
+  if not page:raise RuntimeError('Apple Ads '+path+' stopped at '+str(offset)+' of '+str(total))
+def ads_report(token,account,level,start,end,campaign=None):
+ """Daily rows of a campaign, ad group or keyword report in UTC days; ad group and keyword reports are of one campaign."""
+ body={'timeRange':{'start':start,'end':end,'timeZone':'UTC','granularity':'DAILY'}}
+ if campaign:body['filters']=[{'field':'campaignId','operator':'EQUALS','value':[str(campaign)]}]
+ return ads_query(token,account,'/reports/apps/'+level+'/query',body)
+def ads_amount(value):
+ """An Apple Ads money object ({"amount": "1.5", "currency": "USD"}) as (amount, currency)."""
+ value=value if isinstance(value,dict) else {}
+ try:amount=round(float(value.get('amount') or 0),4)
+ except (TypeError,ValueError):amount=0.0
+ return amount,str(value.get('currency') or '')[:3]
+def ads_ids(level,meta,campaign=None):
+ """The campaign, ad group and keyword IDs of a report row's metadata or a list item; ad groups and keywords take a missing campaign ID from their campaign."""
+ own=int(meta.get('id') or 0)
+ if level=='campaign':return {'campaignId':own,'adGroupId':0,'keywordId':0}
+ return {'campaignId':int(meta.get('campaignId') or (campaign or {}).get('campaignId') or 0),'adGroupId':own if level=='adgroup' else int(meta.get('adGroupId') or 0),'keywordId':own if level=='keyword' else 0}
 def ads_rows(report,level,campaign=None):
- """Daily rows of an Apple Ads report: spend in the campaign's currency, impressions, taps, tap-through installs (installs) and all installs (totalInstalls). Ad group and keyword rows take their campaign from the campaign report."""
+ """Daily rows of an Apple Ads report: spend in the campaign's currency, impressions, taps, tap-through installs (installs) and all installs (totalInstalls). The rows do not include days without delivery. Ad group and keyword rows take their campaign from the campaign report."""
  campaign=campaign or {};out=[]
  for row in report:
-  meta=row.get('metadata') or {};app=meta.get('app') or {}
-  base={'level':level,'campaignId':int(meta.get('campaignId') or campaign.get('campaignId') or 0),'campaign':str(meta.get('campaignName') or campaign.get('campaign') or '')[:200],
-        'adamId':str(meta.get('adamId') or app.get('adamId') or campaign.get('adamId') or ''),
-        'adGroupId':int(meta.get('adGroupId') or 0) if level!='campaign' else 0,'adGroup':str(meta.get('adGroupName') or '')[:200] if level!='campaign' else '',
-        'keywordId':int(meta.get('keywordId') or 0) if level=='keyword' else 0,'keyword':str(meta.get('keyword') or '')[:200] if level=='keyword' else '','matchType':str(meta.get('matchType') or '')[:20] if level=='keyword' else ''}
-  for g in row.get('granularity') or []:
-   spend=g.get('localSpend') or {};taps=g.get('tapInstalls',g.get('installs'))
-   out.append({**base,'day':str(g.get('date') or '')[:10],'spend':round(float(spend.get('amount') or 0),2),'currency':str(spend.get('currency') or '')[:3],'impressions':int(g.get('impressions') or 0),'taps':int(g.get('taps') or 0),
+  meta=row.get('metadata') or {}
+  source=meta if level=='campaign' else {'name':campaign.get('campaign'),'promotedObjectId':campaign.get('adamId')}
+  ids={**ads_ids(level,meta,campaign),'campaign':str(source.get('name') or '')[:200],'adamId':str(source.get('promotedObjectId') or ''),'adGroup':'','keyword':'','matchType':''}
+  if level=='adgroup':ids['adGroup']=str(meta.get('name') or '')[:200]
+  if level=='keyword':ids.update({'adGroup':str((meta.get('adGroup') or {}).get('name') or '')[:200],'keyword':str(meta.get('text') or '')[:200],'matchType':str(meta.get('matchType') or '')[:20]})
+  for g in row.get('granularMetrics') or []:
+   spend,currency=ads_amount(g.get('localSpend'));taps=g.get('tapInstalls',0)
+   if not spend and not any(g.get(k) for k in ('impressions','taps','tapInstalls','totalInstalls')):continue
+   out.append({'level':level,**ids,'day':str(g.get('date') or '')[:10],'spend':round(spend,2),'currency':currency,'impressions':int(g.get('impressions') or 0),'taps':int(g.get('taps') or 0),
                'installs':int(taps or 0),'totalInstalls':int(g.get('totalInstalls',taps) or 0)})
  return out
+def ads_state(level,meta,campaign=None):
+ """What an Apple Ads campaign, ad group or keyword is now: its status as Apple Ads shows it, its daily budget (campaign) or bid, a campaign's countries and a keyword's match type."""
+ status=re.sub(r'[^A-Z_]','',str(meta.get('displayStatus') or meta.get('status') or '').upper().replace(' ','_'))[:30]
+ if meta.get('deleted'):status='DELETED'
+ if level=='campaign':
+  amount,currency=ads_amount((meta.get('dailyBudget') or {}).get('value'))
+  countries=[str(c)[:2] for c in ((meta.get('targeting') or {}).get('countryOrRegion') or {}).get('include') or []][:100]
+  return {'level':level,**ads_ids(level,meta),'name':str(meta.get('name') or '')[:200],'status':status,'amount':amount,'currency':currency,'countries':countries,'matchType':''}
+ bid=(meta.get('bidStrategy') or {}).get('bid') if level=='adgroup' else meta.get('bid')
+ amount,currency=ads_amount(bid)
+ return {'level':level,**ads_ids(level,meta,campaign),'name':str(meta.get('text') or meta.get('name') or '')[:200],'status':status,'amount':amount,'currency':currency,'countries':[],
+         'matchType':str(meta.get('matchType') or '')[:20] if level=='keyword' else ''}
 def ads(state,now=None):
- """Import Apple Ads spend every 6 hours once ~/.config/smashy-control/apple-ads.json exists: daily campaign, ad group and keyword reports, the last 30 days on the first import and the last 7 after that. Campaigns belong to the app whose App Store ID is their adamId."""
+ """Import Apple Ads every 6 hours once ~/.config/smashy-control/apple-ads.json exists, through the Apple Ads Platform API: daily campaign, ad group and keyword reports (the last 90 days on the first import, the last 14 after that) and, from the campaign, ad group and keyword lists, what each is now (status, daily budget or bid, countries). Campaigns belong to the app whose App Store ID they promote."""
  now=time.time() if now is None else now
  if not ADS_CONFIG.exists() or now-state.get('ads_at',0)<ADS_EVERY:return
  state['ads_at']=now
  if ADS_CONFIG.stat().st_mode&0o077:raise RuntimeError('apple-ads.json must be readable only by its owner (chmod 600)')
  config=json.loads(ADS_CONFIG.read_text())
  apps={str(a['ascId']):a['id'] for a in json.loads(cli('--app-stores'))['apps'] if re.fullmatch(r'[0-9]{1,15}',str(a.get('ascId') or ''))}
- start=time.strftime('%Y-%m-%d',time.gmtime(now-(7 if state.get('ads_ready') else 30)*86400));end=time.strftime('%Y-%m-%d',time.gmtime(now))
- token=ads_token(config,now);org=int(config['org_id'])
- rows=ads_rows(ads_report(token,org,'/reports/campaigns',start,end,'campaignId'),'campaign')
- for campaign in list({r['campaignId']:r for r in rows if r['adamId'] in apps and r['campaignId']>0}.values()):
-  for level,path,order in ADS_LEVELS:rows+=ads_rows(ads_report(token,org,'/reports/campaigns/'+str(campaign['campaignId'])+path,start,end,order),level,campaign)
- # Every app with an App Store ID gets its window, so days a campaign stopped spending are cleared too.
- for adam,app in apps.items():cli('--ads-import',data=json.dumps({'app':app,'from':start,'to':end,'rows':[{k:v for k,v in r.items() if k!='adamId'} for r in rows if r['adamId']==adam]}))
- state['ads_ready']=True
+ start=time.strftime('%Y-%m-%d',time.gmtime(now-(14 if state.get('ads_v1') else 90)*86400));end=time.strftime('%Y-%m-%d',time.gmtime(now))
+ token=ads_token(config,now);account=int(config.get('ad_account_id') or config['org_id'])
+ # The campaign list holds every campaign, also those that did not spend in the window, with its budget and countries.
+ states=[{**ads_state('campaign',c),'adamId':str(c.get('promotedObjectId'))} for c in ads_query(token,account,'/campaigns/query',{}) if str(c.get('promotedObjectId') or '') in apps and not c.get('deleted')]
+ rows=[r for r in ads_rows(ads_report(token,account,'campaigns',start,end),'campaign') if r['adamId'] in apps]
+ delivered={r['campaignId'] for r in rows}
+ campaigns={s['campaignId']:{'campaignId':s['campaignId'],'campaign':s['name'],'adamId':s['adamId']} for s in states}
+ for r in rows:campaigns.setdefault(r['campaignId'],r)
+ for campaign in campaigns.values():
+  if campaign['campaignId']<=0:continue
+  for level,path in ADS_LEVELS:
+   # A campaign that did not deliver in the window has no ad group or keyword rows either.
+   if campaign['campaignId'] in delivered:rows+=ads_rows(ads_report(token,account,path,start,end,campaign['campaignId']),level,campaign)
+   items=ads_query(token,account,'/'+path+'/query',{'filters':[{'field':'campaignId','operator':'EQUALS','value':[campaign['campaignId']]}]})
+   states+=[{**ads_state(level,item,campaign),'adamId':campaign['adamId']} for item in items if not item.get('deleted')]
+ # Every app with an App Store ID gets the whole window, so days a campaign stopped spending are cleared too. The window goes
+ # over in pieces of ADS_CHUNK_DAYS; the last piece also replaces what each campaign, ad group and keyword is now.
+ first=datetime.date.fromisoformat(start);last=datetime.date.fromisoformat(end)
+ for adam,app in apps.items():
+  piece=first
+  while piece<=last:
+   until=min(last,piece+datetime.timedelta(days=ADS_CHUNK_DAYS-1));lo,hi=piece.isoformat(),until.isoformat()
+   value={'app':app,'from':lo,'to':hi,'rows':[{k:v for k,v in r.items() if k!='adamId'} for r in rows if r['adamId']==adam and lo<=r['day']<=hi]}
+   if until==last:value['entities']=[{k:v for k,v in s.items() if k!='adamId'} for s in states if s['adamId']==adam]
+   cli('--ads-import',data=json.dumps(value))
+   piece=until+datetime.timedelta(days=1)
+ state['ads_v1']=True
 GA_EVERY=3600
 GA_CONFIG=pathlib.Path.home()/'.config/smashy-control/ga.json'
 GA_DATA_API='https://analyticsdata.googleapis.com/v1beta'

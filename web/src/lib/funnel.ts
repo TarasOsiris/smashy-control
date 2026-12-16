@@ -5,7 +5,7 @@
  */
 import type { App, AppsData, Purchase } from "./applog"
 import type { Analytics } from "./health"
-import { storeClickTotals, type AdsData, type WebsiteSummaryRow } from "./insights"
+import { adTotals, storeClickTotals, type AdsData, type WebsiteSummaryRow } from "./insights"
 import { utcDay } from "./customers"
 
 const DAY = 86400000
@@ -30,14 +30,14 @@ export function funnel(data: AppsData, app: App, analytics?: Analytics, ads?: Ad
   const rows = (data.purchases as Daily[]).filter((p) => p.appId === app.id && p.day > from)
   const sum = (key: keyof Daily) => rows.reduce((n, r) => n + (Number(r[key]) || 0), 0)
   const known = (key: keyof Daily) => (rows.some((r) => r[key] != null) ? sum(key) : null)
-  const ad = (key: "spend" | "revenue" | "trials" | "paying") => ads?.campaigns?.reduce((n, c) => n + c[key], 0) ?? 0
-  const spend = ad("spend"), revenue = ad("revenue")
   const w90 = website?.updated ? website.summary?.["90d"] : undefined
   const webClicks = w90 ? storeClickTotals(website?.clicks?.["90d"], app) : null
+  const spent = ads?.since && ads.campaigns?.length ? adTotals(ads) : null
+  const adSummary = spent && { since: ads!.since!, currency: ads!.currency, spend: spent.spend, revenue: spent.revenue, trials: spent.trials, paying: spent.paying, roas: spent.roas }
   const out: Funnel = {
     app: paywall > 0 ? { people, paywall, bought } : null,
     subscriptions: rows.length ? { newCustomers: known("newCustomers"), trials: sum("trials"), completedTrials: known("completedTrials"), trialConversions: known("trialConversions"), newPaid: sum("subscriptions"), renewals: data.renewals ? data.renewals.find((r) => r.appId === app.id)?.count ?? 0 : null, refunds: sum("refunds") } : null,
-    ads: ads?.since && ads.campaigns?.length ? { since: ads.since, spend, currency: ads.currency, revenue, trials: ad("trials"), paying: ad("paying"), roas: spend > 0 && ads.currency === "USD" ? revenue / spend : null } : null,
+    ads: adSummary,
   }
   if (w90 && w90.users > 0) out.website = { visitors: w90.users, sessions: w90.sessions, engagedSessions: w90.engagedSessions, storeClicks: webClicks?.clicks ?? 0, storeClickUsers: webClicks?.users ?? 0 }
   return out
