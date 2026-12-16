@@ -208,14 +208,14 @@ describe("reviews, ads, uptime and conversion", () => {
     expect(asked).toContain("/api/ads?app=1&days=30")
     expect(document.querySelector('[data-ad-kpi="cpi"]')).toHaveTextContent(/Cost per install\$1\.50\$0\.50vs \$2\.00/)
     expect(document.querySelector('[data-ad-kpi="paying"]')).toHaveTextContent(/Paying customers3\$40\.00 a payer/)
-    expect(document.querySelector('[data-ad-kpi="revenue"]')).toHaveTextContent(/They paid\$119\.94.*1\.00× the spend/)
+    expect(document.querySelector('[data-ad-kpi="revenue"]')).toHaveTextContent(/They paid\$119\.94.*0\.99× the spend/)
     // The running campaign first, with its budget and countries; the paused one stays listed.
     let rows = [...document.querySelectorAll(".ad-row")].map((r) => r.textContent)
     // Without the app's name in front; each row against the 30 days before: spend +$60.00, cost per install down $0.50.
     expect(rows[0]).toMatch(/^US.*Running.*🇺🇸.*\$120\.00\+?\$60\.00\$10\.00.*9,000.*400.*4%.*80\$1\.50\$0\.50.*6.*3.*\$119\.94.*\$40\.00/)
     expect(rows[1]).toMatch(/^Canada.*Paused.*🇨🇦.*No delivery in this period.*\$0\.00\$5\.00/)
     const user = userEvent.setup()
-    // A column heading sorts; selecting it again turns the order round.
+    // A column heading sorts. Select it again to reverse the order, and a third time to show running campaigns first.
     await user.click(screen.getByRole("button", { name: "Per install" }))
     expect(location.hash).toMatch(/adsort=cpi/)
     expect(screen.getByRole("columnheader", { name: "Per install" })).toHaveAttribute("aria-sort", "ascending")
@@ -225,6 +225,8 @@ describe("reviews, ads, uptime and conversion", () => {
     await user.click(screen.getByRole("button", { name: "Campaign" }))
     expect(location.hash).toMatch(/adsort=-name/)
     expect([...document.querySelectorAll(".ad-row")][0].textContent).toMatch(/^US/)
+    await user.click(screen.getByRole("button", { name: "Campaign" }))
+    expect(location.hash).not.toMatch(/adsort/)
     // Only rows that spent something.
     await user.click(screen.getByRole("button", { name: "Only with spend" }))
     expect(document.querySelectorAll(".ad-row")).toHaveLength(1)
@@ -245,6 +247,32 @@ describe("reviews, ads, uptime and conversion", () => {
     await user.click(screen.getByRole("radio", { name: "All" }))
     await waitFor(() => expect(asked).toContain("/api/ads?app=1"))
     expect(document.querySelector('[data-ad-kpi="spend"]')).toHaveTextContent(/Spend, all time\$120\.00/)
+  })
+
+  it("narrows the Apple Ads figures and chart to a selected campaign, and keeps short names apart", async () => {
+    const day = (ago: number) => new Date(Date.now() - ago * D).toISOString().slice(0, 10)
+    const us = { ...ads.campaigns[0], status: "RUNNING", dailyBudget: 10, previous: { spend: 100, installs: 40 } }
+    const de = { ...ads.campaigns[0], campaignId: 5, campaign: "Captions Bro Germany", status: "RUNNING", dailyBudget: 7, spend: 30, installs: 10, paying: 0, revenue: 0, costPerPaying: null, previous: { spend: 0, installs: 0 } }
+    // "captions bro us" would show as "us", the same as "Captions Bro US" without case: both keep their full names.
+    const twin = { ...de, campaignId: 6, campaign: "captions bro us", spend: 5, installs: 1, previous: null }
+    const data = { ...ads, since: day(29), rangeDays: 30, previous: { spend: 100, installs: 40, complete: true }, campaigns: [us, de, twin], keywords: [],
+      days: [{ day: day(1), campaignId: 1, campaign: "Captions Bro US", spend: 120, currency: "USD", impressions: 9000, taps: 400, installs: 80, totalInstalls: 90 },
+        { day: day(2), campaignId: 5, campaign: "Captions Bro Germany", spend: 30, currency: "USD", impressions: 900, taps: 40, installs: 10, totalInstalls: 10 }] }
+    mockApi((path) => path.startsWith("/api/ads") ? data : routes()(path))
+    await renderApp("#apps?app=captions-bro&tab=ads")
+    await waitFor(() => expect(document.querySelector('[data-ad-kpi="spend"]')).toHaveTextContent(/Spend, last 30 days\$155\.00/))
+    const names = [...document.querySelectorAll(".ad-row")].map((r) => r.textContent)
+    expect(names[0]).toMatch(/^Captions Bro US/); expect(names.some((n) => /^Germany/.test(n ?? ""))).toBe(true); expect(names.some((n) => /^captions bro us/.test(n ?? ""))).toBe(true)
+    // Germany spent nothing in the 30 days before: "new". US: $120 against $100, up 20%.
+    expect(names[0]).toMatch(/\$120\.0020%/)
+    expect(screen.getAllByRole("img", { name: "up" }).length).toBeGreaterThan(0)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("button", { name: /^Germany/ }))
+    expect(document.querySelector('[data-ad-kpi="spend"]')).toHaveTextContent(/Spend, last 30 days\$30\.00/)
+    expect(document.querySelector('[data-ad-kpi="installs"]')).toHaveTextContent(/Installs10/)
+    expect(screen.getByText("Figures for Germany")).toBeInTheDocument()
+    expect(screen.queryByText(/campaigns running/)).toBeNull()
+    expect(screen.getByText("Last 30 days, Germany, UTC days")).toBeInTheDocument()
   })
 
   it("leaves the Apple Ads tab out for an app without campaigns", async () => {

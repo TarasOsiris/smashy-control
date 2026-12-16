@@ -196,9 +196,13 @@ export type RiskSummary = { atRisk: number; atRiskMonthly: number }
  * Below these earlier figures a percentage misleads ($90 → $0 reads "−100%"), so the figure shows only its difference.
  */
 export const MIN_CHANGE_BASE = { money: 100, number: 10 }
-/** Relative change from `then` to `now`, or null when `then` is too small for a percentage to mean much. */
-export function relativeChange(now: number, then: number, format: "money" | "number") {
-  return then >= MIN_CHANGE_BASE[format] ? (now - then) / then : null
+/**
+ * Relative change from `then` to `now`, or null when `then` is too small for a percentage to mean much. The $100 floor
+ * applies to USD only: in another currency any amount above zero gives a percentage.
+ */
+export function relativeChange(now: number, then: number, format: "money" | "number", currency = "USD") {
+  if (!(then > 0)) return null
+  return (format === "money" && currency !== "USD") || then >= MIN_CHANGE_BASE[format] ? (now - then) / then : null
 }
 /** Crash-free users: at or above `good` is healthy, below `bad` needs a fix now. */
 export const CRASH_FREE = { good: 0.995, bad: 0.98 }

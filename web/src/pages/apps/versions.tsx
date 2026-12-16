@@ -50,7 +50,7 @@ export function ChangeTag({ change, delta, format, better = "up" }: { change?: n
   const tint = good === true ? "text-emerald-700 dark:text-emerald-300" : good === false ? "text-destructive" : ""
   return (
     <span className={cn("kpi-change inline-flex items-center font-medium tabular-nums", tint)}>
-      {direction > 0 ? <ArrowUp className="size-3" aria-hidden /> : direction < 0 ? <ArrowDown className="size-3" aria-hidden /> : null}
+      {direction > 0 ? <ArrowUp className="size-3" role="img" aria-label="up" /> : direction < 0 ? <ArrowDown className="size-3" role="img" aria-label="down" /> : null}
       {change != null ? `${Math.abs(Math.round(change * 100))}%` : amount(delta!, format)}
       {change != null && delta != null && <span className="ml-1 font-normal text-muted-foreground">({signedDelta(delta, format)})</span>}
     </span>
