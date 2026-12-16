@@ -319,14 +319,15 @@ class AppLogTest {
             val log = AppLog(db, seedApps = true); val captions = log.apps().first { it.str("name") == "Captions Bro" }.long("id")
             val now = System.currentTimeMillis()
             fun event(key: String, kind: String, at: Long, usd: Double = 0.0) = obj("key" to key, "kind" to kind, "at" to at, "customer" to "\$RCAnonymousID:abc", "product" to "Captions Bro Yearly", "period" to "year", "store" to "app_store", "country" to "us", "usd" to usd, "amount" to usd, "currency" to "usd")
-            assertEquals(3, log.importCustomers(obj("app" to captions, "project" to "projf6cc2c24", "events" to listOf(
+            assertEquals(4, log.importCustomers(obj("app" to captions, "project" to "projf6cc2c24", "events" to listOf(
                 event("txn:sub1:1", "trial", now - 3_000), event("txn:sub1:2", "conversion", now - 2_000, 19.99), event("cancel:sub1:1", "cancel", now - 1_000),
+                event("cancel:sub2:1", "trial_cancel", now - 500),
                 event("bad key!", "trial", now), event("txn:sub1:3", "teleport", now), event("txn:sub1:4", "trial", 0)))))
             // Re-importing the same key updates the event instead of adding another.
             log.importCustomers(obj("app" to captions, "project" to "projf6cc2c24", "events" to listOf(event("txn:sub1:2", "conversion", now - 2_000, 21.0))))
             val events = log.customerEvents(captions)
-            assertEquals(listOf("cancel", "conversion", "trial"), events.map { it.str("kind") })
-            val paid = events[1]
+            assertEquals(listOf("trial_cancel", "cancel", "conversion", "trial"), events.map { it.str("kind") })
+            val paid = events[2]
             assertEquals(21.0, paid["usd"]!!.jsonPrimitive.double); assertEquals("f6cc2c24", paid.str("project")); assertEquals("US", paid.str("country")); assertEquals("USD", paid.str("currency"))
             assertEquals("\$RCAnonymousID:abc", paid.str("customer"))
             assertFailsWith<IllegalArgumentException> { log.importCustomers(obj("app" to captions, "project" to "../x", "events" to emptyList<String>())) }

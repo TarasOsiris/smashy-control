@@ -325,6 +325,24 @@ class CustomerEventTest(unittest.TestCase):
         events=self.run_import({},now=5)
         self.assertEqual([(e['kind'],e['at']) for e in events],[('family_share',2000)])
 
+    def test_cancelled_trials_are_sent_again_once_at_the_time_revenuecat_recorded(self):
+        self.subs['sub1'].update(status='trialing',auto_renewal_status='will_not_renew',store_subscription_identifier='GPA.1',total_revenue_in_usd={'gross':0})
+        self.transactions['sub1']=[{'id':'t1','purchased_at':2000,'revenue_in_usd':{'gross':0},'revenue_in_local_currency':{'gross':0}}]
+        cancellations=[{'type':'PURCHASES_CANCELLATION','occurred_at':2500,'body':{'original_transaction_id':'GPA.1'}},
+                       {'type':'PURCHASES_CANCELLATION','occurred_at':2600,'body':{'original_transaction_id':'GPA.other'}},
+                       {'type':'PURCHASES_CANCELLATION','occurred_at':1500,'body':{'original_transaction_id':'GPA.1'}}]
+        base=self.rc_list
+        self.rc_list=lambda key,path,limit=2000:(self.calls.append(path) or cancellations) if '/events' in path else base(key,path,limit)
+        # An import before the fix noticed the cancellation; the panel dropped it.
+        cache={}
+        self.run_import(cache,now=5);self.run_import(cache,now=6);cache.pop('trialCancelVersion')
+        events=self.run_import(cache,now=7)
+        self.assertEqual([(e['key'],e['kind'],e['at']) for e in events],[('cancel:sub1:2000','trial_cancel',2500)])
+        self.assertEqual(self.run_import(cache,now=8),[])
+        # Without RevenueCat's record, the import dates it when it noticed it.
+        cancellations.clear();cache.pop('trialCancelVersion')
+        self.assertEqual([e['at'] for e in self.run_import(cache,now=9)],[9000])
+
     def test_first_import_does_not_invent_cancellation_dates(self):
         self.subs['sub1']['auto_renewal_status']='will_not_renew'
         self.assertNotIn('cancel',[e['kind'] for e in self.run_import({},now=5)])
