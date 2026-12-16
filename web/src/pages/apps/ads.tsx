@@ -135,9 +135,9 @@ function rowsOf(level: Level, ads: AdsData, campaign: number | null): Row[] {
     ? ads.campaigns.filter(inCampaign).map((c) => ({ ...c, key: String(c.campaignId), name: c.campaign, amount: c.dailyBudget,
       sub: c.firstDay ? (c.firstDay === c.lastDay ? c.firstDay : `${c.firstDay} – ${c.lastDay}`) : "No delivery in this period" }))
     : level === "adgroups"
-      ? ads.adGroups.filter(inCampaign).map((g) => ({ ...g, key: `${g.campaignId}-${g.adGroupId}`, name: g.adGroup, amount: g.bid, sub: g.campaign }))
+      ? ads.adGroups.filter(inCampaign).map((g) => ({ ...g, key: `${g.campaignId}-${g.adGroupId}`, name: g.adGroup, amount: g.bid, sub: campaign === null ? g.campaign : undefined }))
       : ads.keywords.filter(inCampaign).map((k) => ({ ...k, key: `${k.campaignId}-${k.adGroupId}-${k.keywordId}`, name: k.keyword, amount: k.bid,
-        sub: <>{k.campaign} › {k.adGroup}{k.matchType && <span className="ml-1 rounded border px-1 text-[10px] uppercase">{k.matchType.toLowerCase()}</span>}</> }))
+        sub: <>{campaign === null && `${k.campaign} › `}{k.adGroup}{k.matchType && <span className="ml-1 rounded border px-1 text-[10px] uppercase">{k.matchType.toLowerCase()}</span>}</> }))
   return rows.sort((a, b) => rank(a.status) - rank(b.status) || b.spend - a.spend || a.name.localeCompare(b.name))
 }
 
@@ -239,7 +239,7 @@ export function AdsTab({ app }: { app: App }) {
       </div>
 
       <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
-        <Tile kpi="spend" icon={CircleDollarSign} label={`Spend, ${label.toLowerCase()}`} value={money(spend, currency)}
+        <Tile kpi="spend" icon={CircleDollarSign} label={days ? `Spend, last ${days} days` : "Spend, all time"} value={money(spend, currency)}
           note={prev && prev.spend > 0 ? <><ChangeTag better="none" format="money" change={relativeChange(spend, prev.spend, "money")} delta={usd ? spend - prev.spend : null} /><span>vs the {days} days before</span></> : <span>{money(spend / span, currency)} a day</span>} />
         <Tile kpi="installs" icon={Download} label="Installs" value={number(installs)}
           note={prev && prev.installs > 0 ? <><ChangeTag format="number" change={relativeChange(installs, prev.installs, "number")} delta={installs - prev.installs} /><span>vs before</span></> : <span>{plural(taps, "tap")}, {percentOf(taps, impressions)} of {number(impressions)} seen</span>} />

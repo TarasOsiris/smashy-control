@@ -218,7 +218,7 @@ describe("reviews, ads, uptime and conversion", () => {
     await user.click(screen.getByRole("button", { name: "Captions Bro US" }))
     expect(location.hash).toMatch(/ads=keywords/); expect(location.hash).toMatch(/campaign=1/)
     rows = [...document.querySelectorAll(".ad-row")].map((r) => r.textContent)
-    expect(rows).toHaveLength(1); expect(rows[0]).toMatch(/subtitles.*Running.*Captions Bro US › Exact.*exact.*\$1\.40.*\$80\.00/)
+    expect(rows).toHaveLength(1); expect(rows[0]).not.toMatch(/Captions Bro US/); expect(rows[0]).toMatch(/subtitles.*Running.*Exact.*exact.*\$1\.40.*\$80\.00/)
     await user.click(screen.getByRole("button", { name: /All campaigns/ }))
     expect(document.querySelectorAll(".ad-row")).toHaveLength(2)
     expect(document.querySelector('[data-ad-kpi="installs"]')).toHaveTextContent(/Installs80167%.*vs before/)
@@ -227,7 +227,7 @@ describe("reviews, ads, uptime and conversion", () => {
     await waitFor(() => expect(document.querySelector('[data-ad-kpi="spend"]')).toHaveTextContent(/Spend, last 90 days\$120\.00\$1\.33 a day/))
     await user.click(screen.getByRole("radio", { name: "All" }))
     await waitFor(() => expect(asked).toContain("/api/ads?app=1"))
-    expect(document.querySelector('[data-ad-kpi="spend"]')).toHaveTextContent(/Spend, since 2026-10-15/)
+    expect(document.querySelector('[data-ad-kpi="spend"]')).toHaveTextContent(/Spend, all time\$120\.00/)
   })
 
   it("leaves the Apple Ads tab out for an app without campaigns", async () => {
