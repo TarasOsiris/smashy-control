@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react"
-import { CalendarDays, CircleDollarSign, Download, ExternalLink, FlaskConical, KeyRound, Layers, Megaphone, MousePointerClick, UserCheck, Wallet, X, type LucideIcon } from "lucide-react"
+import { ArrowDown, ArrowUp, ArrowUpDown, CalendarDays, CircleDollarSign, Download, ExternalLink, Eye, EyeOff, FlaskConical, KeyRound, Layers, Megaphone, MousePointerClick, UserCheck, Wallet, X, type LucideIcon } from "lucide-react"
 import { statusLabel, type App, type Tone } from "@/lib/applog"
 import { countryName, flag } from "@/lib/countries"
 import { utcDay } from "@/lib/customers"
@@ -15,7 +15,7 @@ import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { Skeleton } from "@/components/ui/skeleton"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
-import { ChangeTag } from "./versions"
+import { ChangeTag, TONE_TEXT } from "./versions"
 
 const DAY = 86400000
 const PERIODS = ["7d", "30d", "90d", "all"] as const
@@ -25,10 +25,30 @@ const LEVELS = ["campaigns", "adgroups", "keywords"] as const
 type Level = (typeof LEVELS)[number]
 /** Campaigns, ad groups and keywords in the order of their status: what spends now comes first. */
 const STATUS_ORDER = ["RUNNING", "ON_HOLD", "CAMPAIGN_ON_HOLD", "AD_GROUP_ON_HOLD", "PAUSED", "DELETED"]
+/** The columns the table sorts by. Names and costs sort from the lowest value first (A to Z, cheapest first); the other figures sort from the highest first. */
+const SORTS = ["name", "spend", "amount", "impressions", "taps", "installs", "cpi", "trials", "paying", "revenue", "perPayer"] as const
+type SortKey = (typeof SORTS)[number]
+const UP_FIRST = new Set<SortKey>(["name", "cpi", "perPayer"])
+const SORT_VALUES = ["", ...SORTS.flatMap((k) => [k, `-${k}`])]
 
 /** A part as a percentage of the whole, or a dash when the whole is zero. */
 const percentOf = (part: number, whole: number) => (whole > 0 ? percent(part / whole) : "—")
 const per = (spend: number, count: number, currency: string) => (count > 0 ? money(spend / count, currency) : "—")
+
+/** A campaign name without the app's name in front: "Captions Bro United States" is "United States" on the Captions Bro page. */
+function withoutApp(name: string, app: string) {
+  const prefix = app.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  const short = prefix ? name.replace(new RegExp(`^${prefix}[\\s\\-–—:|·]+`, "i"), "") : name
+  return short || name
+}
+
+/** Short campaign names by campaign ID; a campaign keeps its full name when another one would show the same short name. */
+function campaignNames(campaigns: { campaignId: number; campaign: string }[], app: string) {
+  const short = new Map(campaigns.map((c) => [c.campaignId, withoutApp(c.campaign, app)]))
+  const count = new Map<string, number>()
+  for (const name of short.values()) count.set(name, (count.get(name) ?? 0) + 1)
+  return (id: number, full: string) => { const name = short.get(id); return name && count.get(name) === 1 ? name : full }
+}
 
 const adTone = (status: string): Tone => (status === "RUNNING" ? "live" : status === "PAUSED" || status === "DELETED" ? "neutral" : "pending")
 
@@ -126,58 +146,106 @@ function SpendChart({ series, currency, title }: { series: Daily[]; currency: st
   )
 }
 
-type Row = AdTotals & AdState & { key: string; name: string; sub?: ReactNode; amount?: number; campaignId: number }
+type Row = AdTotals & AdState & { key: string; name: string; fullName: string; sub?: ReactNode; amount?: number; campaignId: number }
 
-function rowsOf(level: Level, ads: AdsData, campaign: number | null): Row[] {
+function rowsOf(level: Level, ads: AdsData, campaign: number | null, nameOf: (id: number, full: string) => string): Row[] {
   const inCampaign = (r: { campaignId: number }) => campaign === null || r.campaignId === campaign
-  const rank = (s?: string | null) => { const i = STATUS_ORDER.indexOf(s ?? ""); return i < 0 ? STATUS_ORDER.length : i }
-  const rows: Row[] = level === "campaigns"
-    ? ads.campaigns.filter(inCampaign).map((c) => ({ ...c, key: String(c.campaignId), name: c.campaign, amount: c.dailyBudget,
-      sub: c.firstDay ? (c.firstDay === c.lastDay ? c.firstDay : `${c.firstDay} – ${c.lastDay}`) : "No delivery in this period" }))
-    : level === "adgroups"
-      ? ads.adGroups.filter(inCampaign).map((g) => ({ ...g, key: `${g.campaignId}-${g.adGroupId}`, name: g.adGroup, amount: g.bid, sub: campaign === null ? g.campaign : undefined }))
-      : ads.keywords.filter(inCampaign).map((k) => ({ ...k, key: `${k.campaignId}-${k.adGroupId}-${k.keywordId}`, name: k.keyword, amount: k.bid,
-        sub: <>{campaign === null && `${k.campaign} › `}{k.adGroup}{k.matchType && <span className="ml-1 rounded border px-1 text-[10px] uppercase">{k.matchType.toLowerCase()}</span>}</> }))
-  return rows.sort((a, b) => rank(a.status) - rank(b.status) || b.spend - a.spend || a.name.localeCompare(b.name))
+  if (level === "campaigns") return ads.campaigns.filter(inCampaign).map((c) => ({ ...c, key: String(c.campaignId), name: nameOf(c.campaignId, c.campaign), fullName: c.campaign, amount: c.dailyBudget,
+    sub: c.firstDay ? (c.firstDay === c.lastDay ? c.firstDay : `${c.firstDay} – ${c.lastDay}`) : "No delivery in this period" }))
+  if (level === "adgroups") return ads.adGroups.filter(inCampaign).map((g) => ({ ...g, key: `${g.campaignId}-${g.adGroupId}`, name: g.adGroup, fullName: g.adGroup, amount: g.bid, sub: campaign === null ? nameOf(g.campaignId, g.campaign) : undefined }))
+  return ads.keywords.filter(inCampaign).map((k) => ({ ...k, key: `${k.campaignId}-${k.adGroupId}-${k.keywordId}`, name: k.keyword, fullName: k.keyword, amount: k.bid,
+    sub: <>{campaign === null && `${nameOf(k.campaignId, k.campaign)} › `}{k.adGroup}{k.matchType && <span className="ml-1 rounded border px-1 text-[10px] uppercase">{k.matchType.toLowerCase()}</span>}</> }))
 }
 
-function AdTable({ level, rows, currency, onCampaign }: { level: Level; rows: Row[]; currency: string; onCampaign?: (id: number) => void }) {
+const cpiOf = (r: { spend: number; installs: number }) => (r.installs > 0 ? r.spend / r.installs : null)
+const sortValue: Record<SortKey, (r: Row) => number | string | null> = {
+  name: (r) => r.name.toLowerCase(), spend: (r) => r.spend, amount: (r) => r.amount || null, impressions: (r) => r.impressions, taps: (r) => r.taps, installs: (r) => r.installs,
+  cpi: cpiOf, trials: (r) => r.trials, paying: (r) => r.paying, revenue: (r) => r.revenue || null, perPayer: (r) => r.costPerPaying,
+}
+
+/** Rows in the order asked for; without one, running first and then by spend. Rows without the figure (a dash) stay last. */
+function sortRows(rows: Row[], sort: SortKey | null, reversed: boolean) {
+  const rank = (s?: string | null) => { const i = STATUS_ORDER.indexOf(s ?? ""); return i < 0 ? STATUS_ORDER.length : i }
+  const fallback = (a: Row, b: Row) => b.spend - a.spend || a.name.localeCompare(b.name)
+  if (!sort) return [...rows].sort((a, b) => rank(a.status) - rank(b.status) || fallback(a, b))
+  const up = UP_FIRST.has(sort) !== reversed, value = sortValue[sort]
+  return [...rows].sort((a, b) => {
+    const x = value(a), y = value(b)
+    if (x === null || y === null) return x === y ? fallback(a, b) : x === null ? 1 : -1
+    const order = typeof x === "string" ? x.localeCompare(y as string) : x - (y as number)
+    return (up ? order : -order) || fallback(a, b)
+  })
+}
+
+/** A column heading that sorts the table by its figure; selecting it again turns the order round. */
+function SortTh({ value, sort, reversed, onSort, className, title, children }: { value: SortKey; sort: SortKey | null; reversed: boolean; onSort: (value: SortKey, reversed: boolean) => void; className?: string; title?: string; children: ReactNode }) {
+  const on = value === sort, up = UP_FIRST.has(value) !== (on && reversed), Arrow = !on ? ArrowUpDown : up ? ArrowUp : ArrowDown
+  return (
+    <th className={cn("px-2 py-1.5 text-right font-medium whitespace-nowrap", className)} aria-sort={on ? (up ? "ascending" : "descending") : undefined} title={title}>
+      <button type="button" onClick={() => onSort(value, on ? !reversed : false)}
+        className={cn("group inline-flex items-center gap-1 rounded-sm transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none", on && "text-foreground")}>
+        {children}<Arrow className={cn("size-3 shrink-0", !on && "opacity-0 group-hover:opacity-60 group-focus-visible:opacity-60")} aria-hidden />
+      </button>
+    </th>
+  )
+}
+
+/** Up or down against the same number of days before: a percentage from $100 (10 installs) up, otherwise the plain difference. */
+function RowChange({ now, then, format, better, usd }: { now: number; then: number; format: "money" | "number"; better: "none" | "down"; usd: boolean }) {
+  const change = relativeChange(now, then, format)
+  return <div className="text-[11px] font-normal"><ChangeTag better={better} format={format} change={change} delta={change === null && usd ? now - then : null} /></div>
+}
+
+function AdTable({ level, rows, currency, sort, reversed, onSort, onCampaign }: { level: Level; rows: Row[]; currency: string; sort: SortKey | null; reversed: boolean; onSort: (value: SortKey, reversed: boolean) => void; onCampaign?: (id: number) => void }) {
   const [all, setAll] = useState(false)
-  if (!rows.length) return <p className="py-6 text-center text-sm text-muted-foreground">Nothing delivered in this period.</p>
+  if (!rows.length) return null
   const shown = all ? rows : rows.slice(0, 50)
-  const head = "px-2 py-1.5 text-right font-medium whitespace-nowrap"
+  const header = { sort, reversed, onSort }, usd = currency === "USD"
+  // The name column stays in place while the figures scroll sideways, so a phone shows the name and the spend together.
+  const sticky = "sticky left-0 z-10 bg-card w-44 min-w-44 max-w-44 sm:w-auto sm:min-w-0 sm:max-w-80"
   return (
     <>
       <div className="overflow-x-auto">
         <table className="w-full min-w-[56rem] text-sm">
           <thead className="text-left text-xs text-muted-foreground">
             <tr>
-              <th className="py-1.5 pr-3 font-medium">{level === "campaigns" ? "Campaign" : level === "adgroups" ? "Ad group" : "Keyword"}</th>
-              <th className={head}>{level === "campaigns" ? "Budget / day" : "Bid"}</th>
-              <th className={head}>Spend</th><th className={head}>Impressions</th><th className={head} title="Taps, and the share of impressions that were tapped">Taps (TTR)</th>
-              <th className={head} title="Installs after a tap on the ad">Installs</th><th className={head}>Per install</th>
-              <th className={head}>Trials</th><th className={head}>Paying</th><th className={head} title="What the customers it brought paid so far, before store fees">Revenue</th>
-              <th className={cn(head, "pr-0")}>Per payer</th>
+              <SortTh value="name" {...header} className={cn(sticky, "pl-0 pr-3 text-left")}>{level === "campaigns" ? "Campaign" : level === "adgroups" ? "Ad group" : "Keyword"}</SortTh>
+              <SortTh value="spend" {...header}>Spend</SortTh>
+              <SortTh value="amount" {...header}>{level === "campaigns" ? "Budget / day" : "Bid"}</SortTh>
+              <SortTh value="impressions" {...header}>Impressions</SortTh>
+              <SortTh value="taps" {...header} title="Taps, and the share of impressions that were tapped">Taps (TTR)</SortTh>
+              <SortTh value="installs" {...header} title="Installs after a tap on the ad">Installs</SortTh>
+              <SortTh value="cpi" {...header}>Per install</SortTh>
+              <SortTh value="trials" {...header}>Trials</SortTh>
+              <SortTh value="paying" {...header}>Paying</SortTh>
+              <SortTh value="revenue" {...header} title="What the customers it brought paid so far, before store fees">Revenue</SortTh>
+              <SortTh value="perPayer" {...header} className="pr-0">Per payer</SortTh>
             </tr>
           </thead>
           <tbody className="divide-y">
             {shown.map((r) => {
-              const quiet = r.status === "PAUSED" || r.status === "DELETED"
+              const quiet = r.status === "PAUSED" || r.status === "DELETED", cpi = cpiOf(r), before = r.previous, beforeCpi = before ? cpiOf(before) : null
               return (
                 <tr key={r.key} className={cn("ad-row tabular-nums", quiet && r.spend === 0 && "text-muted-foreground")}>
-                  <td className="max-w-80 py-1.5 pr-3">
+                  <td className={cn(sticky, "py-1.5 pr-3")}>
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                      {onCampaign ? <button type="button" className="text-left font-medium hover:underline" onClick={() => onCampaign(r.campaignId)} title="Show this campaign's keywords">{r.name}</button> : <span className="font-medium">{r.name}</span>}
+                      {onCampaign ? <button type="button" className="text-left font-medium hover:underline" onClick={() => onCampaign(r.campaignId)} title={`${r.fullName}: show its keywords`}>{r.name}</button> : <span className="font-medium" title={r.fullName !== r.name ? r.fullName : undefined}>{r.name}</span>}
                       <AdStatus status={r.status} /><Countries codes={r.countries} />
                     </div>
                     {r.sub && <div className="truncate text-xs text-muted-foreground">{r.sub}</div>}
                   </td>
+                  <td className="px-2 text-right font-medium">
+                    {money(r.spend, currency)}
+                    {before && usd && (before.spend > 0 ? <RowChange now={r.spend} then={before.spend} format="money" better="none" usd={usd} /> : r.spend > 0 && <div className="text-[11px] font-normal text-muted-foreground">new</div>)}
+                  </td>
                   <td className="px-2 text-right">{r.amount ? money(r.amount, r.amountCurrency ?? currency) : "—"}</td>
-                  <td className="px-2 text-right font-medium">{money(r.spend, currency)}</td>
                   <td className="px-2 text-right">{number(r.impressions)}</td>
                   <td className="px-2 text-right">{number(r.taps)} <span className="text-xs text-muted-foreground">{percentOf(r.taps, r.impressions)}</span></td>
                   <td className="px-2 text-right">{number(r.installs)}</td>
-                  <td className="px-2 text-right">{per(r.spend, r.installs, currency)}</td>
+                  <td className="px-2 text-right">
+                    {cpi !== null ? money(cpi, currency) : "—"}
+                    {cpi !== null && beforeCpi !== null && usd && <RowChange now={cpi} then={beforeCpi} format="money" better="down" usd={usd} />}
+                  </td>
                   <td className="px-2 text-right">{number(r.trials)}</td>
                   <td className="px-2 text-right">{number(r.paying)}</td>
                   <td className="px-2 text-right">{r.revenue > 0 ? money(r.revenue, "USD") : "—"}</td>
@@ -200,31 +268,45 @@ function AdTable({ level, rows, currency, onCampaign }: { level: Level; rows: Ro
 export function AdsTab({ app }: { app: App }) {
   const [period, setPeriod] = useParam<Period>("period", "30d", PERIODS)
   const [level] = useParam<Level>("ads", "campaigns", LEVELS)
+  const [sortParam, setSort] = useParam<string>("adsort", "", SORT_VALUES)
+  const [onlySpent, setOnlySpent] = useParam<"" | "spent">("adrows", "", ["", "spent"])
+  const sort = (sortParam.replace(/^-/, "") || null) as SortKey | null, reversed = sortParam.startsWith("-")
   const campaignParam = useRoute().params.get("campaign"), campaign = campaignParam && /^\d+$/.test(campaignParam) ? Number(campaignParam) : null
   const query = useAds(app.id, true, PERIOD_DAYS[period])
   const ads = query.data
   // While another period loads, the figures and their labels stay those of the period the data is for.
   const shown = PERIODS.find((p) => PERIOD_DAYS[p] === (ads?.rangeDays ?? undefined)) ?? period
   const currency = ads?.currency || "USD"
-  const series = useMemo(() => (ads?.since ? dailySeries(ads.days ?? [], ads.since) : []), [ads])
+  const chosen = campaign !== null ? ads?.campaigns.find((c) => c.campaignId === campaign) : undefined
+  const nameOf = useMemo(() => campaignNames(ads?.campaigns ?? [], app.name), [ads, app.name])
+  const series = useMemo(() => {
+    if (!ads?.since) return []
+    const days = (ads.days ?? []).filter((d) => !chosen || d.campaignId === chosen.campaignId).map((d) => ({ ...d, campaign: nameOf(d.campaignId, d.campaign) }))
+    return dailySeries(days, ads.since)
+  }, [ads, chosen, nameOf])
   if (!ads) return query.error ? <p role="alert" className="text-sm text-destructive">{query.error.message}</p> : <Skeleton className="h-48 rounded-lg" />
   if (!ads.since && !ads.campaigns.length) return (
     <Empty className="border"><EmptyHeader><EmptyTitle>No Apple Ads yet</EmptyTitle>
       <EmptyDescription>Campaigns of this app show here once the host imports them from Apple Ads, every 6 hours. The host needs Apple Ads API credentials in ~/.config/smashy-control/apple-ads.json, and the app needs its App Store ID.</EmptyDescription></EmptyHeader></Empty>
   )
-  const { spend, installs, taps, impressions, trials, paying, revenue, roas } = adTotals(ads)
+  // A selected campaign narrows the figures, the chart and the table to that campaign.
+  const { spend, installs, taps, impressions, trials, paying, revenue, roas } = adTotals(chosen ? { ...ads, campaigns: [chosen] } : ads)
   const running = ads.campaigns.filter((c) => c.status === "RUNNING")
   const budgetCurrencies = new Set(running.map((c) => c.amountCurrency ?? currency))
   const budget = budgetCurrencies.size === 1 ? running.reduce((n, c) => n + (c.dailyBudget ?? 0), 0) : 0
   const days = PERIOD_DAYS[shown]
   // The same number of days before, only when the import covers all of them.
-  const prev = days && ads.previous?.complete ? ads.previous : null
+  const prev = !days ? null : chosen ? chosen.previous ?? null : ads.previous?.complete ? ads.previous : null
   const usd = currency === "USD", cpi = installs > 0 ? spend / installs : null, prevCpi = prev && prev.installs > 0 ? prev.spend / prev.installs : null
   const label = days ? `Last ${days} days` : ads.since ? `Since ${ads.since}` : "All time"
   const span = days ?? (ads.since ? daysSince(ads.since) : 1)
-  const chosen = campaign !== null ? ads.campaigns.find((c) => c.campaignId === campaign) : undefined
-  const rows = rowsOf(level, ads, chosen?.campaignId ?? null)
+  const listed = rowsOf(level, ads, chosen?.campaignId ?? null, nameOf)
+  const chosenName = chosen && nameOf(chosen.campaignId, chosen.campaign)
+  const rows = sortRows(onlySpent ? listed.filter((r) => r.spend > 0) : listed, sort, reversed)
+  const hidden = listed.length - rows.length
   const setLevel = (l: Level) => setParams({ ads: l === "campaigns" ? null : l })
+  const onSort = (value: SortKey, back: boolean) => setSort(`${back ? "-" : ""}${value}`)
+  const chartTitle = `${!days && span > series.length ? "Last 180 days" : label}, ${chosenName ?? "all campaigns"}, UTC days`
   return (
     <div className={cn("ads-tab grid grid-cols-[minmax(0,1fr)] gap-4 transition-opacity", query.isPlaceholderData && "opacity-60")} aria-busy={query.isPlaceholderData}>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -232,6 +314,7 @@ export function AdsTab({ app }: { app: App }) {
           {PERIODS.map((p) => <ToggleGroupItem key={p} value={p}>{p === "all" ? "All" : p}</ToggleGroupItem>)}
         </ToggleGroup>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+          {chosenName && <span className="font-medium text-foreground">Figures for {chosenName}</span>}
           <span>{plural(running.length, "campaign")} running{budget > 0 && `, ${money(budget, [...budgetCurrencies][0])} a day in budgets`}</span>
           {ads.updated && <span>Updated {relative(ads.updated)}</span>}
           <Button asChild variant="outline" size="sm"><a href="https://app-ads.apple.com/cm/app" target="_blank" rel="noopener noreferrer">Open Apple Ads<ExternalLink /></a></Button>
@@ -247,17 +330,19 @@ export function AdsTab({ app }: { app: App }) {
           note={cpi !== null && prevCpi !== null && usd ? <><ChangeTag better="down" format="money" change={relativeChange(cpi, prevCpi, "money")} delta={cpi - prevCpi} /><span>vs {money(prevCpi, currency)}</span></> : <span>{per(spend, taps, currency)} a tap</span>} />
         <Tile kpi="trials" icon={FlaskConical} label="Trials from ads" value={number(trials)} note={<span>{per(spend, trials, currency)} a trial</span>} />
         <Tile kpi="paying" icon={UserCheck} label="Paying customers" value={number(paying)} note={<span>{per(spend, paying, currency)} a payer</span>} />
+        {/* Below 1× the ads cost more than their customers paid so far; renewals can still raise it. */}
         <Tile kpi="revenue" icon={Wallet} label="They paid" value={money(revenue, "USD")}
-          note={roas !== null ? <span className={cn(roas >= 1 && "text-emerald-700 dark:text-emerald-300")}>{roas.toFixed(2)}× the spend</span> : <span>spend is in {currency}</span>} />
+          note={roas !== null ? <span className={cn("font-medium", TONE_TEXT[roas >= 1 ? "good" : "warn"])}>{roas.toFixed(2)}× the spend</span> : <span>spend is in {currency}</span>} />
       </dl>
 
-      {series.length > 0 && <SpendChart series={series} currency={currency} title={`${!days && span > series.length ? "Last 180 days" : label}, all campaigns, UTC days`} />}
+      {series.length > 0 && <SpendChart series={series} currency={currency} title={chartTitle} />}
 
-      <Section title={chosen ? chosen.campaign : "Campaigns, ad groups and keywords"} icon={Megaphone}
-        description={chosen ? <span className="inline-flex flex-wrap items-center gap-2"><AdStatus status={chosen.status} /><Countries codes={chosen.countries} />{chosen.dailyBudget ? `${money(chosen.dailyBudget, chosen.amountCurrency ?? currency)} a day` : null}</span> : `${label}. Running first, then by spend.`}
+      <Section title={chosenName ?? "Campaigns, ad groups and keywords"} icon={Megaphone}
+        description={chosen ? <span className="inline-flex flex-wrap items-center gap-2"><AdStatus status={chosen.status} /><Countries codes={chosen.countries} />{chosen.dailyBudget ? `${money(chosen.dailyBudget, chosen.amountCurrency ?? currency)} a day` : null}</span> : `${label}. ${sort ? "Select the column heading again to reverse the order." : "Running first, then by spend. Select a column heading to sort."}`}
         action={
           <div className="flex flex-wrap items-center gap-2">
             {chosen && <Button variant="outline" size="sm" onClick={() => setParams({ campaign: null })}><X />All campaigns</Button>}
+            <Button size="sm" variant={onlySpent ? "secondary" : "outline"} aria-pressed={!!onlySpent} onClick={() => setOnlySpent(onlySpent ? "" : "spent")}>{onlySpent ? <EyeOff /> : <Eye />}Only with spend</Button>
             <ToggleGroup type="single" variant="outline" size="sm" value={level} onValueChange={(v) => v && setLevel(v as Level)} aria-label="Show">
               <ToggleGroupItem value="campaigns"><Megaphone />Campaigns</ToggleGroupItem>
               <ToggleGroupItem value="adgroups"><Layers />Ad groups</ToggleGroupItem>
@@ -265,13 +350,17 @@ export function AdsTab({ app }: { app: App }) {
             </ToggleGroup>
           </div>
         }>
-        <AdTable key={`${level}-${campaign}`} level={level} rows={rows} currency={currency} onCampaign={level === "campaigns" ? (id) => setParams({ campaign: String(id), ads: "keywords" }) : undefined} />
+        {rows.length ? <AdTable key={`${level}-${campaign}`} level={level} rows={rows} currency={currency} sort={sort} reversed={reversed} onSort={onSort}
+          onCampaign={level === "campaigns" ? (id) => setParams({ campaign: String(id), ads: "keywords" }) : undefined} />
+          : <p className="py-6 text-center text-sm text-muted-foreground">{hidden ? "Nothing spent in this period. Clear “Only with spend” to see all rows." : "Nothing delivered in this period."}</p>}
+        {onlySpent && hidden > 0 && rows.length > 0 && <p className="mt-2 text-xs text-muted-foreground">{plural(hidden, "row")} without spend hidden.</p>}
       </Section>
 
       <p className="text-xs text-muted-foreground">
         Spend, impressions, taps and installs come from Apple Ads every 6 hours, in UTC days and in {currency}. Status, budgets and bids are as of the last import.
         Trials, payers and revenue count the customers whose Apple Ads attribution names the campaign, ad group or keyword, first seen in the period
         ({number(ads.customers.matched)} of {number(ads.customers.sinceFirstAdDay)} attributed customers first seen in the period). Revenue is what they paid so far, in USD before store fees, so it grows as they renew.
+        {prev && " The small figures under spend and cost per install compare each row with the same number of days before."}
       </p>
     </div>
   )

@@ -221,6 +221,16 @@ class InsightsTest {
             val recent = week["campaigns"]!!.jsonArray.map { it.jsonObject }.first { it.long("campaignId") == 111L }
             assertEquals(listOf(4.0, 1L, 4.99), listOf(recent["spend"]!!.jsonPrimitive.double, recent.long("paying"), recent["revenue"]!!.jsonPrimitive.double))
             assertEquals(2, week["days"]!!.jsonArray.size, "the daily series is not cut to the window")
+            // Each campaign, ad group and keyword against the same number of days before, once the import covers those days.
+            assertEquals(obj("spend" to 0.0, "installs" to 0), recent["previous"])
+            insights.importAds(obj("app" to app, "from" to day(12), "to" to day(12), "rows" to listOf(ad(day(12), "campaign", 3.0))))
+            val ten = insights.ads(app, 10)
+            assertEquals(obj("spend" to 3.0, "installs" to 10, "complete" to true), ten["previous"])
+            fun previousOf(data: JsonObject, list: String, id: String, value: Long) = data[list]!!.jsonArray.map { it.jsonObject }.first { it.long(id) == value }["previous"]
+            assertEquals(obj("spend" to 3.0, "installs" to 10), previousOf(ten, "campaigns", "campaignId", 111))
+            // The keyword report starts later than the days before, so a keyword has no comparison (not a false "new").
+            assertEquals(JsonNull, previousOf(ten, "keywords", "keywordId", 333))
+            assertEquals(JsonNull, previousOf(insights.ads(app, 20), "campaigns", "campaignId", 111))
             // Entities are replaced with each import that has them, and kept by one that does not.
             insights.importAds(obj("app" to app, "from" to day(1), "to" to day(0), "rows" to emptyList<String>()))
             assertEquals(2, insights.ads(app)["campaigns"]!!.jsonArray.size)

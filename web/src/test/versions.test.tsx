@@ -192,7 +192,7 @@ describe("reviews, ads, uptime and conversion", () => {
   it("shows Apple Ads in its own tab: totals against the period before, campaigns with status and budget, and their keywords", async () => {
     const day = (ago: number) => new Date(Date.now() - ago * D).toISOString().slice(0, 10)
     const paused = { ...ads.campaigns[0], campaignId: 2, campaign: "Captions Bro Canada", status: "PAUSED", dailyBudget: 5, countries: ["CA"], firstDay: null, lastDay: null, spend: 0, impressions: 0, taps: 0, installs: 0, totalInstalls: 0, customers: 0, trials: 0, paying: 0, revenue: 0, costPerTrial: null, costPerPaying: null }
-    const data = { ...ads, updated: Date.now() - 3600000, campaigns: [paused, { ...ads.campaigns[0], status: "RUNNING", dailyBudget: 10, countries: ["US"] }],
+    const data = { ...ads, updated: Date.now() - 3600000, campaigns: [{ ...paused, previous: { spend: 0, installs: 0 } }, { ...ads.campaigns[0], status: "RUNNING", dailyBudget: 10, countries: ["US"], previous: { spend: 60, installs: 30 } }],
       keywords: [{ ...ads.keywords[0], status: "RUNNING", bid: 1.4 }, { ...ads.keywords[0], campaignId: 2, campaign: "Captions Bro Canada", keywordId: 4, keyword: "untertitel", spend: 5 }],
       days: [{ day: day(1), campaignId: 1, campaign: "Captions Bro US", spend: 120, currency: "USD", impressions: 9000, taps: 400, installs: 80, totalInstalls: 90 }] }
     const asked: string[] = []
@@ -211,14 +211,31 @@ describe("reviews, ads, uptime and conversion", () => {
     expect(document.querySelector('[data-ad-kpi="revenue"]')).toHaveTextContent(/They paid\$119\.94.*1\.00× the spend/)
     // The running campaign first, with its budget and countries; the paused one stays listed.
     let rows = [...document.querySelectorAll(".ad-row")].map((r) => r.textContent)
-    expect(rows[0]).toMatch(/Captions Bro US.*Running.*🇺🇸.*\$10\.00.*\$120\.00.*9,000.*400.*4%.*80.*\$1\.50.*6.*3.*\$119\.94.*\$40\.00/)
-    expect(rows[1]).toMatch(/Captions Bro Canada.*Paused.*🇨🇦.*No delivery in this period.*\$5\.00.*\$0\.00/)
+    // Without the app's name in front; each row against the 30 days before: spend +$60.00, cost per install down $0.50.
+    expect(rows[0]).toMatch(/^US.*Running.*🇺🇸.*\$120\.00\+?\$60\.00\$10\.00.*9,000.*400.*4%.*80\$1\.50\$0\.50.*6.*3.*\$119\.94.*\$40\.00/)
+    expect(rows[1]).toMatch(/^Canada.*Paused.*🇨🇦.*No delivery in this period.*\$0\.00\$5\.00/)
     const user = userEvent.setup()
-    // A campaign opens its keywords.
-    await user.click(screen.getByRole("button", { name: "Captions Bro US" }))
+    // A column heading sorts; selecting it again turns the order round.
+    await user.click(screen.getByRole("button", { name: "Per install" }))
+    expect(location.hash).toMatch(/adsort=cpi/)
+    expect(screen.getByRole("columnheader", { name: "Per install" })).toHaveAttribute("aria-sort", "ascending")
+    await user.click(screen.getByRole("button", { name: "Campaign" }))
+    rows = [...document.querySelectorAll(".ad-row")].map((r) => r.textContent)
+    expect(rows[0]).toMatch(/^Canada/)
+    await user.click(screen.getByRole("button", { name: "Campaign" }))
+    expect(location.hash).toMatch(/adsort=-name/)
+    expect([...document.querySelectorAll(".ad-row")][0].textContent).toMatch(/^US/)
+    // Only rows that spent something.
+    await user.click(screen.getByRole("button", { name: "Only with spend" }))
+    expect(document.querySelectorAll(".ad-row")).toHaveLength(1)
+    expect(screen.getByText("1 row without spend hidden.")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Only with spend" }))
+    // A campaign opens its keywords, and the chart shows only its spend.
+    await user.click(screen.getByRole("button", { name: "US" }))
     expect(location.hash).toMatch(/ads=keywords/); expect(location.hash).toMatch(/campaign=1/)
     rows = [...document.querySelectorAll(".ad-row")].map((r) => r.textContent)
-    expect(rows).toHaveLength(1); expect(rows[0]).not.toMatch(/Captions Bro US/); expect(rows[0]).toMatch(/subtitles.*Running.*Exact.*exact.*\$1\.40.*\$80\.00/)
+    expect(rows).toHaveLength(1); expect(rows[0]).not.toMatch(/Captions Bro US/); expect(rows[0]).toMatch(/subtitles.*Running.*Exact.*exact.*\$80\.00.*\$1\.40/)
+    expect(screen.getByText("Last 30 days, US, UTC days")).toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: /All campaigns/ }))
     expect(document.querySelectorAll(".ad-row")).toHaveLength(2)
     expect(document.querySelector('[data-ad-kpi="installs"]')).toHaveTextContent(/Installs80167%.*vs before/)

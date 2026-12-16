@@ -296,6 +296,14 @@ class Insights(private val db: Store) {
         fun key(r: JsonObject) = ids.map { r.long(it) }
         val stateBy = states.groupBy { it.str("level") }.mapValues { (_, list) -> list.associateBy(::key) }
         fun name(level: String, k: List<Long>) = stateBy[level]?.get(k)?.str("name").orEmpty()
+        // The same number of days before the window, for a comparison; complete only when the import reaches back that far.
+        val before = days?.let { today.minusDays(2L * it - 1).toString() }
+        // Each level imports on its own (a campaign's keyword report can start later), so each level is complete on its own.
+        val firstDay = db.rows("SELECT level, MIN(day) day FROM app_ads WHERE app_id=? GROUP BY level", app).associate { it.str("level") to it.str("day") }
+        fun complete(level: String) = before != null && firstDay[level]?.let { it <= before } == true
+        val prior = if (before == null || from == null) emptyMap() else db.rows("SELECT level, campaign_id campaignId, ad_group_id adGroupId, keyword_id keywordId, SUM(spend) spend, SUM(installs) installs FROM app_ads WHERE app_id=? AND day>=? AND day<? GROUP BY level, campaign_id, ad_group_id, keyword_id", app, before, from)
+            .groupBy { it.str("level") }.mapValues { (_, list) -> list.associateBy(::key) }
+        fun previousOf(row: JsonObject?) = obj("spend" to money(row?.get("spend")?.jsonPrimitive?.doubleOrNull ?: 0.0), "installs" to (row?.long("installs") ?: 0L))
         /**
          * Totals per campaign, ad group or keyword: those with rows in the window, and those the last import listed (zero totals).
          * Names come from the newest row, or from the listed state when there is none.
@@ -317,7 +325,8 @@ class Insights(private val db: Store) {
                     "firstDay" to group.firstOrNull()?.str("day"), "lastDay" to group.lastOrNull()?.str("day"), "spend" to money(spend), "currency" to latest.str("currency"),
                     "impressions" to group.sumOf { it.long("impressions") }, "taps" to group.sumOf { it.long("taps") }, "installs" to group.sumOf { it.long("installs") }, "totalInstalls" to group.sumOf { it.long("totalInstalls") },
                     "customers" to mine.size, "trials" to trial, "paying" to paying, "revenue" to money(mine.sumOf { it.spent }),
-                    "costPerTrial" to if (trial > 0) money(spend / trial) else null, "costPerPaying" to if (paying > 0) money(spend / paying) else null))
+                    "costPerTrial" to if (trial > 0) money(spend / trial) else null, "costPerPaying" to if (paying > 0) money(spend / paying) else null,
+                    "previous" to if (complete(level)) previousOf(prior[level]?.get(k)) else null))
             }.sortedByDescending { it["spend"]!!.jsonPrimitive.double }
         }
         val campaigns = totals("campaign", ids.take(1), listOf("campaign"), ::inCampaign)
@@ -325,11 +334,8 @@ class Insights(private val db: Store) {
         val keywords = totals("keyword", ids, listOf("campaign", "adGroup", "keyword", "matchType"), ::onKeyword)
         val daily = db.rows("$select AND level='campaign' AND day>=? ORDER BY day DESC", app, today.minusDays(180).toString())
             .map { JsonObject(it.filterKeys { k -> k !in setOf("level", "adGroupId", "adGroup", "keywordId", "keyword", "matchType") }) }
-        // The same number of days before the window, for a comparison; complete only when the import reaches back that far.
-        val previous = if (days == null || from == null) null else {
-            val before = today.minusDays(2L * days - 1).toString()
-            val prior = db.rows("SELECT COALESCE(SUM(spend), 0) spend, COALESCE(SUM(installs), 0) installs FROM app_ads WHERE app_id=? AND level='campaign' AND day>=? AND day<?", app, before, from).first()
-            obj("spend" to money(prior["spend"]!!.jsonPrimitive.double), "installs" to prior.long("installs"), "complete" to (earliest != null && earliest <= before))
+        val previous = if (before == null || from == null) null else prior["campaign"].orEmpty().values.let { list ->
+            obj("spend" to money(list.sumOf { it["spend"]?.jsonPrimitive?.doubleOrNull ?: 0.0 }), "installs" to list.sumOf { it.long("installs") }, "complete" to complete("campaign"))
         }
         val updated = maxOf(imported.long("updated"), states.maxOfOrNull { it.long("updated") } ?: 0L).takeIf { it > 0 }
         return obj("since" to since, "rangeDays" to days, "updated" to updated, "currency" to (rows.lastOrNull()?.str("currency") ?: states.firstOrNull()?.str("currency")?.ifEmpty { null }),

@@ -4,7 +4,9 @@ export type Review = { appId: number; store: "app_store" | "play"; platform?: st
 export type RatingSummary = { appId: number; platform: string; day: string; count: number; rating: number | null; version: string; versionCount: number; versionRating: number | null; countries: string[] }
 export type ReviewsData = { reviews: Review[]; ratings: unknown[]; summary: RatingSummary[] }
 
-export type AdTotals = { spend: number; currency: string; impressions: number; taps: number; installs: number; totalInstalls: number; customers: number; trials: number; paying: number; revenue: number; costPerTrial: number | null; costPerPaying: number | null }
+export type AdTotals = { spend: number; currency: string; impressions: number; taps: number; installs: number; totalInstalls: number; customers: number; trials: number; paying: number; revenue: number; costPerTrial: number | null; costPerPaying: number | null
+  /** Spend and installs of the same number of days before the window, when the import covers all of them. */
+  previous?: { spend: number; installs: number } | null }
 /** What a campaign, ad group or keyword is now, as of the last import: Apple Ads' status (RUNNING, PAUSED, ON_HOLD …), a campaign's countries. */
 export type AdState = { status?: string | null; amountCurrency?: string | null; countries?: string[] }
 export type AdCampaign = AdTotals & AdState & { campaignId: number; campaign: string; firstDay: string | null; lastDay: string | null; dailyBudget?: number }
