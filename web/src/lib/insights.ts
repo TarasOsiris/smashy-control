@@ -31,7 +31,9 @@ export type AdsData = {
 /** What the campaigns spent and brought, added up, with the return on ad spend when spend and revenue are both in USD. */
 export function adTotals(ads: AdsData) {
   const sum = (key: "spend" | "impressions" | "taps" | "installs" | "trials" | "paying" | "revenue") => ads.campaigns.reduce((n, c) => n + c[key], 0)
-  const spend = sum("spend"), revenue = sum("revenue")
+  // Money in whole cents, so that equal spend and revenue give exactly 1× and not 0.99×.
+  const cents = (v: number) => Math.round(v * 100) / 100
+  const spend = cents(sum("spend")), revenue = cents(sum("revenue"))
   return { spend, impressions: sum("impressions"), taps: sum("taps"), installs: sum("installs"), trials: sum("trials"), paying: sum("paying"), revenue,
     roas: spend > 0 && ads.currency === "USD" ? revenue / spend : null }
 }

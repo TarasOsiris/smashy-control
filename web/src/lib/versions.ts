@@ -198,11 +198,12 @@ export type RiskSummary = { atRisk: number; atRiskMonthly: number }
 export const MIN_CHANGE_BASE = { money: 100, number: 10 }
 /**
  * Relative change from `then` to `now`, or null when `then` is too small for a percentage to mean much. The $100 floor
- * applies to USD only: in another currency any amount above zero gives a percentage.
+ * is for USD. In another currency, `then` must be at least a tenth of `now`, so a rise shows as 900% at most.
  */
 export function relativeChange(now: number, then: number, format: "money" | "number", currency = "USD") {
   if (!(then > 0)) return null
-  return (format === "money" && currency !== "USD") || then >= MIN_CHANGE_BASE[format] ? (now - then) / then : null
+  const big = format === "money" && currency !== "USD" ? then * 10 >= Math.abs(now) : then >= MIN_CHANGE_BASE[format]
+  return big ? (now - then) / then : null
 }
 /** Crash-free users: at or above `good` is healthy, below `bad` needs a fix now. */
 export const CRASH_FREE = { good: 0.995, bad: 0.98 }

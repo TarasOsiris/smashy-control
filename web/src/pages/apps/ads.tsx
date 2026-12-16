@@ -44,7 +44,7 @@ function withoutApp(name: string, app: string) {
 
 /** Short campaign names by campaign ID; a campaign keeps its full name when another one would show the same short name. */
 function campaignNames(campaigns: { campaignId: number; campaign: string }[], app: string) {
-  // Every campaign the data names, also those in the daily rows only (a deleted one), counted without case.
+  // Every campaign the data names, also those in the daily rows only (a deleted one), counted without case. The last name of an ID wins, so pass the oldest first.
   const short = new Map(campaigns.map((c) => [c.campaignId, withoutApp(c.campaign, app)]))
   const count = new Map<string, number>()
   for (const name of short.values()) { const k = name.toLowerCase(); count.set(k, (count.get(k) ?? 0) + 1) }
@@ -244,7 +244,7 @@ function AdTable({ level, rows, currency, sort, reversed, onSort, onCampaign }: 
                   <td className="px-2 text-right">{number(r.installs)}</td>
                   <td className="px-2 text-right">
                     {cpi !== null ? money(cpi, currency) : "—"}
-                    {cpi !== null && beforeCpi !== null && <RowChange now={cpi} then={beforeCpi} better="down" currency={currency} />}
+                    {cpi !== null && beforeCpi && <RowChange now={cpi} then={beforeCpi} better="down" currency={currency} />}
                   </td>
                   <td className="px-2 text-right">{number(r.trials)}</td>
                   <td className="px-2 text-right">{number(r.paying)}</td>
@@ -278,7 +278,7 @@ export function AdsTab({ app }: { app: App }) {
   const shown = PERIODS.find((p) => PERIOD_DAYS[p] === (ads?.rangeDays ?? undefined)) ?? period
   const currency = ads?.currency || "USD"
   const chosen = campaign !== null ? ads?.campaigns.find((c) => c.campaignId === campaign) : undefined
-  const nameOf = useMemo(() => campaignNames([...(ads?.days ?? []), ...(ads?.campaigns ?? [])], app.name), [ads, app.name])
+  const nameOf = useMemo(() => campaignNames([...[...(ads?.days ?? [])].reverse(), ...(ads?.campaigns ?? [])], app.name), [ads, app.name])
   const series = useMemo(() => {
     if (!ads?.since) return []
     const days = (ads.days ?? []).filter((d) => !chosen || d.campaignId === chosen.campaignId).map((d) => ({ ...d, campaign: nameOf(d.campaignId, d.campaign) }))
@@ -328,7 +328,7 @@ export function AdsTab({ app }: { app: App }) {
         <Tile kpi="installs" icon={Download} label="Installs" value={number(installs)}
           note={prev && prev.installs > 0 ? <><ChangeTag format="number" change={relativeChange(installs, prev.installs, "number")} delta={installs - prev.installs} /><span>vs before</span></> : <span>{plural(taps, "tap")}, {percentOf(taps, impressions)} of {number(impressions)} seen</span>} />
         <Tile kpi="cpi" icon={MousePointerClick} label="Cost per install" value={cpi !== null ? money(cpi, currency) : "—"}
-          note={cpi !== null && prevCpi !== null ? <><ChangeTag better="down" format="money" change={relativeChange(cpi, prevCpi, "money", currency)} delta={usd ? cpi - prevCpi : null} /><span>vs {money(prevCpi, currency)}</span></> : <span>{per(spend, taps, currency)} a tap</span>} />
+          note={cpi !== null && prevCpi ? <><ChangeTag better="down" format="money" change={relativeChange(cpi, prevCpi, "money", currency)} delta={usd ? cpi - prevCpi : null} /><span>vs {money(prevCpi, currency)}</span></> : <span>{per(spend, taps, currency)} a tap</span>} />
         <Tile kpi="trials" icon={FlaskConical} label="Trials from ads" value={number(trials)} note={<span>{per(spend, trials, currency)} a trial</span>} />
         <Tile kpi="paying" icon={UserCheck} label="Paying customers" value={number(paying)} note={<span>{per(spend, paying, currency)} a payer</span>} />
         {/* Below 1× the ads cost more than their customers paid so far; renewals can still raise it. */}
@@ -339,7 +339,7 @@ export function AdsTab({ app }: { app: App }) {
       {series.length > 0 && <SpendChart series={series} currency={currency} title={chartTitle} />}
 
       <Section title={chosenName ?? "Campaigns, ad groups and keywords"} icon={Megaphone}
-        description={chosen ? <span className="inline-flex flex-wrap items-center gap-2"><AdStatus status={chosen.status} /><Countries codes={chosen.countries} />{chosen.dailyBudget ? `${money(chosen.dailyBudget, chosen.amountCurrency ?? currency)} a day` : null}</span> : `${label}. ${sort ? "Select the column heading again to reverse the order, and a third time to show running campaigns first." : "Running first, then by spend. Select a column heading to sort."}`}
+        description={chosen ? <span className="inline-flex flex-wrap items-center gap-2"><AdStatus status={chosen.status} /><Countries codes={chosen.countries} />{chosen.dailyBudget ? `${money(chosen.dailyBudget, chosen.amountCurrency ?? currency)} a day` : null}</span> : `${label}. ${!sort ? "Running first, then by spend. Select a column heading to sort." : reversed ? "Select the column heading again to show running first." : "Select the column heading again to reverse the order."}`}
         action={
           <div className="flex flex-wrap items-center gap-2">
             {chosen && <Button variant="outline" size="sm" onClick={() => setParams({ campaign: null })}><X />All campaigns</Button>}
