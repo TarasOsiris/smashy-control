@@ -1192,6 +1192,13 @@ def rc_portrait_state(detail):
  status=plan['status'] if plan else 'purchase' if buys else 'free'
  spent=round(sum(s['usd'] for s in subs)+sum(b['usd'] for b in buys),2)
  return [status,max(0,spent)]
+def live_signatures(subs):
+ """Each customer's live subscription states from the event import. A cancellation changes neither the status nor the spend,
+ so the portrait import compares these too; otherwise a cancelled trial waits for the slow rotation and counts as a charge."""
+ out={}
+ for sub in subs.values():
+  if sub['signature'][0] in LIVE_SUBSCRIPTION:out.setdefault(sub['customer'],[]).append(sub['signature'])
+ return out
 class RcPacer:
  """At most six customer-information requests per second per project, shared by its workers."""
  def __init__(self):self.lock=threading.Lock();self.next=0
@@ -1376,7 +1383,7 @@ def portraits(state,now=None):
  se_projects=None;failed=set()
  for app in json.loads(cli('--app-stores'))['apps']:
   slug=app.get('slug','');path=RC_KEYS/('revenuecat-'+slug+'.secret');project=state.get('rc_projects',{}).get(slug)
-  known=(state.get('rc_customers',{}).get(slug) or {}).get('customers') or {}
+  imported=state.get('rc_customers',{}).get(slug) or {};known=imported.get('customers') or {};live=live_signatures(imported.get('subs') or {})
   if not re.fullmatch(r'[a-z0-9-]{1,80}',slug) or not path.exists() or not project:continue
   try:
    key=path.read_text().strip()
@@ -1390,8 +1397,8 @@ def portraits(state,now=None):
    for c in directory:
     if c not in chosen and c in details:chosen[c]=rc_portrait_state(details[c]['detail'])
    products=entitlements=None
-   # New customers and those whose plan or spend changed are read now; of the rest, at most RC_DETAIL_BATCH of the oldest per run.
-   changed=[c for c,v in chosen.items() if c not in details or details[c]['sig']!=list(v)]
+   # New customers and those whose plan, renewal or spend changed are read now; of the rest, at most RC_DETAIL_BATCH of the oldest per run.
+   changed=[c for c,v in chosen.items() if c not in details or details[c]['sig']!=[*v,*live.get(c,[])]]
    # Upcoming charges without a catalog price are refreshed before the general six-hour rotation.
    def missing_upcoming_price(c):
     return any(s.get('access') and s.get('autoRenew')=='will_renew' and not s.get('priceUsd') and
@@ -1408,7 +1415,7 @@ def portraits(state,now=None):
      detail=rc_detail(key,project,c,products,entitlements)
      signature=chosen[c] if c in known else rc_portrait_state(detail)
      chosen[c]=signature
-     details[c]={'at':now,'v':RC_DETAIL_VERSION,'sig':list(signature),'detail':detail,'activityAt':(known_detail or {}).get('activityAt',0)}
+     details[c]={'at':now,'v':RC_DETAIL_VERSION,'sig':[*signature,*live.get(c,[])],'detail':detail,'activityAt':(known_detail or {}).get('activityAt',0)}
     except (urllib.error.URLError,ValueError,KeyError,TypeError,OSError):
      if not known_detail:raise
    # Rotate enrichment through the directory. Re-reading every person's full event trail in one run exceeds the host timeout.

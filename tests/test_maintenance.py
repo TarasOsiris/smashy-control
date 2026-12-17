@@ -508,7 +508,7 @@ class PortraitImportTest(unittest.TestCase):
         if path.endswith('/entitlements?limit=100'):return [{'id':'entl1','display_name':'Pro'}]
         if '/attributes' in path:return [{'name':'$email','value':'person@example.com'},{'name':'$idfa','value':'AAAA'},{'name':'$mediaSource','value':'Apple Search Ads'},{'name':'$campaign','value':'Captions Bro Ukraine'},{'name':'$displayName','value':'Some One'},{'name':'$attConsentStatus','value':'denied'}]
         if '/aliases' in path:return [{'id':self.A},{'id':self.OLD}] if '%3Aaaa' in path else []
-        if '/subscriptions' in path:return [{'id':'sub1','environment':'production','product_id':'prod1','store':'app_store','status':'active','auto_renewal_status':'will_renew','starts_at':1793000000000,'current_period_starts_at':1793000000000,'current_period_ends_at':1824536000000,'ends_at':1824536000000,'gives_access':True,'total_revenue_in_usd':{'gross':getattr(self,'subscription_revenue',19.99)},'country':'UA','presented_offering_id':'ofrng1'},
+        if '/subscriptions' in path:return [{'id':'sub1','environment':'production','product_id':'prod1','store':'app_store','status':'active','auto_renewal_status':'will_renew',**getattr(self,'subscription',{}),'starts_at':1793000000000,'current_period_starts_at':1793000000000,'current_period_ends_at':1824536000000,'ends_at':1824536000000,'gives_access':True,'total_revenue_in_usd':{'gross':getattr(self,'subscription_revenue',19.99)},'country':'UA','presented_offering_id':'ofrng1'},
                                             {'id':'sub2','environment':'sandbox','product_id':'prod1'}] if '%3Aaaa' in path else []
         if '/purchases' in path:return []
         raise AssertionError(path)
@@ -613,6 +613,27 @@ class PortraitImportTest(unittest.TestCase):
         plan['priceUsd']=None;plan['periodEndsAt']=(now+7200)*1000
         self.run_import(state,now=now+3601,known=cache)
         self.assertIn('/projects/projf6cc2c24/customers/%24RCAnonymousID%3Aaaa',self.rc_reads)
+
+    def test_a_cancelled_trial_is_reread_once_before_the_six_hour_rotation(self):
+        now=1794550000;read='/projects/projf6cc2c24/customers/%24RCAnonymousID%3Aaaa'
+        signature=['trialing','will_renew',1793000000000,1824536000000,'purchased']
+        state={'rc_projects':{'captions-bro':'projf6cc2c24'},'rc_customers':{'captions-bro':{'customers':{self.A:['trialing',0],self.B:['expired',0]},
+               'subs':{'sub1':{'customer':self.A,'signature':signature}}}}}
+        self.subscription={'status':'trialing'};self.subscription_revenue=0
+        _,cache,_=self.run_import(state,now=now)
+        _,cache,_=self.run_import(state,now=now+3601,known=cache)
+        self.assertEqual(self.rc_reads,[])
+        # The status and the spend stay the same; only the renewal changes. A failed read is tried again in the next run.
+        signature[1]='will_not_renew';self.subscription['auto_renewal_status']='will_not_renew'
+        with patch.object(maintenance,'rc_detail',side_effect=urllib.error.URLError('RevenueCat unavailable')):_,cache,_=self.run_import(state,now=now+7202,known=cache)
+        # RevenueCat can be ahead of the event import: that difference must not cause a read in every run.
+        self.subscription['status']='active'
+        sent,cache,_=self.run_import(state,now=now+10803,known=cache)
+        self.assertEqual(self.rc_reads,[read])
+        published={c['id']:c for c in sent[0]['customers']}[self.A]
+        self.assertEqual(published['revenuecat']['subscriptions'][0]['autoRenew'],'will_not_renew')
+        self.run_import(state,now=now+14404,known=cache)
+        self.assertEqual(self.rc_reads,[])
 
     def test_revenuecat_details_are_reread_when_spend_changes_or_after_six_hours(self):
         customers={self.A:['active',19.99],self.B:['expired',0]}
