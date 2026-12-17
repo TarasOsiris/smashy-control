@@ -18,6 +18,13 @@
     --color-sidebar: var(--sidebar);
     --color-chart-5: var(--chart-5);
     --color-viz-1: var(--viz-1);
+    --color-viz-2: var(--viz-2);
+    --color-viz-3: var(--viz-3);
+    --color-viz-4: var(--viz-4);
+    --color-viz-5: var(--viz-5);
+    --color-viz-6: var(--viz-6);
+    --color-viz-ads: var(--viz-ads);
+    --color-viz-none: var(--viz-none);
     --color-chart-4: var(--chart-4);
     --color-chart-3: var(--chart-3);
     --color-chart-2: var(--chart-2);
@@ -82,8 +89,15 @@
     --sidebar-accent-foreground: oklch(0.205 0 0);
     --sidebar-border: oklch(0.922 0 0);
     --sidebar-ring: oklch(0.708 0 0);
-    /* Data series hue (validated for the light surface). */
+    /* Data series hues, validated for the light surface as neighbors in this order. "ads" sits next to viz-1, and "none" is for data without an identity. */
     --viz-1: #2a78d6;
+    --viz-2: #00b894;
+    --viz-3: #6a4ce2;
+    --viz-4: #f2a600;
+    --viz-5: #ee7fac;
+    --viz-6: #008a17;
+    --viz-ads: #f47230;
+    --viz-none: #b4b8bf;
 }
 
 /*
@@ -123,6 +137,13 @@
     --sidebar-border: oklch(1 0 0 / 7%);
     --sidebar-ring: oklch(0.6 0.02 260);
     --viz-1: #4a8fe0;
+    --viz-2: #00a888;
+    --viz-3: #9887ef;
+    --viz-4: #d28e05;
+    --viz-5: #e24d8b;
+    --viz-6: #0aac23;
+    --viz-ads: #e76624;
+    --viz-none: #666b75;
 }
 
 @layer base {

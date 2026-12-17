@@ -372,6 +372,36 @@ class AppLogTest {
         }
     }
 
+    @Test fun `active people replace their days and carry the paying customers`() {
+        Store(":memory:").use { db ->
+            val log = AppLog(db, seedApps = true); val captions = log.apps().first { it.str("name") == "Captions Bro" }.long("id")
+            val today = java.time.LocalDate.now(java.time.ZoneOffset.UTC); val day = today.minusDays(1).toString(); val old = today.minusDays(5).toString()
+            fun row(source: String, users: Int, customers: Int?, date: String = day, platform: String = "ios") = obj("day" to date, "platform" to platform, "source" to source, "users" to users, "customers" to customers)
+            fun import(from: String, vararg rows: JsonObject) = log.importAudience(obj("app" to captions, "from" to from, "to" to today.toString(), "days" to rows.toList()))
+            assertEquals(0L, log.audience(captions).long("updated"))
+            assertEquals(2, import(old, row("unknown", 4, null, old), row("unknown", 30, 3)))
+            // A source that became known later moves people; days outside the import stay.
+            assertEquals(2, import(day, row("ads", 10, 1), row("organic", 20, 2)))
+            val stored = log.audience(captions)
+            assertEquals(listOf("$old unknown 4 null", "$day ads 10 1", "$day organic 20 2"), stored["days"]!!.jsonArray.map { it.jsonObject }.map { "${it.str("day")} ${it.str("source")} ${it.long("users")} ${it["customers"]}" })
+            assertTrue(stored.long("updated") > System.currentTimeMillis() - 60_000)
+            for (bad in listOf(row("tiktok", 1, 0), row("ads", 1, 2), row("ads", -1, 0), row("ads", 1, 0, platform = "watch"), row("ads", 1, 0, date = old))) assertFailsWith<IllegalArgumentException> { import(day, bad) }
+            assertFailsWith<IllegalArgumentException> { log.importAudience(obj("app" to captions, "from" to old, "to" to today.toString())) }
+            assertEquals(3, log.audience(captions)["days"]!!.jsonArray.size, "a refused import changes nothing")
+            assertFailsWith<NoSuchElementException> { log.importAudience(obj("app" to 999, "from" to day, "to" to day, "days" to emptyList<JsonObject>())) }
+        }
+    }
+
+    @Test fun `subscription payments leave out trials, refunds, one-time purchases and family sharing`() {
+        Store(":memory:").use { db ->
+            val log = AppLog(db, seedApps = true); val captions = log.apps().first { it.str("name") == "Captions Bro" }.long("id"); val now = System.currentTimeMillis()
+            fun event(key: String, kind: String, at: Long, usd: Double, customer: String = "anna") = obj("key" to key, "kind" to kind, "at" to at, "customer" to customer, "usd" to usd, "amount" to usd, "currency" to "USD")
+            log.importCustomers(obj("app" to captions, "project" to "f6cc2c24", "events" to listOf(event("1", "trial", now - 9000, 0.0), event("2", "conversion", now - 5000, 9.99), event("3", "renewal", now - 1000, 9.99), event("4", "refund", now - 4000, 5.0, "ben"),
+                event("5", "purchase", now - 20000, 4.99), JsonObject(event("6", "new", now - 8000, 9.99, "cara") + obj("ownership" to "family_shared")))))
+            assertEquals(obj(captions.toString() to obj("anna" to listOf(now - 5000, now - 1000))), log.subscriptionPayments())
+        }
+    }
+
     @Test fun `sentry projects are linked per app and crash-free releases and issues are stored`() {
         Store(":memory:").use { db ->
             val log = AppLog(db, seedApps = true); val captions = log.app(log.apps().first { it.str("name") == "Captions Bro" }.long("id"))

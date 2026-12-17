@@ -269,6 +269,8 @@ class InsightsTest {
             }
             assertEquals(HttpStatusCode.BadRequest, client.get("/api/reviews?app=x") { header(HttpHeaders.Cookie, owner) }.status)
             assertEquals(HttpStatusCode.Forbidden, client.get("/api/ads?app=$app") { header(HttpHeaders.Cookie, member) }.status)
+            assertEquals(HttpStatusCode.Forbidden, client.get("/api/audience?app=$app") { header(HttpHeaders.Cookie, member) }.status)
+            assertEquals(HttpStatusCode.OK, client.get("/api/audience?app=$app") { header(HttpHeaders.Cookie, owner) }.status)
             val ads = client.get("/api/ads?app=$app") { header(HttpHeaders.Cookie, owner) }
             assertEquals(HttpStatusCode.OK, ads.status, ads.bodyAsText()); assertTrue(Json.parseToJsonElement(ads.bodyAsText()).jsonObject["campaigns"] is JsonArray)
             assertEquals(HttpStatusCode.BadRequest, client.get("/api/ads") { header(HttpHeaders.Cookie, owner) }.status)

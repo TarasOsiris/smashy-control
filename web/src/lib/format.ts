@@ -1,4 +1,6 @@
 export const number = (v: unknown) => new Intl.NumberFormat().format(Number(v || 0))
+/** An average of counts: one decimal below ten ("8.4"), whole numbers above. */
+export const average = (v: number) => (v > 0 && v < 9.95 ? v.toFixed(1) : number(Math.round(v)))
 /** A date and time, with the year when it isn't this year: "Nov 12, 09:24 AM", "Aug 1, 2025, 10:00 AM". */
 export const time = (v: unknown) => v ? new Date(Number(v)).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", ...(new Date(Number(v)).getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {}) }) : "Not available"
 /** A full date and time, always with the year: "15 Nov 2026, 08:39". */
@@ -16,8 +18,8 @@ export function localDay(ms: number) {
   const d = new Date(Number(ms))
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
 }
-export function dayLabel(day: string) {
-  const date = new Date(`${day}T12:00:00`), now = new Date(), yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12)
-  const full = date.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", ...(date.getFullYear() !== now.getFullYear() ? { year: "numeric" } : {}) })
-  return day === localDay(now.getTime()) ? `Today · ${full}` : day === localDay(yesterday.getTime()) ? `Yesterday · ${full}` : full
+export function dayLabel(day: string, today = localDay(Date.now())) {
+  const date = new Date(`${day}T12:00:00`), yesterday = localDay(Date.parse(`${today}T12:00:00`) - 86400000)
+  const full = date.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", ...(day.slice(0, 4) !== today.slice(0, 4) ? { year: "numeric" } : {}) })
+  return day === today ? `Today · ${full}` : day === yesterday ? `Yesterday · ${full}` : full
 }

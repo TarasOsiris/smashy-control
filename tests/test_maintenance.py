@@ -375,9 +375,11 @@ class OneTimePurchaseTest(unittest.TestCase):
 
 class AnalyticsImportTest(unittest.TestCase):
     def run_import(self,state,now,key=True):
-        sent=[];queries=[]
+        audiences=[];sent=[];queries=[]
         def cli(*args,data=None):
             if args==('--app-stores',):return json.dumps({'apps':[{'id':1,'slug':'captions-bro'},{'id':4,'slug':'table-tennis-tracker'}]})
+            if args==('--subscription-payments',):return json.dumps({'apps':{}})
+            if args==('--audience-import',):audiences.append(json.loads(data));return ''
             sent.append(json.loads(data));return ''
         def http(url,headers,data=None,method=None,timeout=30):
             self.assertEqual(url,'https://us.posthog.com/api/projects/?limit=200');self.assertEqual(headers['Authorization'],'Bearer phx_test')
@@ -392,11 +394,13 @@ class AnalyticsImportTest(unittest.TestCase):
             if 'GROUP BY platform HAVING' in sql:return [['android','2026-08-17T00:00:00Z','2026-11-14T10:00:00Z',518,300,0,0,0,0]]
             if 'GROUP BY day, platform, version, event' in sql:return [['2026-11-12','android','0.1.15','export_failed',19,1],['2026-11-12','android','0.1.15','paywall_viewed',9,6]]
             if 'GROUP BY day, platform HAVING' in sql:return [['2026-11-12','android',900,135,9,6,0,0]]
+            if 'FROM persons WHERE' in sql or 'GROUP BY day, person' in sql:return []
             raise AssertionError(sql)
         with tempfile.TemporaryDirectory() as directory:
             if key:(Path(directory)/'posthog-personal-api-key.secret').write_text('phx_test\n')
-            with patch.object(maintenance,'POSTHOG_KEY',Path(directory)/'posthog-personal-api-key.secret'),patch.object(maintenance,'cli',side_effect=cli),patch.object(maintenance,'http_json',side_effect=http),patch.object(maintenance,'ph_query',side_effect=ph):
+            with patch.object(maintenance,'POSTHOG_KEY',Path(directory)/'posthog-personal-api-key.secret'),patch.object(maintenance,'cli',side_effect=cli),patch.object(maintenance,'http_json',side_effect=http),patch.object(maintenance,'ph_query',side_effect=ph),patch.object(maintenance,'PORTRAITS',Path(directory)/'portraits.json'):
                 maintenance.analytics(state,now=now)
+        self.audiences=audiences
         return sent,queries
 
     def test_usage_is_imported_for_apps_with_a_posthog_project_of_their_name(self):
@@ -421,6 +425,70 @@ class AnalyticsImportTest(unittest.TestCase):
         self.assertEqual(self.run_import(state,now=1794550100),([],[]))
         sent,queries=self.run_import(state,now=1794553700)
         self.assertEqual(len(sent),1);self.assertTrue(any('INTERVAL 2 DAY' in q for q in queries))
+        # The active people are read over 90 days on the first run of each UTC day, then over the last three.
+        self.assertEqual([(a['from'],a['to']) for a in self.audiences],[('2026-11-11','2026-11-13')])
+        self.run_import(state,now=1794553700+86400);self.assertEqual([(a['from'],a['to']) for a in self.audiences],[('2026-08-17','2026-11-14')])
+        self.run_import(state,now=1794553700+86400+3600);self.assertEqual([(a['from'],a['to']) for a in self.audiences],[('2026-11-12','2026-11-14')])
+
+    def test_a_failed_payment_read_does_not_stop_the_usage_of_later_apps(self):
+        sent=[]
+        def cli(*args,data=None):
+            if args==('--app-stores',):return json.dumps({'apps':[{'id':i,'slug':slug} for i,slug in enumerate(('a','b','c'))]})
+            if args==('--subscription-payments',):raise subprocess.CalledProcessError(1,'docker')
+            sent.append((args[0],json.loads(data)['app']));return ''
+        with tempfile.TemporaryDirectory() as directory:
+            key=Path(directory)/'key';key.write_text('phx_test')
+            with patch.object(maintenance,'POSTHOG_KEY',key),patch.object(maintenance,'PORTRAITS',Path(directory)/'portraits.json'),patch.object(maintenance,'cli',side_effect=cli),patch.object(maintenance,'usage',return_value={}),self.assertRaisesRegex(RuntimeError,'a, b, c'):
+                maintenance.analytics({'ph_projects':{'a':1,'b':2,'c':3},'ph_projects_at':5000},now=5000)
+        self.assertEqual(sent,[('--analytics-import',0),('--analytics-import',1),('--analytics-import',2)])
+
+    def test_active_people_split_by_platform_source_and_payment(self):
+        P=['%08d-0000-0000-0000-000000000000'%i for i in range(7)];day=86400000;noon=1794571200000 # 2026-11-13T12:00Z
+        sub=lambda **x:{'store':'app_store','usd':9.99,'access':True,'startsAt':noon-30*day,'endsAt':0,'periodEndsAt':0,**x}
+        details={'payer':{'subscriptions':[sub()],'aliases':['payer-old']},
+                 'trial':{'subscriptions':[sub(usd=0)],'attributes':{'$mediaSource':'Apple Search Ads'}},
+                 'lapsed':{'subscriptions':[sub(access=False,endsAt=noon-day)]},
+                 'grant':{'subscriptions':[sub(store='promotional')],'purchases':[{'at':1,'usd':5,'status':'refunded'}]}}
+        windows=[];owner_ids=[]
+        def ph(key,project,sql):
+            if 'person_distinct_ids' in sql:
+                owner_ids.append(sql);self.assertEqual(sql.count('LIMIT'),2) # HogQL cuts a SELECT without its own LIMIT to 100 rows
+                return [['payer',P[0]],['payer-old',P[1]],['trial',P[2]],['lapsed',P[3]],['grant',P[5]],['grant',P[6]]]
+            if 'FROM persons WHERE' in sql:return [[P[0],'','false'],[P[4],'','true'],[P[2],'','false']]
+            windows.append(sql)
+            if '2026-11-14 00:00:00' not in sql:return []
+            return [['2026-11-11',P[0],'ios','2026-11-11T09:00:00Z'],['2026-11-12',P[3],'ios','2026-11-12T01:00:00Z'],['2026-11-13',P[3],'ios','2026-11-13T01:00:00Z'],
+                    ['2026-11-13',P[0],'ios','2026-11-13T09:00:00Z'],['2026-11-13',P[1],'mac','2026-11-13T11:00:00Z'],
+                    ['2026-11-13',P[2],'ios','2026-11-13T02:00:00Z'],['2026-11-13',P[4],'ios','2026-11-13T02:00:00Z'],['2026-11-13',P[5],'android','2026-11-13T02:00:00Z'],['2026-11-13',P[6],'android','2026-11-13T01:00:00Z']]
+        with patch.object(maintenance,'ph_query',side_effect=ph):
+            result=maintenance.audience('phx_test',7,12,details,{'payer':[noon-day]},noon/1000)
+            alone=maintenance.audience('phx_test',7,3,None,{},noon/1000)
+        self.assertIn("'grant'",owner_ids[0]);self.assertEqual((result['from'],result['to']),('2026-11-02','2026-11-13'))
+        self.assertEqual(result['days'],[
+            {'day':'2026-11-11','platform':'ios','source':'organic','users':1,'customers':0}, # still in the trial: the first payment came a day later
+            {'day':'2026-11-12','platform':'ios','source':'unknown','users':1,'customers':1}, # the last day of a subscription that ended
+            {'day':'2026-11-13','platform':'android','source':'unknown','users':1,'customers':0}, # a free customer with two installs counts once
+            {'day':'2026-11-13','platform':'ios','source':'ads','users':2,'customers':0}, # RevenueCat's media source wins over the app's lookup
+            {'day':'2026-11-13','platform':'ios','source':'unknown','users':1,'customers':0},
+            {'day':'2026-11-13','platform':'mac','source':'organic','users':1,'customers':1}]) # two installs of one customer count once, on the last platform
+        self.assertEqual(len(windows),3);self.assertTrue(all(d['customers'] is None for d in alone['days']))
+        with patch.object(maintenance,'ph_query',side_effect=lambda *a:[['x','','']]*maintenance.PH_ROWS),self.assertRaisesRegex(ValueError,'Too many'):
+            maintenance.audience('phx_test',7,3,None,{},noon/1000)
+
+    def test_shared_plans_and_null_media_sources_do_not_count(self):
+        sub={'store':'app_store','usd':9.99,'access':True,'startsAt':1,'endsAt':0,'periodEndsAt':0}
+        self.assertEqual(maintenance.paid_spans({'subscriptions':[{**sub,'ownership':'family_shared'}]},()),[])
+        self.assertEqual(len(maintenance.paid_spans({'subscriptions':[{**sub,'ownership':'purchased'}]},())),1)
+        # A payment for an earlier plan does not make the trial of the next plan a paid time.
+        day=86400000;plans=[{**sub,'startsAt':10*day,'access':False,'endsAt':40*day},{**sub,'startsAt':100*day}]
+        self.assertEqual(maintenance.paid_spans({'subscriptions':plans},[10*day,107*day]),[(10*day,40*day),(107*day,float('inf'))])
+        self.assertEqual([maintenance.ad_source('null','false'),maintenance.ad_source('null'),maintenance.ad_source('Apple Search Ads','false')],['organic','unknown','ads'])
+
+    def test_a_large_directory_is_matched_in_batches(self):
+        sizes=[]
+        def ph(key,project,sql):sizes.append(sql.count("'c"));return []
+        with patch.object(maintenance,'ph_query',side_effect=ph):maintenance.ph_persons('phx_test',7,{'c%d'%i:'c%d'%i for i in range(2500)})
+        self.assertEqual(sizes,[2000,2000,1000]) # each ID is in both halves of the query
 
     def test_an_app_without_failures_still_counts_paywalls_and_purchases_per_day(self):
         def ph(key,project,sql):

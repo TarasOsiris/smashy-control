@@ -1,4 +1,4 @@
-import { CalendarDays, CircleAlert, FlaskConical, FolderGit2, Globe, Megaphone, Package, Pencil, Plus, ScrollText, Star, TrendingUp, Users } from "lucide-react"
+import { CalendarDays, ChartColumn, CircleAlert, FlaskConical, FolderGit2, Globe, Megaphone, Package, Pencil, Plus, ScrollText, Star, TrendingUp, Users } from "lucide-react"
 import { LOG_VIEWS, PLATFORM_ORDER, releaseLines, staleImports, timeline, type App, type AppsData, type LogView } from "@/lib/applog"
 import { relative } from "@/lib/format"
 import { useAds, useAnalytics, useAppsData, useAsoOverview, useCustomerSummary, useCustomers, useReviews, useWebsiteOverview } from "@/lib/queries"
@@ -29,6 +29,7 @@ import { ReviewsTab, useLowReviews } from "./reviews"
 import { WebsiteTab } from "./website"
 import { AsoTab } from "./aso"
 import { AdsTab } from "./ads"
+import { AnalyticsTab } from "./analytics"
 import { useMemo } from "react"
 
 function StaleWarning({ data, error }: { data?: AppsData; error?: Error | null }) {
@@ -131,7 +132,7 @@ function AppDetail({ app, data }: { app: App; data: AppsData }) {
   const { platform, view, set } = useLogParams(app.platformKeys), ids = new Set([app.id]), analytics = useAnalytics().data
   // Everyone sees the log, versions and the testing queue; only the owner and admins see the app's customers.
   const asked = params.get("tab") ?? "log"
-  const tab = asked === "versions" || asked === "testing" || asked === "reviews" || asked === "website" || asked === "aso" || (fullAccess && (asked === "customers" || asked === "usage" || asked === "ads")) ? asked : "log"
+  const tab = asked === "versions" || asked === "testing" || asked === "reviews" || asked === "website" || asked === "aso" || (fullAccess && (asked === "analytics" || asked === "customers" || asked === "usage" || asked === "ads")) ? asked : "log"
   // The Apple Ads tab shows for apps that have campaigns (or when a link asks for it).
   const ads = useAds(app.id, fullAccess, 30).data, hasAds = !!ads?.since || !!ads?.campaigns?.length || tab === "ads"
   const runningAds = ads?.campaigns?.filter((c) => c.status === "RUNNING").length
@@ -174,6 +175,7 @@ function AppDetail({ app, data }: { app: App; data: AppsData }) {
       <Tabs value={tab} onValueChange={(t) => navigate(href("apps", { app: app.slug, tab: t === "log" ? undefined : t }))} className="gap-4">
         <TabsList variant="line" aria-label={`${app.name} sections`}>
           <TabsTrigger value="log"><ScrollText />Log</TabsTrigger>
+          {fullAccess && <TabsTrigger value="analytics"><ChartColumn />Analytics</TabsTrigger>}
           <TabsTrigger value="versions"><Package />Versions</TabsTrigger>
           <TabsTrigger value="testing"><FlaskConical />Testing{waiting > 0 && <span className="text-xs tabular-nums text-muted-foreground">{waiting}</span>}</TabsTrigger>
           <TabsTrigger value="reviews"><Star />Reviews{low > 0 && <span className="text-xs tabular-nums text-destructive" title="1–2 star reviews in the last 30 days">{low}</span>}</TabsTrigger>
@@ -184,6 +186,7 @@ function AppDetail({ app, data }: { app: App; data: AppsData }) {
           {fullAccess && hasAds && <TabsTrigger value="ads"><Megaphone />Apple Ads{!!runningAds && <span className="text-xs tabular-nums text-muted-foreground" title="Campaigns running now">{runningAds}</span>}</TabsTrigger>}
         </TabsList>
         <TabsContent value="log">{log}</TabsContent>
+        {fullAccess && <TabsContent value="analytics"><AnalyticsTab key={app.id} app={app} /></TabsContent>}
         <TabsContent value="versions"><VersionsTab app={app} data={data} analytics={analytics} /></TabsContent>
         <TabsContent value="testing"><TestingTab app={app} data={data} /></TabsContent>
         <TabsContent value="reviews"><ReviewsTab app={app} /></TabsContent>

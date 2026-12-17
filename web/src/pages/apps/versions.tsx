@@ -6,7 +6,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useParam } from "@/lib/router"
 import { ArrowDown, ArrowUp, Bug, Check, CheckCheck, ChevronDown, Circle, CircleCheck, CircleDollarSign, ExternalLink, Eye, EyeOff, FlaskConical, Globe, Layers, ListChecks, Package, Repeat, LoaderCircle, OctagonAlert, ShieldAlert, ShieldCheck, Sparkles, Star, TriangleAlert, UserPlus, Users, Wallet, type LucideIcon } from "lucide-react"
 import { PLATFORMS, splitGuide, STORES, statusLabel, statusTone, TRACKS, type App, type AppsData, type Release } from "@/lib/applog"
-import { money, number, plural, relative, time } from "@/lib/format"
+import { average, money, number, plural, relative, time } from "@/lib/format"
 import type { Analytics } from "@/lib/health"
 import { cn } from "@/lib/utils"
 import { appKpis, buildLabel, byBuild, byRisk, riskMap, type ChangeRisk, productionCut, testingQueue, UNRELEASED_DAYS, versionsOf, releaseChecklist, type CheckStep, type Kpi, type KpiExtras, type KpiTone, type Rating, type TestItem, type VersionInfo } from "@/lib/versions"
@@ -33,17 +33,19 @@ function figure(k: Kpi) {
   if (k.format === "rating") return `${k.value.toFixed(1)} ★`
   return number(k.value)
 }
+/** How a difference reads: as its figure, or as the difference of two averages ("5.6"). */
+type DeltaFormat = Kpi["format"] | "average"
 /** "$12.30", "3": the size of a difference. */
-const amount = (delta: number, format: Kpi["format"]) => (format === "money" ? money(Math.abs(delta), "USD") : number(Math.abs(Math.round(delta))))
+const amount = (delta: number, format: DeltaFormat) => (format === "money" ? money(Math.abs(delta), "USD") : format === "average" ? average(Math.abs(delta)) : number(Math.abs(Math.round(delta))))
 /** "+$12.30", "−$90", "+3": the plain difference, signed. */
-export const signedDelta = (delta: number, format: Kpi["format"]) => (delta > 0 ? "+" : delta < 0 ? "−" : "") + amount(delta, format)
+export const signedDelta = (delta: number, format: DeltaFormat) => (delta > 0 ? "+" : delta < 0 ? "−" : "") + amount(delta, format)
 export const TONE_TEXT: Record<KpiTone, string> = { good: "text-emerald-700 dark:text-emerald-300", warn: "text-amber-700 dark:text-amber-300", bad: "text-destructive" }
 
 /**
  * Up or down, by a percentage when the earlier figure was large enough, otherwise by the plain difference. `better` says
  * which way is good (green): up by default, down for a cost, none for a figure such as spend.
  */
-export function ChangeTag({ change, delta, format, better = "up" }: { change?: number | null; delta?: number | null; format: Kpi["format"]; better?: "up" | "down" | "none" }) {
+export function ChangeTag({ change, delta, format, better = "up" }: { change?: number | null; delta?: number | null; format: DeltaFormat; better?: "up" | "down" | "none" }) {
   const direction = change ?? delta
   if (direction == null) return null
   const good = better === "none" || direction === 0 ? null : (direction > 0) === (better === "up")

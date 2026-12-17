@@ -1013,7 +1013,8 @@ PAYWALL_EVENTS=('paywall_viewed','paywall_shown')
 PURCHASE_EVENTS=('purchase_completed','paywall_purchased','pro_purchased')
 CONVERSION_EVENTS=PAYWALL_EVENTS+PURCHASE_EVENTS
 PH_PLATFORM="multiIf(properties.$os IN ('iOS', 'iPadOS'), 'ios', properties.$os = 'macOS', 'mac', properties.$os = 'Android', 'android', properties.$os = 'Windows', 'windows', properties.$os = 'Linux', 'linux', '')"
-PH_VERSION="ifNull(toString(properties.$app_version), '')"
+def ph_text(prop):return "ifNull(toString(properties."+prop+"), '')"
+PH_VERSION=ph_text('$app_version')
 def ph_query(key,project,sql):return http_json(POSTHOG+'/api/projects/'+str(int(project))+'/query/',{'Authorization':'Bearer '+key,'Content-Type':'application/json'},data=json.dumps({'query':{'kind':'HogQLQuery','query':sql}}).encode(),method='POST',timeout=120)['results']
 def ph_projects(key):
  """PostHog projects by app slug: each app's project carries the app's name ("Captions Bro" is captions-bro)."""
@@ -1051,20 +1052,74 @@ def usage(key,project,days):
    rows+=[[day,platform,'',event,n,u] for event,n,u in (('$active',n,users),('$paywall',seen,seen_by),('$purchase',bought,bought_by)) if event=='$active' or n]
   daily=[{'day':day,'platform':platform,'version':version,'event':event,'count':n,'users':users} for day,platform,version,event,n,users in rows]
  return {'versions':list(versions.values()),'days':daily}
+# HogQL returns at most 50,000 rows, so the person-days are read in short windows; a full window fails the import, not the figures.
+AUDIENCE_DAYS=90
+AUDIENCE_WINDOW=10
+PH_ROWS=50000
+def ad_source(media,attributed=None):
+ """Where a person came from: 'ads', 'organic' or 'unknown'. RevenueCat's media source decides, then the app's own Apple Ads lookup (Portrait.attribution and acquisition() in customers.ts have the same rule)."""
+ if media and media!='null':return 'organic' if 'organic' in media.lower() else 'ads'
+ return {'true':'ads','false':'organic'}.get(str(attributed).lower(),'unknown')
+def paid_spans(detail,payments):
+ """When a customer had something they paid for, as (start, end) in epoch ms. `payments` are the dates of their subscription
+ payments: a subscription counts from the first one since it started (an hour's tolerance), so its trial does not count.
+ Grants, Family Sharing and refunded purchases never count. One-time purchases last for good: the apps sell only unlocks."""
+ spans=[(min((p for p in payments if p>=s['startsAt']-3600000),default=s['startsAt']),float('inf') if s['access'] else s['endsAt'] or s['periodEndsAt']) for s in detail.get('subscriptions') or [] if s['usd']>0 and s['store']!='promotional' and s.get('ownership')!='family_shared']
+ return spans+[(b['at'],float('inf')) for b in detail.get('purchases') or [] if b['usd']>0 and b['status']!='refunded']
+def audience(key,project,days,details,payments,now):
+ """People active per UTC day, platform and source over the last `days` days, and how many of them were paying customers that day.
+ A person counts once a day, on the platform they used last, so the parts add up to the day's total. `details` holds the app's
+ RevenueCat customers; without it (None) the paying customers are unknown."""
+ today=datetime.datetime.fromtimestamp(now,datetime.timezone.utc).date();start=today-datetime.timedelta(days=days-1)
+ spans={};media={}
+ for c,detail in (details or {}).items():
+  paid=paid_spans(detail,payments.get(c,()));source=ad_source((detail.get('attributes') or {}).get('$mediaSource'))
+  if paid:spans[c]=paid
+  if source!='unknown':media[c]=source
+ # Every customer is matched, free ones too: several installs of one customer are one person.
+ persons=ph_persons(key,project,rc_owners(details or {}))
+ source_text=ph_text('$mediaSource');asa_text=ph_text('asa_attributed')
+ known=ph_query(key,project,"SELECT toString(id), "+source_text+", "+asa_text+" FROM persons WHERE "+source_text+" != '' OR "+asa_text+" != '' LIMIT "+str(PH_ROWS))
+ if len(known)>=PH_ROWS:raise ValueError('Too many attributed people')
+ sources={}
+ for pid,m,attributed in known:
+  who=persons.get(pid,pid);source=ad_source(m,attributed)
+  if source=='ads' or sources.get(who,'unknown')=='unknown':sources[who]=source
+ sources.update(media)
+ seen={};first=start
+ while first<=today:
+  last=min(today,first+datetime.timedelta(days=AUDIENCE_WINDOW-1))
+  rows=ph_query(key,project,"SELECT toString(toDate(timestamp)) AS day, toString(person_id) AS person, argMax("+PH_PLATFORM+", timestamp) AS platform, max(timestamp) AS latest FROM events WHERE timestamp >= toDateTime('"+str(first)+" 00:00:00') AND timestamp < toDateTime('"+str(last+datetime.timedelta(days=1))+" 00:00:00') AND "+PH_PLATFORM+" != '' GROUP BY day, person LIMIT "+str(PH_ROWS))
+  if len(rows)>=PH_ROWS:raise ValueError('Too many people in one window')
+  for day,pid,platform,latest in rows:
+   who=(day,persons.get(pid,pid))
+   if who not in seen or latest>seen[who][1]:seen[who]=(platform,latest)
+  first=last+datetime.timedelta(days=1)
+ out={}
+ for (day,who),(platform,_) in seen.items():
+  begins=epoch_ms(day+'T00:00:00Z');row=out.setdefault((day,platform,sources.get(who,'unknown')),[0,0]);row[0]+=1
+  if any(a<begins+86400000 and b>begins for a,b in spans.get(who,())):row[1]+=1
+ return {'from':str(start),'to':str(today),'days':[{'day':d,'platform':p,'source':s,'users':u,'customers':None if details is None else n} for (d,p,s),(u,n) in sorted(out.items())]}
 def analytics(state,now=None):
- """Import PostHog usage for every app with a PostHog project of the same name (key: ~/.secrets/project-admin/posthog-personal-api-key.secret). The first import reaches back 90 days; later runs refresh the last 3."""
+ """Import PostHog usage for every app with a PostHog project of the same name (key: ~/.secrets/project-admin/posthog-personal-api-key.secret). The first import reaches back 90 days; later runs refresh the last 3. The active people are read again over all 90 days once a day, because a source, a linked ID or a refund can become known later."""
  now=time.time() if now is None else now
  if now-state.get('analytics_at',0)<ANALYTICS_EVERY or not POSTHOG_KEY.exists():return
  state['analytics_at']=now
  key=POSTHOG_KEY.read_text().strip()
  if 'ph_projects' not in state or now-state.get('ph_projects_at',0)>86400:state['ph_projects']=ph_projects(key);state['ph_projects_at']=now
- done=state.setdefault('ph_imported',[]);failed=[]
+ done=state.setdefault('ph_imported',[]);audiences=state.setdefault('ph_audience_day',{});today=int(now//86400);failed=[];customers=None
  for app in json.loads(cli('--app-stores'))['apps']:
   slug=app.get('slug','');project=state['ph_projects'].get(slug)
   if not project:continue
   try:
    cli('--analytics-import',data=json.dumps({'app':app['id'],'project':project,**usage(key,project,3 if slug in done else 90)}))
    if slug not in done:done.append(slug)
+   if customers is None:customers=(json.loads(PORTRAITS.read_text()) if PORTRAITS.exists() else {},json.loads(cli('--subscription-payments'))['apps'])
+   portraits,payments=customers
+   details={c:v['detail'] for c,v in portraits[slug].items() if v.get('detail')} if slug in portraits else None
+   days=3 if audiences.get(slug)==today else AUDIENCE_DAYS
+   cli('--audience-import',data=json.dumps({'app':app['id'],**audience(key,project,days,details,payments.get(str(app['id']),{}),now)}))
+   audiences[slug]=today
   except (urllib.error.URLError,ValueError,KeyError,IndexError,TypeError,OSError,subprocess.CalledProcessError):failed.append(slug)
  if failed:raise RuntimeError('Analytics import failed for '+', '.join(failed))
 SENTRY_EVERY=3600
@@ -1269,19 +1324,34 @@ def ph_custom_properties(key,project):
    url=data.get('next') or ''
  except (urllib.error.URLError,ValueError,TypeError,OSError):return []
  return names[:PH_PROPERTY_LIMIT]
+def rc_owners(details):
+ """Every RevenueCat ID, aliases included, by its customer. A customer's own ID wins over another customer's alias."""
+ owners={c:c for c in details}
+ for c,detail in details.items():
+  for alias in (detail or {}).get('aliases') or []:
+   if CUSTOMER_ID.fullmatch(alias):owners.setdefault(alias,c)
+ return owners
+def ph_persons(key,project,owners):
+ """The PostHog persons of RevenueCat customers, by person ID. `owners` maps every RevenueCat ID, aliases included, to its customer."""
+ if not owners:return {}
+ # Each half needs its own LIMIT: HogQL cuts a SELECT without one to 100 rows. Batches keep a large directory under that limit.
+ every=list(owners);persons={}
+ for start in range(0,len(every),1000):
+  ids=', '.join(sql_text(i) for i in every[start:start+1000])
+  for rc,pid in ph_query(key,project,"SELECT distinct_id, toString(person_id) FROM person_distinct_ids WHERE distinct_id IN ("+ids+") LIMIT 10000 UNION ALL SELECT toString(properties.rc_user_id), toString(id) FROM persons WHERE toString(properties.rc_user_id) IN ("+ids+") LIMIT 10000"):
+   if rc in owners and PERSON_ID.fullmatch(str(pid)):persons[str(pid)]=owners[rc]
+ return persons
 def ph_people(key,project,owners,names=()):
  """PostHog activity of RevenueCat customers over 180 days. Apps identify people by their RevenueCat ID (the distinct_id) or keep it in
  the rc_user_id person property; `owners` maps every RevenueCat ID, aliases included, to its customer. A customer seen on several
  devices or installs counts as one person."""
  q=lambda sql:ph_query(key,project,sql)
- ids=', '.join(sql_text(i) for i in owners);persons={}
- for rc,pid in q("SELECT distinct_id, toString(person_id) FROM person_distinct_ids WHERE distinct_id IN ("+ids+") UNION ALL SELECT toString(properties.rc_user_id), toString(id) FROM persons WHERE toString(properties.rc_user_id) IN ("+ids+") LIMIT 10000"):
-  if rc in owners and PERSON_ID.fullmatch(str(pid)):persons[str(pid)]=owners[rc]
+ persons=ph_persons(key,project,owners)
  if not persons:return {}
  pids=', '.join(sql_text(p) for p in persons)
  who="transform(toString(person_id), ["+pids+"], ["+', '.join(sql_text(c) for c in persons.values())+"], '') AS customer"
  scope="FROM events WHERE person_id IN ("+pids+") AND timestamp >= now() - INTERVAL 180 DAY"
- text=lambda prop:"ifNull(toString(properties."+prop+"), '')"
+ text=ph_text
  out={}
  # The device's language: $locale ("uk-UA") from the mobile SDKs, $browser_language from posthog-js. PostHog iOS SDKs before
  # 4.0 put the app's own language in $locale (a bare "en" for an English-only app on a French phone), so those are skipped.
@@ -1420,10 +1490,7 @@ def portraits(state,now=None):
      if not known_detail:raise
    # Rotate enrichment through the directory. Re-reading every person's full event trail in one run exceeds the host timeout.
    activity=sorted(chosen,key=lambda c:((details.get(c) or {}).get('activityAt',0),-((directory.get(c) or {}).get('last_seen_at') or ((details.get(c) or {}).get('detail') or {}).get('lastSeen') or 0)))[:PORTRAIT_ACTIVITY_BATCH]
-   owners={c:c for c in activity}
-   for c in activity:
-    for alias in ((details.get(c) or {}).get('detail') or {}).get('aliases',[]):
-     if CUSTOMER_ID.fullmatch(alias):owners.setdefault(alias,c)
+   owners=rc_owners({c:(details.get(c) or {}).get('detail') for c in activity})
    links={'discovered':len(all_ids),'pending':len(all_ids-set(chosen))};ph={};se={}
    ph_project=(state.get('ph_projects') or {}).get(slug)
    try:

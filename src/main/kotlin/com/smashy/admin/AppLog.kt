@@ -36,6 +36,10 @@ class AppLog(private val db: Store, seedApps: Boolean = false) {
         val stores = setOf("app_store", "testflight", "play", "direct")
         /** Customer events from RevenueCat: what happened to one subscriber or buyer. */
         val customerKinds = setOf("trial", "new", "conversion", "renewal", "purchase", "cancel", "trial_cancel", "resume", "billing", "expire", "trial_end", "refund", "family_share", "family_end")
+        /** Where an active person came from, as the host classifies them. */
+        /** The customer events that are money for a subscription, as an SQL condition. */
+        private const val SUBSCRIPTION_PAYMENT = "kind IN ('new','conversion','renewal') AND usd>0 AND ownership!='family_shared'"
+        private val audienceSources = setOf("ads", "organic", "unknown")
         private val imports = listOf("commits", "releases", "purchases", "analytics", "sentry", "portraits", "reviews", "uptime", "ads", "website", "aso")
         /** RevenueCat subscription metrics per day: import field → column and type. */
         private val subscriptionColumns = linkedMapOf("mrr" to ("mrr" to "REAL"), "actives" to ("actives" to "INTEGER"), "activeTrials" to ("active_trials" to "INTEGER"),
@@ -161,6 +165,8 @@ class AppLog(private val db: Store, seedApps: Boolean = false) {
         // PostHog usage: per app version (people, and failure and attempt events with the people they happened to) and per day.
         db.execute("CREATE TABLE IF NOT EXISTS app_versions(app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, platform TEXT NOT NULL, version TEXT NOT NULL, first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL, users INTEGER NOT NULL, week_users INTEGER NOT NULL, events TEXT NOT NULL DEFAULT '{}', updated INTEGER NOT NULL, PRIMARY KEY(app_id, platform, version))")
         db.execute("CREATE TABLE IF NOT EXISTS app_usage_days(app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, day TEXT NOT NULL, platform TEXT NOT NULL, version TEXT NOT NULL, event TEXT NOT NULL, count INTEGER NOT NULL, users INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(app_id, day, platform, version, event))")
+        // People active per UTC day, platform and acquisition source, and the paying customers among them (NULL without RevenueCat data).
+        db.execute("CREATE TABLE IF NOT EXISTS app_audience_days(app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, day TEXT NOT NULL, platform TEXT NOT NULL, source TEXT NOT NULL, users INTEGER NOT NULL, customers INTEGER, updated INTEGER NOT NULL, PRIMARY KEY(app_id, day, platform, source))")
         // Sentry: crash-free rates and new issues per release, and the issues themselves.
         db.execute("CREATE TABLE IF NOT EXISTS app_crash_free(app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, platform TEXT NOT NULL, version TEXT NOT NULL, release TEXT NOT NULL DEFAULT '', sessions INTEGER NOT NULL, users INTEGER NOT NULL, crash_free_users REAL, crash_free_sessions REAL, new_issues INTEGER NOT NULL DEFAULT 0, url TEXT NOT NULL DEFAULT '', updated INTEGER NOT NULL, PRIMARY KEY(app_id, platform, version))")
         db.execute("CREATE TABLE IF NOT EXISTS app_issues(app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, issue TEXT NOT NULL, short_id TEXT NOT NULL DEFAULT '', platform TEXT NOT NULL, title TEXT NOT NULL, culprit TEXT NOT NULL DEFAULT '', level TEXT NOT NULL, unhandled INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT '', substatus TEXT NOT NULL DEFAULT '', first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL, events INTEGER NOT NULL, users INTEGER NOT NULL, version TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '', updated INTEGER NOT NULL, PRIMARY KEY(app_id, issue))")
@@ -542,6 +548,40 @@ class AppLog(private val db: Store, seedApps: Boolean = false) {
     }
 
     /**
+     * The people active per day, platform and source (`ads`, `organic`, `unknown`) in one app, with the paying customers among
+     * them. The import replaces every day from `from` to `to`, because a person's source can become known later.
+     */
+    fun importAudience(value: JsonObject): Int {
+        val appId = value.long("app")
+        db.requireApp(appId)
+        val from = value.str("from"); val to = value.str("to")
+        require(day.matches(from) && day.matches(to) && from <= to) { "Invalid days." }
+        // The import deletes the period first, so a payload without its rows must not pass as a period without people.
+        val days = requireNotNull(value["days"] as? JsonArray) { "Days are missing." }.map { it.jsonObject }
+        require(days.size <= 5000) { "Too many rows in one import." }
+        val now = System.currentTimeMillis()
+        return db.atomic {
+            db.execute("DELETE FROM app_audience_days WHERE app_id=? AND day>=? AND day<=?", appId, from, to)
+            for (d in days) {
+                val users = d.long("users"); val customers = (d["customers"] as? JsonPrimitive)?.longOrNull
+                require(d.str("day") in from..to && day.matches(d.str("day")) && d.str("platform") in platformKeys && d.str("source") in audienceSources) { "Invalid audience row." }
+                require(users in 0..1_000_000_000 && (customers == null || customers in 0..users)) { "Invalid audience count." }
+                db.execute("INSERT INTO app_audience_days(app_id,day,platform,source,users,customers,updated) VALUES(?,?,?,?,?,?,?)", appId, d.str("day"), d.str("platform"), d.str("source"), users, customers, now)
+            }
+            days.size
+        }
+    }
+    /** The last 180 days of an app's active people and paying customers per platform and source, oldest first. */
+    fun audience(app: Long): JsonObject {
+        val since = today().minusDays(180).toString()
+        val updated = db.rows("SELECT MAX(updated) at FROM app_audience_days WHERE app_id=?", app).first().long("at")
+        return obj("updated" to updated, "days" to db.rows("SELECT day, platform, source, users, customers FROM app_audience_days WHERE app_id=? AND day>=? ORDER BY day, platform, source", app, since))
+    }
+    /** The dates of each customer's subscription payments, by app and RevenueCat ID, so the host does not count trial days as paid days. */
+    fun subscriptionPayments(): JsonObject = JsonObject(db.rows("SELECT app_id, customer, at FROM app_customer_events WHERE $SUBSCRIPTION_PAYMENT ORDER BY at")
+        .groupBy { it.long("app_id").toString() }.mapValues { (_, rows) -> JsonObject(rows.groupBy({ it.str("customer") }, { JsonPrimitive(it.long("at")) }).mapValues { JsonArray(it.value) }) })
+
+    /**
      * Sentry figures collected by the host for one app: per release on each platform its sessions, users, crash-free
      * rates and new issues, and the issues first seen in the last 90 days with the people they hit so far. Both upsert.
      */
@@ -671,7 +711,7 @@ class AppLog(private val db: Store, seedApps: Boolean = false) {
         val rows = db.rows("SELECT customer, status, spent, revenuecat FROM app_customers WHERE app_id=? $CUSTOMER_ORDER", a.long("id"))
             .map { obj("id" to it.str("customer"), "status" to it.str("status"), "spent" to it.num("spent"), "revenuecat" to parsed(it, "revenuecat")) }
         // The most recent actual charge for this customer and plan is a per-period estimate, unlike total spend.
-        val paidEvents = db.rows("SELECT customer, product, store, period, country, usd, at FROM app_customer_events WHERE app_id=? AND kind IN ('new','conversion','renewal') AND usd>0 AND ownership!='family_shared' ORDER BY at DESC, id DESC", a.long("id"))
+        val paidEvents = db.rows("SELECT customer, product, store, period, country, usd, at FROM app_customer_events WHERE app_id=? AND $SUBSCRIPTION_PAYMENT ORDER BY at DESC, id DESC", a.long("id"))
         val paid = paidEvents.groupBy { Triple(it.str("customer"), it.str("product"), it.str("store")) }
         val regionalPrices = paidEvents.filter { it.long("at") >= now - 90 * 86_400_000L && it.long("at") <= now && it.str("country").isNotBlank() }
             .groupBy { listOf(it.str("product"), it.str("store"), it.str("period"), it.str("country")) }
@@ -735,6 +775,7 @@ fun Route.appLogRoutes(log: AppLog, db: Store, screens: ChangeScreens? = null) {
     get("/api/purchases") { val app = call.app(); call.json(obj("purchases" to log.purchases(app), "customers" to log.customerEvents(app), "renewals" to log.renewals(app))) }
     get("/api/analytics") { call.json(log.analytics(call.app())) }
     // Owner only: members are not allowed these routes.
+    get("/api/audience") { call.json(log.audience(call.app() ?: throw IllegalArgumentException("Choose an app."))) }
     get("/api/customers/summary") { call.json(obj("apps" to log.customerSummary())) }
     get("/api/customers") { call.json(log.customers(call.app() ?: throw IllegalArgumentException("Choose an app."))) }
     get("/api/customer") { call.json(log.customer(call.app() ?: throw IllegalArgumentException("Choose an app."), call.request.queryParameters["id"].orEmpty())) }

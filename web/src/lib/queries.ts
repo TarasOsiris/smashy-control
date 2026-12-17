@@ -3,6 +3,7 @@ import { api } from "./api"
 import type { App, AppsData, Change, CustomerEvent, Purchase, Release, ReleaseEvent } from "./applog"
 import type { AiJob, AnalysisResult, CustomerData, CustomersData, TriageResult } from "./customers"
 import type { Analytics } from "./health"
+import type { AudienceData } from "./audience"
 import type { BotLogsData, BotWebsiteData } from "./bot"
 import type { AdsData, ReviewsData, WebsiteData, WebsiteOverview } from "./insights"
 import type { AsoData, AsoOverview } from "./aso"
@@ -43,6 +44,11 @@ export function useAppsData() {
 /** PostHog usage per app version and day. It changes hourly and loads apart from the log, which never waits for it. */
 export function useAnalytics() {
   return useQuery({ queryKey: ["analytics"], refetchInterval: 300000, queryFn: () => api<Analytics>("/api/analytics") })
+}
+
+/** An app's active people and paying customers per day, platform and source (owner and admins only); they change hourly. */
+export function useAudience(app: number) {
+  return useQuery({ queryKey: ["audience", app], refetchInterval: 300000, queryFn: () => api<AudienceData>(`/api/audience?app=${app}`) })
 }
 
 /** Every app's paying, renewing and at-risk customers in brief, for the apps overview (owner and admins only). */

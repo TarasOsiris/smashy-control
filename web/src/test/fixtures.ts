@@ -47,6 +47,12 @@ export const purchases = () => ({
 /** A UTC day some days ago, as PostHog days are. */
 export const utcDay = (ago: number) => new Date(Date.now() - ago * 86400000).toISOString().slice(0, 10)
 const version = (platform: string, version: string, users: number, weekUsers: number, events: Record<string, [number, number]> = {}) => ({ appId: 1, platform, version, firstSeen: Date.now() - 30 * 86400000, lastSeen: Date.now(), users, weekUsers, events })
+/** 90 days of Captions Bro: 10 iOS users from ads, 20 organic and 5 unknown, and 15 on Android; 3 paying customers a day. A fifth of the users on the first 60 days. */
+export const audience = () => ({
+  updated: Date.now(),
+  days: Array.from({ length: 90 }, (_, i) => 89 - i).flatMap((ago) => [["ios", "ads", 10, 1], ["ios", "organic", 20, 2], ["ios", "unknown", 5, 0], ["android", "unknown", 15, 0]]
+    .map(([platform, source, users, customers]) => ({ day: utcDay(ago), platform, source, users: Number(users) / (ago >= 30 ? 5 : 1), customers }))),
+})
 /** Captions Bro on Android: 0.1.18 just out next to 0.1.17, and three days ago paywall offerings failed for 15 people instead of about one. */
 export const analytics = () => ({
   versions: [
@@ -141,6 +147,7 @@ export function routes(session: unknown = owner) {
     if (path.startsWith("/api/releases")) return releases()
     if (path.startsWith("/api/purchases")) return purchases()
     if (path.startsWith("/api/analytics")) return analytics()
+    if (path.startsWith("/api/audience")) return audience()
     if (path.startsWith("/api/customers?")) return customers()
     if (path === "/api/customers/summary") return { apps: [{ appId: 1, customers: 3, paying: 2, subscribedNow: 1, inTrial: 0, atRisk: 2, atRiskMonthly: 7.32,
       riskReasons: [{ reason: "turned off renewal", customers: 1, monthly: 3.33 }, { reason: "payment failing", customers: 1, monthly: 3.99 }] }] }
