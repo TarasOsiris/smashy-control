@@ -567,6 +567,29 @@ class PortraitImportTest(unittest.TestCase):
         self.assertEqual(result['usd']['priceUsd'],12.99)
         for key in ('eur','missing','invalid'):self.assertIsNone(result[key]['priceUsd'])
 
+    def test_play_subscriptions_get_the_app_store_price_of_the_same_subscription(self):
+        def product(id,store_id,store,duration='P1Y',micros=None):
+            return {'id':id,'store_identifier':store_id,'type':'subscription','subscription':{'duration':duration},'app':{'type':store},
+                    'indicative_price':{'currency':'USD','amount_micros':micros} if micros else None}
+        products=[product('ios','pro_yearly','app_store',micros=19990000),product('test','yearly','test_store',micros=990000),
+                  product('ios_unknown','pro','app_store',duration=None,micros=49990000),
+                  product('play','pro_yearly:yearly','play_store'),product('play_monthly','pro_yearly:monthly','play_store','P1M'),
+                  product('play_test','yearly:yearly','play_store'),product('play_unknown','pro:monthly','play_store',duration=None),
+                  product('play_own','pro_yearly:promo','play_store',micros=9990000)]
+        with patch.object(maintenance,'rc_list',return_value=products) as listing:
+            result=maintenance.rc_products('key','project')
+        self.assertIn('expand=items.app',listing.call_args.args[1])
+        self.assertEqual(result['play']['otherStoreUsd'],19.99);self.assertIsNone(result['play']['priceUsd'])
+        # Another period, a Test Store product, an unknown period or a product's own price never lend a price.
+        for key in ('play_monthly','play_test','play_unknown'):self.assertIsNone(result[key].get('otherStoreUsd'))
+        self.assertEqual(result['play_own']['priceUsd'],9.99);self.assertNotIn('otherStoreUsd',result['play_own'])
+
+    def test_subscriptions_carry_the_other_store_price_next_to_the_catalog_price(self):
+        self.rc_reads=[];self.subscription_revenue=0;products={'prod1':{'name':'Pro Yearly','period':'year','priceUsd':None,'otherStoreUsd':19.99}}
+        with patch.object(maintenance,'rc_get',side_effect=self.rc_get),patch.object(maintenance,'rc_list',side_effect=self.rc_list),patch.object(maintenance.time,'sleep'):
+            sub=maintenance.rc_detail('key','project',self.A,products,{})['subscriptions'][0]
+        self.assertEqual((sub['priceUsd'],sub['otherStoreUsd']),(None,19.99))
+
     A='$RCAnonymousID:aaa';B='$RCAnonymousID:bbb';OLD='$RCAnonymousID:old'
     def rc_get(self,key,path):
         self.rc_reads.append(path)

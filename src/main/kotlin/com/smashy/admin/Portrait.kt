@@ -60,7 +60,10 @@ internal object Portrait {
         return p.num("usd") / periods / m
     }
     /** The plan's USD catalog price, when the catalog has a sane one. */
-    fun catalogPrice(p: JsonObject): Double? = (p["priceUsd"] as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() && it > 0 && it <= 1_000_000 }
+    fun catalogPrice(p: JsonObject): Double? = usdPrice(p, "priceUsd")
+    /** For a Google Play plan without a catalog price: the USD catalog price of the same plan on the App Store. */
+    fun otherStorePrice(p: JsonObject): Double? = usdPrice(p, "otherStoreUsd")
+    private fun usdPrice(p: JsonObject, key: String) = (p[key] as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() && it > 0 && it <= 1_000_000 }
 
     /** About to stop paying (the Customers tab's "At risk"): reason, when access ends, and the plan's value per month. */
     fun risk(c: JsonObject): Triple<String, Long, Double>? {

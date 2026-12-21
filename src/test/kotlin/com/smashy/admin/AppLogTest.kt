@@ -47,10 +47,10 @@ class AppLogTest {
         try {
             Store(dir.resolve("admin.db").toString()).use { db ->
                 val log = AppLog(db, seedApps = true); val app = log.apps().first().long("id"); val now = System.currentTimeMillis()
-                fun add(id: String, status: String = "active", price: Double? = 12.99, country: String = "UA", renewal: String = "will_renew") {
+                fun add(id: String, status: String = "active", price: Double? = 12.99, country: String = "UA", renewal: String = "will_renew", other: Double? = null) {
                     val rc = obj("country" to "DE", "subscriptions" to listOf(obj("product" to "Monthly", "period" to "month", "status" to status,
                         "autoRenew" to renewal, "store" to "app_store", "access" to true, "periodEndsAt" to now + 10000,
-                        "usd" to 599.0, "priceUsd" to price, "country" to country)))
+                        "usd" to 599.0, "priceUsd" to price, "otherStoreUsd" to other, "country" to country)))
                     db.execute("INSERT INTO app_customers(app_id,customer,status,spent,revenuecat,updated) VALUES(?,?,?,?,?,?)", app, id, status, 599.0, rc.toString(), now)
                 }
                 fun paid(customer: String, key: String, amount: Double, ago: Long, product: String = "Monthly", period: String = "month") {
@@ -60,7 +60,9 @@ class AppLogTest {
                 paid("renewing", "other-product", 99.0, 10, product = "Yearly")
                 paid("renewing", "other-period", 89.0, 5, period = "year")
                 add("trial", "trialing"); paid("trial", "previous-subscription", 1.99, 500)
-                add("regional", "trialing", price = null)
+                add("regional", "trialing", price = null, other = 19.99)
+                // A Google Play plan without catalog or regional price takes the App Store price of the same plan.
+                add("play", "trialing", price = null, country = "PL", other = 19.99)
                 add("unknown", price = null, country = "")
                 add("expiry", renewal = "will_pause")
                 val rows = log.customerSummary(now).first { it.long("appId") == app }.list("upcoming").associateBy { it.str("customer") }
@@ -70,6 +72,8 @@ class AppLogTest {
                 assertEquals("product_price", rows.getValue("trial").str("priceSource"))
                 assertEquals(7.99, rows.getValue("regional").num("amountUsd"))
                 assertEquals("regional_charge", rows.getValue("regional").str("priceSource"))
+                assertEquals(19.99, rows.getValue("play").num("amountUsd"))
+                assertEquals("other_store", rows.getValue("play").str("priceSource"))
                 assertEquals(JsonNull, rows.getValue("unknown")["amountUsd"])
                 assertEquals(JsonNull, rows.getValue("expiry")["amountUsd"])
                 assertEquals("UA", rows.getValue("renewing").str("country"))

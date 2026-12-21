@@ -897,7 +897,7 @@ def product_label(store_id):
  return ' '.join(w[:1].upper()+w[1:] for w in words if w)
 def rc_products(key,project):
  products={}
- for p in rc_list(key,'/projects/'+project+'/products?limit=100&expand=items.indicative_price'):
+ for p in rc_list(key,'/projects/'+project+'/products?limit=100&expand=items.indicative_price&expand=items.app'):
   duration=(p.get('subscription') or {}).get('duration')
   one_time=p.get('type')!='subscription'
   price=p.get('indicative_price') or {}
@@ -907,7 +907,13 @@ def rc_products(key,project):
     value=float(price['amount_micros'])/1_000_000
     if 0<value<=1_000_000:price_usd=round(value,2)
    except (ValueError,TypeError,OverflowError):pass
-  products[p.get('id')]={'priceUsd':price_usd,'name':(p.get('display_name') or product_label(p.get('store_identifier') or ''))[:120],'period':PERIODS.get(duration,duration or ('lifetime' if one_time and p.get('type')!='consumable' else '')),'store_id':p.get('store_identifier') or '','one_time':one_time}
+  products[p.get('id')]={'priceUsd':price_usd,'name':(p.get('display_name') or product_label(p.get('store_identifier') or ''))[:120],'period':PERIODS.get(duration,duration or ('lifetime' if one_time and p.get('type')!='consumable' else '')),'store_id':p.get('store_identifier') or '','one_time':one_time,'store':(p.get('app') or {}).get('type') or ''}
+ # RevenueCat gives no indicative price for Google Play products. A Play subscription ID is "<subscription>:<base plan>",
+ # so it gets the USD price of the App Store subscription with the same ID and period as `otherStoreUsd`. The panel uses it
+ # for an upcoming charge only when the customer's own and regional charges give no price.
+ priced={(v['store_id'],v['period']):v['priceUsd'] for v in products.values() if v['store']=='app_store' and v['priceUsd'] and v['period']}
+ for v in products.values():
+  if v['store']=='play_store' and not v['priceUsd'] and not v['one_time'] and ':' in v['store_id']:v['otherStoreUsd']=priced.get((v['store_id'].split(':',1)[0],v['period']))
  return products
 def gross(revenue):
  return round(float((revenue or {}).get('gross') or 0),2),((revenue or {}).get('currency') or '')[:3]
@@ -1228,7 +1234,7 @@ def rc_detail(key,project,customer,products,entitlements,base_customer=None,full
   p=products.get(s.get('product_id'),{})
   subs.append({'product':p.get('name',''),'period':p.get('period',''),'store':(s.get('store') or '')[:40],'status':(s.get('status') or '')[:30],'autoRenew':(s.get('auto_renewal_status') or '')[:30],'ownership':(s.get('ownership') or '')[:30],
                'startsAt':int(s.get('starts_at') or 0),'periodStartsAt':int(s.get('current_period_starts_at') or 0),'periodEndsAt':int(s.get('current_period_ends_at') or 0),'endsAt':int(s.get('ends_at') or 0),
-               'priceUsd':p.get('priceUsd'),'access':bool(s.get('gives_access')),'usd':gross(s.get('total_revenue_in_usd'))[0],'country':(s.get('country') or '')[:2],'offering':(s.get('presented_offering_id') or '')[:80]})
+               'priceUsd':p.get('priceUsd'),**({'otherStoreUsd':p['otherStoreUsd']} if p.get('otherStoreUsd') else {}),'access':bool(s.get('gives_access')),'usd':gross(s.get('total_revenue_in_usd'))[0],'country':(s.get('country') or '')[:2],'offering':(s.get('presented_offering_id') or '')[:80]})
  buys=[]
  for b in listing(base+'/purchases?limit=100',100):
   if b.get('environment')!='production':continue
@@ -1471,7 +1477,7 @@ def portraits(state,now=None):
    changed=[c for c,v in chosen.items() if c not in details or details[c]['sig']!=[*v,*live.get(c,[])]]
    # Upcoming charges without a catalog price are refreshed before the general six-hour rotation.
    def missing_upcoming_price(c):
-    return any(s.get('access') and s.get('autoRenew')=='will_renew' and not s.get('priceUsd') and
+    return any(s.get('access') and s.get('autoRenew')=='will_renew' and not s.get('priceUsd') and not s.get('otherStoreUsd') and
                now*1000<(s.get('periodEndsAt') or s.get('endsAt') or 0)<(now+9*86400)*1000
                for s in (details.get(c,{}).get('detail') or {}).get('subscriptions',[]))
    stale=sorted((c for c in chosen if c not in changed and (missing_upcoming_price(c) or details[c].get('v')!=RC_DETAIL_VERSION or now-details[c]['at']>=RC_DETAIL_EVERY)),key=lambda c:(not missing_upcoming_price(c),details[c].get('v')==RC_DETAIL_VERSION,details[c]['at']))

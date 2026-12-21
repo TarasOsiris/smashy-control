@@ -727,11 +727,11 @@ class AppLog(private val db: Store, seedApps: Boolean = false) {
             val catalogPrice = Portrait.catalogPrice(p)
             val country = p.str("country").ifBlank { c.child("revenuecat")?.str("country").orEmpty() }
             val regionalPrice = regionalPrices[listOf(p.str("product"), p.str("store"), p.str("period"), country)]?.firstOrNull()?.num("usd")
-            val amount = if (charge) lastCharge ?: catalogPrice ?: regionalPrice else null
+            val amount = if (charge) lastCharge ?: catalogPrice ?: regionalPrice ?: Portrait.otherStorePrice(p) else null
             obj("customer" to c.str("id"), "at" to at, "kind" to if (charge) "charge" else "expiration",
                 "trial" to (p.str("status") == "trialing"), "product" to p.str("product"), "store" to p.str("store"),
                 "country" to country,
-                "amountUsd" to amount, "priceSource" to if (amount == null) "" else if (lastCharge != null) "last_charge" else if (catalogPrice != null) "product_price" else "regional_charge")
+                "amountUsd" to amount, "priceSource" to when { amount == null -> ""; lastCharge != null -> "last_charge"; catalogPrice != null -> "product_price"; regionalPrice != null -> "regional_charge"; else -> "other_store" })
         } }.sortedBy { it.long("at") }
         JsonObject(obj("appId" to a.long("id"), "upcoming" to upcoming) + customerBrief(rows))
     }
