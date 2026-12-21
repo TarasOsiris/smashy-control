@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { byDay, customerName, customerUrl, daySummary, entries, isProduction, liveVersion, markable, platformFacts, releaseLines, productName, splitGuide, staleImports, statusLabel, statusTone, timeline, type AppsData } from "@/lib/applog"
+import { byDay, customerName, customerUrl, daySummary, entries, isProduction, liveVersion, markable, platformFacts, releaseLines, productName, splitGuide, staleImports, statusLabel, statusTone, timeline, trialRows, type AppsData, type CustomerEvent } from "@/lib/applog"
 import { apps, changes, purchases, releases } from "./fixtures"
 
 const data = (): AppsData => ({ ...apps(), ...changes(), ...releases(), ...purchases() } as unknown as AppsData)
@@ -133,5 +133,15 @@ describe("release lines", () => {
     const lines = releaseLines(d, app)
     expect(lines.map((l) => l.platforms)).toEqual([["ios", "mac"], ["android"]])
     expect(lines[1].facts.map((f) => [f.label, f.version, f.build])).toEqual([["Live", "0.1.18", "27"], ["Open test", "0.1.19", "28"]])
+  })
+  it("puts a trial start and its cancellation or end for the same customer and product on one row", () => {
+    const e = (id: number, at: number, kind: string, customer = "a", product = "Yearly") => ({ id, appId: 1, at, kind, customer, product }) as CustomerEvent
+    // Newest first, as the purchase panel orders a day.
+    const rows = (events: CustomerEvent[]) => trialRows(events).map((r) => r.map((x) => x.id))
+    expect(rows([e(7, 70, "trial_end"), e(6, 60, "trial_cancel"), e(5, 50, "trial_cancel", "b"), e(4, 40, "new", "c"), e(3, 30, "trial_end", "d"), e(2, 20, "trial", "d"), e(1, 10, "trial")])).toEqual([[1, 6, 7], [5], [4], [2, 3]])
+    // A start alone, a cancellation before the start, two starts, and another product each keep their own row.
+    expect(rows([e(2, 20, "trial"), e(1, 10, "trial_cancel")])).toEqual([[2], [1]])
+    expect(rows([e(2, 20, "trial"), e(1, 10, "trial")])).toEqual([[2], [1]])
+    expect(rows([e(2, 20, "trial_cancel", "a", "Yearly"), e(1, 10, "trial", "a", "Monthly")])).toEqual([[2], [1]])
   })
 })

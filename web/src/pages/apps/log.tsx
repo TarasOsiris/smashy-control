@@ -7,7 +7,7 @@ import {
 } from "lucide-react"
 import { api } from "@/lib/api"
 import {
-  byDay, customerName, customerUrl, daySummary, entries, feedStart, PAYMENT_KINDS, markable, platformsOf, PLATFORMS, productName, purchasesByDay, splitGuide, STORES, statusLabel, statusTone, TRACKS,
+  byDay, customerName, customerUrl, daySummary, entries, feedStart, PAYMENT_KINDS, markable, platformsOf, PLATFORMS, productName, purchasesByDay, splitGuide, trialRows, STORES, statusLabel, statusTone, TRACKS,
   type App, type AppsData, type Change, type CustomerEvent, type Entry, type LogItem, type LogView, type MergedRelease, type Purchase, type Screen, type TestGuide,
 } from "@/lib/applog"
 import { clock, dayLabel, money, number, plural, time } from "@/lib/format"
@@ -71,6 +71,8 @@ export const CUSTOMER: Record<string, [string, LucideIcon, string, boolean]> = {
   trial_end: ["Trial ended", TimerOff, MUTED, true],
   refund: ["Refunded", Undo2, BAD, true],
 }
+/** Shorter labels for the later steps of a merged trial row ("Trial started → Cancelled"). */
+const NEXT_STEP: Record<string, string> = { trial_cancel: "Cancelled", trial_end: "Ended" }
 export const RC_STORES: Record<string, string> = { app_store: "App Store", mac_app_store: "Mac App Store", play_store: "Google Play", stripe: "Stripe", rc_billing: "Web", paddle: "Paddle", amazon: "Amazon" }
 
 
@@ -443,7 +445,8 @@ export function Price({ c }: { c: CustomerEvent }) {
 }
 
 /** The customer's whole known history, oldest first, under one of their events. */
-function CustomerHistory({ c, data, app }: { c: CustomerEvent; data: AppsData; app?: App }) {
+function CustomerHistory({ steps, data, app }: { steps: CustomerEvent[]; data: AppsData; app?: App }) {
+  const c = steps[0]
   const history = (data.customers ?? []).filter((x) => x.customer === c.customer && x.appId === c.appId).sort((a, b) => a.at - b.at)
   const spent = history.reduce((n, x) => n + (x.kind === "refund" ? 0 : x.usd), 0)
   return (
@@ -452,7 +455,7 @@ function CustomerHistory({ c, data, app }: { c: CustomerEvent; data: AppsData; a
         {history.map((x) => {
           const [label, Icon] = CUSTOMER[x.kind] ?? CUSTOMER.purchase
           return (
-            <li key={x.id} className={cn("flex flex-wrap items-center gap-x-2", x.id === c.id && "font-medium")}>
+            <li key={x.id} className={cn("flex flex-wrap items-center gap-x-2", steps.includes(x) && "font-medium")}>
               <Icon className="size-3.5 text-muted-foreground" /><span className="w-28 shrink-0 text-xs tabular-nums text-muted-foreground">{time(x.at)}</span>
               <span>{label}</span><span className="text-muted-foreground">{productName(x.product, app?.name)}</span><Price c={x} />
             </li>
@@ -467,28 +470,34 @@ function CustomerHistory({ c, data, app }: { c: CustomerEvent; data: AppsData; a
   )
 }
 
-function CustomerRow({ c, data, app, perApp }: { c: CustomerEvent; data: AppsData; app?: App; perApp: boolean }) {
+/** One customer event, or a trial start and its cancellation or end (`steps`, oldest first) in one row. */
+function CustomerRow({ steps, data, app, perApp }: { steps: CustomerEvent[]; data: AppsData; app?: App; perApp: boolean }) {
   const [open, setOpen] = useState(false), { fullAccess } = useSession()
+  const c = steps[steps.length - 1], merged = steps.length > 1
   const historyId = useId()
   // The owner and admins open the customer's portrait in the app's Customers tab; app-log members, who can't see portraits, go to RevenueCat.
   const portrait = fullAccess && app ? customerHref(app.slug, c.customer) : null
-  const [label, Icon, tint, dated] = CUSTOMER[c.kind] ?? CUSTOMER.purchase
+  const kind = (x: CustomerEvent) => CUSTOMER[x.kind] ?? CUSTOMER.purchase
   const product = productName(c.product, app?.name)
   const period = c.period && !product.toLowerCase().includes(c.period.replace(/^\d+ /, "").replace(/s$/, "")) ? c.period : ""
   const paid = PAYMENT_KINDS.has(c.kind), refund = c.kind === "refund", problem = refund || c.kind === "billing"
   const hasAmount = !!(c.usd || c.amount), local = !!(c.currency && c.currency !== "USD" && c.amount)
-  const eventTime = dated ? clock(c.at) : <Hint tip="RevenueCat doesn’t record when this happened; the time is when the import noticed it (checked every 30 minutes).">≈ {clock(c.at)}</Hint>
+  const eventTime = (x: CustomerEvent) => { const [, , , dated] = kind(x); return dated ? clock(x.at) : <Hint tip="RevenueCat doesn’t record when this happened; the time is when the import noticed it (checked every 30 minutes).">≈ {clock(x.at)}</Hint> }
+  const pill = (x: CustomerEvent, i: number) => {
+    const [label, Icon, tint] = kind(x)
+    return <span className={cn("inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium ring-1 ring-inset", tint)}><Icon className="size-3 shrink-0" />{x.kind === "purchase" ? "One-time purchase" : (i > 0 && NEXT_STEP[x.kind]) || label}</span>
+  }
   return (
     <li className={cn("purchase-entry border-l-2 px-3 py-2 sm:px-4", problem ? "border-l-destructive bg-destructive/[0.035]" : c.kind === "renewal" ? "border-l-violet-500 bg-violet-500/[0.025]" : paid ? "border-l-emerald-500 bg-emerald-500/[0.025]" : c.kind === "trial" ? "border-l-sky-500" : "border-l-transparent")}>
-      <article data-customer-event={c.id} data-event-kind={c.kind} className="customer-row grid min-w-0 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2 sm:gap-x-4">
+      <article data-customer-event={c.id} data-event-kind={c.kind} data-steps={merged ? steps.map((x) => x.kind).join(" ") : undefined} className="customer-row grid min-w-0 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2 sm:gap-x-4">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span className={cn("inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium ring-1 ring-inset", tint)}><Icon className="size-3 shrink-0" />{c.kind === "purchase" ? "One-time purchase" : label}</span>
+            {steps.map((x, i) => <span key={x.id} className="inline-flex items-center gap-1">{i > 0 && <ArrowRight aria-hidden className="size-3 text-muted-foreground" />}{pill(x, i)}</span>)}
             {perApp && <AppTag app={app} />}
             {product && <strong className="min-w-0 break-words text-sm font-medium">{product}{period && <span className="font-normal text-muted-foreground"> · per {period}</span>}</strong>}
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
-            <span className="shrink-0 tabular-nums">{eventTime}</span>
+            <span className="shrink-0 tabular-nums">{steps.map((x, i) => <span key={x.id}>{i > 0 && " → "}{eventTime(x)}</span>)}</span>
             {portrait ? (
               <a href={portrait} className="customer-link inline-flex min-w-0 items-center gap-1 font-mono hover:text-foreground hover:underline" title="See everything about this customer"><User className="size-3 shrink-0" /><span className="truncate">{customerName(c.customer)}</span></a>
             ) : (
@@ -502,13 +511,13 @@ function CustomerRow({ c, data, app, perApp }: { c: CustomerEvent; data: AppsDat
           </div>
         </div>
         <div className={cn("purchase-amount max-w-32 text-right sm:max-w-44", problem ? "text-destructive" : paid && hasAmount ? "text-emerald-700 dark:text-emerald-300" : c.kind === "trial" ? "text-sky-700 dark:text-sky-300" : "text-muted-foreground")}>
-          <div className="text-sm font-semibold tabular-nums sm:text-base">{hasAmount ? <>{refund && "−"}<Price c={c} /></> : c.ownership === "family_shared" ? "Shared access" : c.kind === "trial" ? "Free" : <span aria-label="No payment">—</span>}</div>
+          <div className="text-sm font-semibold tabular-nums sm:text-base">{hasAmount ? <>{refund && "−"}<Price c={c} /></> : c.ownership === "family_shared" ? "Shared access" : steps[0].kind === "trial" ? "Free" : <span aria-label="No payment">—</span>}</div>
           {local && <div className="text-[11px] tabular-nums text-muted-foreground">{c.currency}{!!c.usd && <> · ≈ {refund && "−"}{money(c.usd, "USD")} USD</>}</div>}
         </div>
         <button type="button" aria-expanded={open} aria-controls={open ? historyId : undefined} aria-label={`${open ? "Hide" : "Show"} customer history`} title={`${open ? "Hide" : "Show"} customer history`} onClick={() => setOpen(!open)} className={cn("inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", open && "bg-muted text-foreground")}>
           <ChevronDown className={cn("size-4 transition-transform", open && "rotate-180")} />
         </button>
-        {open && <div id={historyId} className="col-span-full min-w-0"><CustomerHistory c={c} data={data} app={app} /></div>}
+        {open && <div id={historyId} className="col-span-full min-w-0"><CustomerHistory steps={steps} data={data} app={app} /></div>}
       </article>
     </li>
   )
@@ -528,7 +537,7 @@ function PurchasePanel({ events, data, perApp, day }: { events: CustomerEvent[];
           <span>{plural(events.length, "event")} · newest first</span>
         </div>
       </header>
-      <ol className="divide-y">{events.map((c) => <CustomerRow key={c.id} c={c} data={data} app={data.apps.find((a) => a.id === c.appId)} perApp={perApp} />)}</ol>
+      <ol className="divide-y">{trialRows(events).map((steps) => <CustomerRow key={steps[0].id} steps={steps} data={data} app={data.apps.find((a) => a.id === steps[0].appId)} perApp={perApp} />)}</ol>
     </section>
   )
 }
@@ -566,7 +575,7 @@ function EntryRow({ entry, data, perApp, last, analytics }: { entry: Entry; data
     case "minor": return <MinorRow items={entry.items} apps={entry.appIds.map(appOf).filter((a): a is App => !!a)} perApp={perApp} last={last} />
     case "milestone": return <MilestoneRow e={entry.item} app={appOf(entry.item.appId)} perApp={perApp} last={last} data={data} analytics={analytics} />
     case "progress": return <ProgressRow steps={entry.steps} app={appOf(entry.appId)} perApp={perApp} last={last} />
-    case "customer": return <CustomerRow c={entry.item} data={data} app={appOf(entry.item.appId)} perApp={perApp} />
+    case "customer": return <CustomerRow steps={[entry.item]} data={data} app={appOf(entry.item.appId)} perApp={perApp} />
     case "signal": return <SignalRow s={entry.item} app={appOf(entry.item.appId)} perApp={perApp} last={last} />
     case "issue": return <IssueRow issue={entry.item} app={appOf(entry.item.appId)} perApp={perApp} last={last} />
   }

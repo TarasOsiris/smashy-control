@@ -189,6 +189,24 @@ const quiet = (c: Change) => c.minor || !!splitGuide(c.details).guide?.none
 
 /** Customer event kinds that are a payment. */
 export const PAYMENT_KINDS = new Set(["new", "conversion", "renewal", "purchase"])
+/**
+ * The rows of a day's purchase panel, newest first like `events`. A trial start and the cancellation or end of that trial (same app,
+ * customer and product, later on the same day) share one row, oldest first, at the place of its newest event. Every other row holds one event.
+ */
+export function trialRows(events: CustomerEvent[]): CustomerEvent[][] {
+  const key = (e: CustomerEvent) => `${e.appId} ${e.customer} ${e.product}`
+  const open = new Map<string, CustomerEvent[]>(), rows: CustomerEvent[][] = []
+  for (const e of [...events].sort((a, b) => a.at - b.at || a.id - b.id)) {
+    const trial = e.kind === "trial_cancel" || e.kind === "trial_end" ? open.get(key(e)) : undefined
+    if (e.kind === "trial") { const row = [e]; rows.push(row); open.set(key(e), row) }
+    else if (trial) {
+      trial.push(e)
+      if (e.kind === "trial_end") open.delete(key(e))
+    } else rows.push([e])
+  }
+  const newest = (row: CustomerEvent[]) => row[row.length - 1]
+  return rows.sort((a, b) => newest(b).at - newest(a).at || newest(b).id - newest(a).id)
+}
 /** How many of a customer's events took money. */
 export const paymentCount = (events: CustomerEvent[]) => events.filter((e) => e.usd > 0 && PAYMENT_KINDS.has(e.kind)).length
 

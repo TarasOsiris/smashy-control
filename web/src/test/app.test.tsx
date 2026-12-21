@@ -316,6 +316,21 @@ describe("apps", () => {
     expect(screen.queryByText("Only daily totals were recorded.")).toBeNull()
   })
 
+  it("shows a trial that starts and is cancelled on the same day as one row", async () => {
+    const standard = routes(), billing = purchases(), [payment, , trial] = billing.customers
+    const at = new Date().setHours(12, 0, 0, 0)
+    billing.customers = [{ ...trial, at }, { ...trial, id: 46, at: at + 60000, kind: "trial_cancel" }, { ...payment, at: at + 30000 }]
+    mockApi((path) => path.startsWith("/api/purchases") ? billing : standard(path))
+    await renderApp()
+    const panel = await waitFor(() => { const p = document.querySelector(".purchase-panel"); expect(p).not.toBeNull(); return p as HTMLElement })
+    expect([...panel.querySelectorAll("[data-customer-event]")].map((row) => row.getAttribute("data-customer-event"))).toEqual(["46", "41"])
+    const row = panel.querySelector('[data-customer-event="46"]')!
+    expect(row).toHaveAttribute("data-steps", "trial trial_cancel")
+    expect(row.textContent).toMatch(/Trial started.*Cancelled/)
+    expect(row.textContent).toMatch(/→ ≈/)
+    expect(row.querySelector(".purchase-amount")).toHaveTextContent("Free")
+  })
+
   it("marks a change with csrf and a request id, and collapses minor changes", async () => {
     const calls = mockApi(routes())
     await renderApp("#apps?app=captions-bro")
