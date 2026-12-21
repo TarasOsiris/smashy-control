@@ -429,6 +429,10 @@ class AnalyticsImportTest(unittest.TestCase):
         self.assertEqual([(a['from'],a['to']) for a in self.audiences],[('2026-11-11','2026-11-13')])
         self.run_import(state,now=1794553700+86400);self.assertEqual([(a['from'],a['to']) for a in self.audiences],[('2026-08-17','2026-11-14')])
         self.run_import(state,now=1794553700+86400+3600);self.assertEqual([(a['from'],a['to']) for a in self.audiences],[('2026-11-12','2026-11-14')])
+        # When the counted events change, the next run reads 90 days again.
+        state['ph_events']=[];sent,queries=self.run_import(state,now=1794553700+86400+7200)
+        self.assertTrue(any('INTERVAL 89 DAY' in q for q in queries));self.assertIn('transcription_completed',state['ph_events'])
+        self.assertTrue(any('INTERVAL 2 DAY' in q for q in self.run_import(state,now=1794553700+86400+10800)[1]))
 
     def test_a_failed_payment_read_does_not_stop_the_usage_of_later_apps(self):
         sent=[]
@@ -497,12 +501,16 @@ class AnalyticsImportTest(unittest.TestCase):
             if 'GROUP BY platform HAVING' in sql:return [['ios','2026-11-01T00:00:00Z','2026-11-14T00:00:00Z',21,9,28,15,3,3]]
             if 'GROUP BY day, platform, version, event' in sql:
                 self.assertIn("event IN ('paywall_shown', 'pro_purchased')",sql);return [['2026-11-13','ios','1.0.0','pro_purchased',1,1]]
-            if 'GROUP BY day, platform HAVING' in sql:return [['2026-11-13','ios',40,6,2,2,1,1]]
+            if 'GROUP BY day, platform HAVING' in sql:
+                self.assertIn("countIf(event = 'transcription_completed'), uniqIf(person_id, event = 'transcription_completed')",sql)
+                return [['2026-11-13','ios',40,6,2,2,1,1,9,4],['2026-11-12','ios',10,3,0,0,0,0,0,0]]
             raise AssertionError(sql)
         with patch.object(maintenance,'ph_query',side_effect=ph):
             result=maintenance.usage('phx_test',656879,3)
         self.assertEqual(result['versions'][1]['events'],{'$paywall':[28,15],'$purchase':[3,3]})
-        self.assertEqual([(d['event'],d['users']) for d in result['days']],[('pro_purchased',1),('$active',6),('$paywall',2),('$purchase',1)])
+        # Outcomes count per day and platform, all versions together, and only on days that have them.
+        self.assertEqual([(d['day'],d['event'],d['count'],d['users']) for d in result['days']],[('2026-11-13','pro_purchased',1,1),('2026-11-13','$active',40,6),('2026-11-13','$paywall',2,2),
+            ('2026-11-13','$purchase',1,1),('2026-11-13','transcription_completed',9,4),('2026-11-12','$active',10,3)])
 
     def test_nothing_runs_without_a_posthog_key(self):
         state={};self.assertEqual(self.run_import(state,now=1794550000,key=False),([],[]));self.assertEqual(state,{})

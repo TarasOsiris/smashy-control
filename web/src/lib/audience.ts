@@ -1,6 +1,7 @@
 /** People active per day in an app, and the paying customers among them, by platform and by where they came from. */
 import { PLATFORM_ORDER, PLATFORMS } from "./applog"
 import { utcDay } from "./customers"
+import type { UsageRow } from "./health"
 
 type Source = "ads" | "organic" | "unknown"
 /** One UTC day's people on one platform from one source. Each person counts once a day, so rows add up. `customers` is null without RevenueCat data. */
@@ -27,6 +28,19 @@ const SERIES: Record<Breakdown, { key: string; label: string; color: string }[]>
   source: [{ key: "ads", label: "Ads", color: "bg-viz-ads" }, { key: "organic", label: "Organic", color: "bg-viz-1" }, { key: "unknown", label: "Unknown", color: "bg-viz-none" }],
   total: [{ key: "total", label: "Total", color: "bg-viz-1" }],
 }
+
+/** Results an app reports to PostHog that the Analytics tab counts per day. The host import reads the same events (OUTCOME_EVENTS in scripts/maintenance.py). */
+export const OUTCOMES = [
+  { event: "transcription_completed", title: "Captions generated", description: "Times the app generated captions without an error that day. One person can count more than one time.", noun: "caption generations" },
+] as const
+
+/**
+ * One outcome event's daily counts in an app in the shape of audience rows, so the same chart can show them. Each day the
+ * import covered (a day with active people) gets a zero row too, so days without the event count as 0 in the averages.
+ */
+export const outcomeDays = (rows: UsageRow[], app: number, event: string): AudienceDay[] =>
+  rows.filter(([appId, , , version, name]) => appId === app && (name === event || (name === "$active" && !version)))
+    .map(([, day, platform, , name, count]) => ({ day, platform, source: "unknown", users: name === event ? count : 0, customers: null }))
 
 /** The platforms the app has people on, in the order the panel lists platforms. */
 export const audiencePlatforms = (rows: AudienceDay[]) => PLATFORM_ORDER.filter((p) => rows.some((r) => r.platform === p))

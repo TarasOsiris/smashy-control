@@ -1018,6 +1018,9 @@ EVENT_NAME=re.compile(r'\$?[A-Za-z0-9_.:-]{1,80}')
 PAYWALL_EVENTS=('paywall_viewed','paywall_shown')
 PURCHASE_EVENTS=('purchase_completed','paywall_purchased','pro_purchased')
 CONVERSION_EVENTS=PAYWALL_EVENTS+PURCHASE_EVENTS
+# Results that an Analytics tab counts per day and platform, all versions together: Captions Bro sends transcription_completed
+# when it generated captions.
+OUTCOME_EVENTS=('transcription_completed',)
 PH_PLATFORM="multiIf(properties.$os IN ('iOS', 'iPadOS'), 'ios', properties.$os = 'macOS', 'mac', properties.$os = 'Android', 'android', properties.$os = 'Windows', 'windows', properties.$os = 'Linux', 'linux', '')"
 def ph_text(prop):return "ifNull(toString(properties."+prop+"), '')"
 PH_VERSION=ph_text('$app_version')
@@ -1033,7 +1036,7 @@ def failure_events(names):
  return failures,{n for n in names if n.endswith('_started') and n[:-len('_started')] in bases and EVENT_NAME.fullmatch(n)}
 def sql_list(names):return ', '.join("'"+n+"'" for n in sorted(names))
 def usage(key,project,days):
- """One app's PostHog usage over 90 days: people per platform and version (all versions under ''), each version's failure, attempt and conversion events with the people who saw a paywall ($paywall) or started a trial or bought ($purchase), and for the last `days` days the daily failures and conversions, and active, paywall and purchase people per platform."""
+ """One app's PostHog usage over 90 days: people per platform and version (all versions under ''), each version's failure, attempt and conversion events with the people who saw a paywall ($paywall) or started a trial or bought ($purchase), and for the last `days` days the daily failures and conversions, and per platform the active, paywall and purchase people and the outcome events."""
  q=lambda sql:ph_query(key,project,sql)
  window="FROM events WHERE timestamp >= now() - INTERVAL 90 DAY"
  paywall="event IN ("+sql_list(PAYWALL_EVENTS)+")";purchase="event IN ("+sql_list(PURCHASE_EVENTS)+")"
@@ -1048,15 +1051,14 @@ def usage(key,project,days):
  conversions={row[2] for row in counts if row[2] in CONVERSION_EVENTS}
  for platform,version,event,n,users in counts:
   if event in failures|attempts|conversions and (platform,version) in versions:versions[(platform,version)]['events'][event]=[n,users]
- daily=[]
- if failures or conversions:
-  # Per day: the people each failure and conversion event happened to by platform and version, and per platform the people
-  # active ($active), who saw a paywall ($paywall) and who started a trial or bought ($purchase).
-  since="FROM events WHERE timestamp >= toStartOfDay(now()) - INTERVAL "+str(int(days)-1)+" DAY"
-  rows=q("SELECT toString(toDate(timestamp)) AS day, "+PH_PLATFORM+" AS platform, "+PH_VERSION+" AS version, event, count(), uniq(person_id) "+since+" AND event IN ("+sql_list(failures|conversions)+") GROUP BY day, platform, version, event HAVING platform != '' LIMIT 50000")
-  for day,platform,n,users,seen,seen_by,bought,bought_by in q("SELECT toString(toDate(timestamp)) AS day, "+PH_PLATFORM+" AS platform, count(), uniq(person_id), "+funnel+" "+since+" GROUP BY day, platform HAVING platform != '' LIMIT 5000"):
-   rows+=[[day,platform,'',event,n,u] for event,n,u in (('$active',n,users),('$paywall',seen,seen_by),('$purchase',bought,bought_by)) if event=='$active' or n]
-  daily=[{'day':day,'platform':platform,'version':version,'event':event,'count':n,'users':users} for day,platform,version,event,n,users in rows]
+ # Per day: the people each failure and conversion event happened to by platform and version, and per platform the people
+ # active ($active), who saw a paywall ($paywall) and who started a trial or bought ($purchase), and each outcome event.
+ since="FROM events WHERE timestamp >= toStartOfDay(now()) - INTERVAL "+str(int(days)-1)+" DAY"
+ rows=q("SELECT toString(toDate(timestamp)) AS day, "+PH_PLATFORM+" AS platform, "+PH_VERSION+" AS version, event, count(), uniq(person_id) "+since+" AND event IN ("+sql_list(failures|conversions)+") GROUP BY day, platform, version, event HAVING platform != '' LIMIT 50000") if failures or conversions else []
+ outcomes=''.join(", countIf(event = '"+e+"'), uniqIf(person_id, event = '"+e+"')" for e in OUTCOME_EVENTS)
+ for day,platform,n,users,seen,seen_by,bought,bought_by,*results in q("SELECT toString(toDate(timestamp)) AS day, "+PH_PLATFORM+" AS platform, count(), uniq(person_id), "+funnel+outcomes+" "+since+" GROUP BY day, platform HAVING platform != '' LIMIT 5000"):
+  rows+=[[day,platform,'',event,n,u] for event,n,u in (('$active',n,users),('$paywall',seen,seen_by),('$purchase',bought,bought_by),*zip(OUTCOME_EVENTS,results[::2],results[1::2])) if event=='$active' or n]
+ daily=[{'day':day,'platform':platform,'version':version,'event':event,'count':n,'users':users} for day,platform,version,event,n,users in rows]
  return {'versions':list(versions.values()),'days':daily}
 # HogQL returns at most 50,000 rows, so the person-days are read in short windows; a full window fails the import, not the figures.
 AUDIENCE_DAYS=90
@@ -1113,6 +1115,9 @@ def analytics(state,now=None):
  state['analytics_at']=now
  key=POSTHOG_KEY.read_text().strip()
  if 'ph_projects' not in state or now-state.get('ph_projects_at',0)>86400:state['ph_projects']=ph_projects(key);state['ph_projects_at']=now
+ # When the events the import counts change, the next run reads the full 90 days again, as for a new app.
+ counted=list(CONVERSION_EVENTS+OUTCOME_EVENTS)
+ if state.get('ph_events')!=counted:state['ph_imported']=[];state['ph_events']=counted
  done=state.setdefault('ph_imported',[]);audiences=state.setdefault('ph_audience_day',{});today=int(now//86400);failed=[];customers=None
  for app in json.loads(cli('--app-stores'))['apps']:
   slug=app.get('slug','');project=state['ph_projects'].get(slug)

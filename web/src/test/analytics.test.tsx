@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest"
 import { fireEvent, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { audienceView, axisMax, type AudienceDay } from "@/lib/audience"
+import { audienceView, axisMax, outcomeDays, type AudienceDay } from "@/lib/audience"
+import type { UsageRow } from "@/lib/health"
 import { dayLabel } from "@/lib/format"
 import { admin, audience, member, routes, utcDay } from "./fixtures"
 import { mockApi, renderApp } from "./harness"
@@ -33,6 +34,21 @@ describe("Analytics", () => {
     expect(card("Daily active users").queryByRole("list")).toBeNull()
     await user.click(screen.getByRole("radio", { name: "90d" }))
     expect(card("Daily active users").getAllByRole("row", { hidden: true })).toHaveLength(91)
+  })
+
+  it("counts the captions generated a day, by platform or as a total", async () => {
+    const user = userEvent.setup()
+    mockApi(routes(admin))
+    await renderApp(url)
+    await screen.findByRole("region", { name: "Captions generated" })
+    // The import covered 19 full days, and the captions came on the last 9 of them.
+    expect(legend("Captions generated")).toEqual(["iOS 1475%", "Android 4.725%"])
+    expect(document.querySelectorAll(".audience-average")[2]).toHaveTextContent("19")
+    await user.click(screen.getByRole("radio", { name: "Source" }))
+    expect(card("Captions generated").queryByRole("list")).toBeNull()
+    expect(card("Captions generated").getByText(/Not split by source/)).toBeInTheDocument()
+    await user.click(screen.getByRole("radio", { name: "Android" }))
+    expect(document.querySelectorAll(".audience-average")[2]).toHaveTextContent("4.7")
   })
 
   it("reads a day with the arrow keys", async () => {
@@ -90,6 +106,10 @@ describe("Analytics", () => {
     // Days without RevenueCat data are unknown, not days without customers.
     const late = [row(3, 10), row(2, 10), row(1, 10)].map((r, i) => ({ ...r, customers: i ? 4 : null }))
     expect(audienceView(late, "customers", "total", "all", 30).average).toBe(4)
+    // Days the import covered without the event count as 0, and an event on a platform without active people still counts.
+    const usage: UsageRow[] = [...Array.from({ length: 30 }, (_, i): UsageRow => [1, utcDay(i), "ios", "", "$active", 50, 9]), [1, utcDay(1), "mac", "", "transcription_completed", 29, 2], [2, utcDay(1), "ios", "", "transcription_completed", 99, 9]]
+    const sparse = audienceView(outcomeDays(usage, 1, "transcription_completed"), "users", "platform", "all", 30)
+    expect(sparse).toMatchObject({ average: 1, previous: null }); expect(sparse.series.map((s) => s.key)).toEqual(["mac"])
     expect([0, 4, 5, 12, 17, 35, 175, 210, 999].map(axisMax)).toEqual([4, 4, 6, 12, 20, 40, 200, 300, 1000])
   })
 })

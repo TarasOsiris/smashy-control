@@ -65,6 +65,8 @@ export const analytics = () => ({
     ...Array.from({ length: 20 }, (_, i) => [1, utcDay(i), "android", "", "$active", 900, 120]),
     ...Array.from({ length: 16 }, (_, i) => [1, utcDay(i + 4), "android", "0.1.15", "paywall_offering_failed", 1, i % 2]),
     [1, utcDay(3), "android", "0.1.15", "paywall_offering_failed", 30, 12], [1, utcDay(3), "android", "0.1.17", "paywall_offering_failed", 4, 3],
+    // Captions generated on the last 10 days: 30 a day on iOS over two versions, 10 on Android.
+    ...Array.from({ length: 10 }, (_, i) => [[1, utcDay(i), "ios", "2.0", "transcription_completed", 20, 8], [1, utcDay(i), "ios", "2.1", "transcription_completed", 10, 4], [1, utcDay(i), "android", "0.1.17", "transcription_completed", 10, 5]]).flat(),
   ],
   crashFree: [
     crashFree("0.1.15", 114, 0.9211, 10), crashFree("0.1.17", 124, 0.9274, 6), crashFree("0.1.18", 30, 0.95, 1), crashFree("0.1.19", 4, 1, 0),

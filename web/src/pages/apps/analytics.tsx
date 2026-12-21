@@ -1,10 +1,10 @@
-import { useState, type ReactNode } from "react"
-import { CalendarDays, CreditCard, Users, type LucideIcon } from "lucide-react"
+import { useMemo, useState, type ReactNode } from "react"
+import { CalendarDays, Captions, CreditCard, Users, type LucideIcon } from "lucide-react"
 import { PLATFORMS, type App } from "@/lib/applog"
-import { audiencePlatforms, audienceView, axisMax, BREAKDOWNS, type AudienceView, type Breakdown } from "@/lib/audience"
+import { audiencePlatforms, audienceView, axisMax, BREAKDOWNS, OUTCOMES, outcomeDays, type AudienceView, type Breakdown } from "@/lib/audience"
 import { average, dayLabel, number, relative } from "@/lib/format"
 import { utcDay } from "@/lib/customers"
-import { useAudience } from "@/lib/queries"
+import { useAnalytics, useAudience } from "@/lib/queries"
 import { useParam } from "@/lib/router"
 import { cn } from "@/lib/utils"
 import { percent } from "@/lib/health"
@@ -19,6 +19,7 @@ import { ChangeTag } from "./versions"
 const utcDayLabel = (day: string) => dayLabel(day, utcDay(Date.now()))
 const RANGES = ["30d", "90d"] as const
 const CELL = "px-2 py-1.5 sm:px-3"
+const OUTCOME_ICON: Record<(typeof OUTCOMES)[number]["event"], LucideIcon> = { transcription_completed: Captions }
 const BREAKDOWN_LABEL: Record<Breakdown, string> = { platform: "Platform", source: "Source", total: "Total" }
 
 /** A day's people as stacked bars, one segment per platform or source; hover, a tap (which stays after the finger lifts) or the arrow keys read a day. */
@@ -106,10 +107,12 @@ function AudienceCard({ title, icon: Icon, description, view, noun }: { title: s
 
 /** An app's usage over time: the people and the paying customers active each day, by platform or by where they came from. */
 export function AnalyticsTab({ app }: { app: App }) {
-  const query = useAudience(app.id)
+  const query = useAudience(app.id), usage = useAnalytics().data
   const [range, setRange] = useParam("range", "30d", RANGES)
   const [by, setBy] = useParam<Breakdown>("by", "platform", BREAKDOWNS)
   const [asked, setPlatform] = useParam<string>("platform", "all")
+  // /api/analytics holds every app's usage rows, so the outcomes are picked out only when that data changes.
+  const outcomes = useMemo(() => OUTCOMES.map((o) => ({ ...o, days: outcomeDays(usage?.days ?? [], app.id, o.event) })).filter((o) => o.days.some((d) => d.users)), [usage, app.id])
   if (!query.data) return query.error ? <p role="alert" className="text-sm text-destructive">{query.error.message}</p> : <Skeleton className="h-72 rounded-lg" />
   const rows = query.data.days
   if (!rows.length) return (
@@ -118,10 +121,14 @@ export function AnalyticsTab({ app }: { app: App }) {
       <EmptyDescription>{app.posthogProject ? "The next hourly PostHog import adds the last 90 days." : `Usage comes from the PostHog project with the same name as the app. No project named “${app.name}” is linked.`}</EmptyDescription>
     </EmptyHeader></Empty>
   )
-  const platforms = audiencePlatforms(rows), platform = platforms.includes(asked) ? asked : "all", count = range === "90d" ? 90 : 30
+  // An outcome can happen on a platform where nobody counts as active: a person counts on the platform they used last that day.
+  const platforms = audiencePlatforms([...rows, ...outcomes.flatMap((o) => o.days.filter((d) => d.users))])
+  const platform = platforms.includes(asked) ? asked : "all", count = range === "90d" ? 90 : 30
   // "Organic" comes from the app's own Apple Ads lookup. RevenueCat normally names a source for ads only.
   const asksApple = rows.some((r) => r.source === "organic")
   const users = audienceView(rows, "users", by, platform, count), customers = audienceView(rows, "customers", by, platform, count)
+  // PostHog events carry no source, so a source breakdown shows their total.
+  const bySource = by === "source"
   return (
     <div className="analytics-tab grid grid-cols-[minmax(0,1fr)] gap-4">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -148,7 +155,11 @@ export function AnalyticsTab({ app }: { app: App }) {
       {rows.some((r) => r.customers !== null)
         ? <AudienceCard title="Daily active customers" icon={CreditCard} description="Active users with a paid plan or purchase that day, without trials and free access" view={customers} noun="active customers" />
         : <p className="text-sm text-muted-foreground">Daily active customers need a RevenueCat project for this app.</p>}
-      <p className="text-xs text-muted-foreground">Days are UTC. Each person counts once a day, on the platform they used last. Averages leave out today.</p>
+      {outcomes.map((o) => (
+        <AudienceCard key={o.event} title={o.title} icon={OUTCOME_ICON[o.event]} description={bySource ? `${o.description} Not split by source.` : o.description}
+          view={audienceView(o.days, "users", bySource ? "total" : by, platform, count)} noun={o.noun} />
+      ))}
+      <p className="text-xs text-muted-foreground">Days are UTC. In the people charts, each person counts once a day, on the platform they used last. Averages leave out today.</p>
     </div>
   )
 }
