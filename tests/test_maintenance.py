@@ -393,8 +393,8 @@ class AnalyticsImportTest(unittest.TestCase):
             if 'GROUP BY platform, version HAVING' in sql:return [['android','0.1.15','2026-11-08T07:22:09.696000Z','2026-11-14T10:00:00Z',126,126,80,40,3,3]]
             if 'GROUP BY platform HAVING' in sql:return [['android','2026-08-17T00:00:00Z','2026-11-14T10:00:00Z',518,300,0,0,0,0]]
             if 'GROUP BY day, platform, version, event' in sql:return [['2026-11-12','android','0.1.15','export_failed',19,1],['2026-11-12','android','0.1.15','paywall_viewed',9,6]]
-            if 'GROUP BY day, platform HAVING' in sql:return [['2026-11-12','android',900,135,9,6,0,0]]
-            if 'FROM persons WHERE' in sql or 'GROUP BY day, person' in sql:return []
+            if 'GROUP BY day, platform HAVING' in sql:return [['2026-11-12','android',900,135,9,6,0,0,0,0,0,0,None,None,0]]
+            if 'FROM persons WHERE' in sql or 'GROUP BY day, person' in sql or 'GROUP BY person_id' in sql or 'GROUP BY day LIMIT' in sql:return []
             raise AssertionError(sql)
         with tempfile.TemporaryDirectory() as directory:
             if key:(Path(directory)/'posthog-personal-api-key.secret').write_text('phx_test\n')
@@ -459,23 +459,46 @@ class AnalyticsImportTest(unittest.TestCase):
                 owner_ids.append(sql);self.assertEqual(sql.count('LIMIT'),2) # HogQL cuts a SELECT without its own LIMIT to 100 rows
                 return [['payer',P[0]],['payer-old',P[1]],['trial',P[2]],['lapsed',P[3]],['grant',P[5]],['grant',P[6]]]
             if 'FROM persons WHERE' in sql:return [[P[0],'','false'],[P[4],'','true'],[P[2],'','false']]
+            # Each person's first install ever, from the first day of the period to its last, and whether they exported in 24 hours.
+            installed=[[P[0],'2026-11-04','2026-11-04T09:00:00Z','ios',1],[P[1],'2026-11-05','2026-11-05T09:00:00Z','mac',0],[P[3],'2026-11-11','2026-11-11T20:00:00Z','ios',0],[P[4],'2026-11-13','2026-11-13T01:00:00Z','ios',1]]
+            # A linked ID that installed before the period, for each person of the period.
+            if "SELECT DISTINCT toString(person_id)" in sql:
+                before=re.search(r"timestamp < toDateTime\('([0-9-]+) 00:00:00'\)",sql)[1]
+                return [[r[0]] for r in installed if r[1]<before and "'"+r[0]+"'" in sql]
+            if "event = 'Application Installed'" in sql:
+                since=re.search(r"HAVING at >= toDateTime\('([0-9-]+) 00:00:00'\) AND at < toDateTime\('2026-11-14 00:00:00'\)",sql)
+                self.assertIn("LEFT JOIN (SELECT person_id AS pid, timestamp FROM events WHERE event = 'video_exported'",sql)
+                return [r for r in installed if r[1]>=since[1]]
             windows.append(sql)
             if '2026-11-14 00:00:00' not in sql:return []
             return [['2026-11-11',P[0],'ios','2026-11-11T09:00:00Z'],['2026-11-12',P[3],'ios','2026-11-12T01:00:00Z'],['2026-11-13',P[3],'ios','2026-11-13T01:00:00Z'],
                     ['2026-11-13',P[0],'ios','2026-11-13T09:00:00Z'],['2026-11-13',P[1],'mac','2026-11-13T11:00:00Z'],
                     ['2026-11-13',P[2],'ios','2026-11-13T02:00:00Z'],['2026-11-13',P[4],'ios','2026-11-13T02:00:00Z'],['2026-11-13',P[5],'android','2026-11-13T02:00:00Z'],['2026-11-13',P[6],'android','2026-11-13T01:00:00Z']]
         with patch.object(maintenance,'ph_query',side_effect=ph):
-            result=maintenance.audience('phx_test',7,12,details,{'payer':[noon-day]},noon/1000)
-            alone=maintenance.audience('phx_test',7,3,None,{},noon/1000)
+            result=maintenance.audience('phx_test',7,12,details,{'payer':[noon-day]},noon/1000,'video_exported')
+            alone=maintenance.audience('phx_test',7,3,None,{},noon/1000,'video_exported')
+            # The customer's other ID installed before the period, so their install in the period is not new.
+            later=maintenance.audience('phx_test',7,9,details,{'payer':[noon-day]},noon/1000,'video_exported')
         self.assertIn("'grant'",owner_ids[0]);self.assertEqual((result['from'],result['to']),('2026-11-02','2026-11-13'))
+        new=lambda i=0,a=0,d1=0,d7=0:{'installs':i,'activated':a,'d1':d1,'d7':d7,'d30':0}
         self.assertEqual(result['days'],[
-            {'day':'2026-11-11','platform':'ios','source':'organic','users':1,'customers':0}, # still in the trial: the first payment came a day later
-            {'day':'2026-11-12','platform':'ios','source':'unknown','users':1,'customers':1}, # the last day of a subscription that ended
-            {'day':'2026-11-13','platform':'android','source':'unknown','users':1,'customers':0}, # a free customer with two installs counts once
-            {'day':'2026-11-13','platform':'ios','source':'ads','users':2,'customers':0}, # RevenueCat's media source wins over the app's lookup
-            {'day':'2026-11-13','platform':'ios','source':'unknown','users':1,'customers':0},
-            {'day':'2026-11-13','platform':'mac','source':'organic','users':1,'customers':1}]) # two installs of one customer count once, on the last platform
-        self.assertEqual(len(windows),3);self.assertTrue(all(d['customers'] is None for d in alone['days']))
+            # Two installs of one customer count once, the first one. They exported in 24 hours and came back 7 days later.
+            {'day':'2026-11-04','platform':'ios','source':'organic','users':0,'customers':0,**new(1,1,0,1)},
+            {'day':'2026-11-11','platform':'ios','source':'organic','users':1,'customers':0,**new()}, # still in the trial: the first payment came a day later
+            {'day':'2026-11-11','platform':'ios','source':'unknown','users':0,'customers':0,**new(1,0,1)}, # came back the next day, exported only later
+            {'day':'2026-11-12','platform':'ios','source':'unknown','users':1,'customers':1,**new()}, # the last day of a subscription that ended
+            {'day':'2026-11-13','platform':'android','source':'unknown','users':1,'customers':0,**new()}, # a free customer with two installs counts once
+            {'day':'2026-11-13','platform':'ios','source':'ads','users':2,'customers':0,**new(1,1)}, # RevenueCat's media source wins over the app's lookup
+            {'day':'2026-11-13','platform':'ios','source':'unknown','users':1,'customers':0,**new()},
+            {'day':'2026-11-13','platform':'mac','source':'organic','users':1,'customers':1,**new()}]) # two installs of one customer count once, on the last platform
+        self.assertEqual(len(windows),4);self.assertTrue(all(d['customers'] is None for d in alone['days']))
+        self.assertEqual([(d['day'],d['installs']) for d in later['days'] if d['installs']],[('2026-11-11',1),('2026-11-13',1)])
+        # When the installs cannot be read, they are not known and the people still import.
+        def broken(key,project,sql):
+            if "event = 'Application Installed'" in sql:raise ValueError('Too many rows in one query')
+            return ph(key,project,sql)
+        with patch.object(maintenance,'ph_query',side_effect=broken):
+            self.assertEqual({(d['users'],d['installs']) for d in maintenance.audience('phx_test',7,1,None,{},noon/1000)['days']},{(1,None),(2,None)})
         with patch.object(maintenance,'ph_query',side_effect=lambda *a:[['x','','']]*maintenance.PH_ROWS),self.assertRaisesRegex(ValueError,'Too many'):
             maintenance.audience('phx_test',7,3,None,{},noon/1000)
 
@@ -503,14 +526,21 @@ class AnalyticsImportTest(unittest.TestCase):
                 self.assertIn("event IN ('paywall_shown', 'pro_purchased')",sql);return [['2026-11-13','ios','1.0.0','pro_purchased',1,1]]
             if 'GROUP BY day, platform HAVING' in sql:
                 self.assertIn("countIf(event = 'transcription_completed'), uniqIf(person_id, event = 'transcription_completed')",sql)
-                return [['2026-11-13','ios',40,6,2,2,1,1,9,4],['2026-11-12','ios',10,3,0,0,0,0,0,0]]
+                self.assertIn("quantileIf(0.9)(toFloatOrNull(toString(properties.seconds)), event = 'transcription_completed' AND toFloatOrNull(toString(properties.seconds)) >= 0",sql)
+                return [['2026-11-13','ios',40,6,2,2,1,1,9,4,0,0,2.5,30.25,7],['2026-11-12','ios',10,3,0,0,0,0,0,0,0,0,None,None,0]]
+            # The quantiles of all platforms together.
+            if 'GROUP BY day LIMIT' in sql:return [['2026-11-13',2.4,31,9]]
             raise AssertionError(sql)
         with patch.object(maintenance,'ph_query',side_effect=ph):
             result=maintenance.usage('phx_test',656879,3)
         self.assertEqual(result['versions'][1]['events'],{'$paywall':[28,15],'$purchase':[3,3]})
-        # Outcomes count per day and platform, all versions together, and only on days that have them.
+        # Outcomes count per day and platform, all versions together, and only on days that have them. Timings give the median and
+        # the 90th percentile in milliseconds, with the number of timed events.
         self.assertEqual([(d['day'],d['event'],d['count'],d['users']) for d in result['days']],[('2026-11-13','pro_purchased',1,1),('2026-11-13','$active',40,6),('2026-11-13','$paywall',2,2),
-            ('2026-11-13','$purchase',1,1),('2026-11-13','transcription_completed',9,4),('2026-11-12','$active',10,3)])
+            ('2026-11-13','$purchase',1,1),('2026-11-13','transcription_completed',9,4),('2026-11-13','transcription_completed.seconds:p50',2500,7),
+            ('2026-11-13','transcription_completed.seconds:p90',30250,7),('2026-11-12','$active',10,3),
+            ('2026-11-13','transcription_completed.seconds:p50',2400,9),('2026-11-13','transcription_completed.seconds:p90',31000,9)])
+        self.assertEqual([d['platform'] for d in result['days'][-2:]],['all','all'])
 
     def test_nothing_runs_without_a_posthog_key(self):
         state={};self.assertEqual(self.run_import(state,now=1794550000,key=False),([],[]));self.assertEqual(state,{})

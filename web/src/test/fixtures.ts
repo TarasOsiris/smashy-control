@@ -47,11 +47,16 @@ export const purchases = () => ({
 /** A UTC day some days ago, as PostHog days are. */
 export const utcDay = (ago: number) => new Date(Date.now() - ago * 86400000).toISOString().slice(0, 10)
 const version = (platform: string, version: string, users: number, weekUsers: number, events: Record<string, [number, number]> = {}) => ({ appId: 1, platform, version, firstSeen: Date.now() - 30 * 86400000, lastSeen: Date.now(), users, weekUsers, events })
-/** 90 days of Captions Bro: 10 iOS users from ads, 20 organic and 5 unknown, and 15 on Android; 3 paying customers a day. A fifth of the users on the first 60 days. */
+/**
+ * 90 days of Captions Bro: 10 iOS users from ads, 20 organic and 5 unknown, and 15 on Android; 3 paying customers a day. A fifth of
+ * the users on the first 60 days. Each day 4 people install from ads on iOS (2 export a video, 2 come back the next day, 1 a week
+ * later) and 6 on Android (1 exports, 1 comes back the next day). A return counts once its day has come.
+ */
 export const audience = () => ({
   updated: Date.now(),
-  days: Array.from({ length: 90 }, (_, i) => 89 - i).flatMap((ago) => [["ios", "ads", 10, 1], ["ios", "organic", 20, 2], ["ios", "unknown", 5, 0], ["android", "unknown", 15, 0]]
-    .map(([platform, source, users, customers]) => ({ day: utcDay(ago), platform, source, users: Number(users) / (ago >= 30 ? 5 : 1), customers }))),
+  days: Array.from({ length: 90 }, (_, i) => 89 - i).flatMap((ago) => [["ios", "ads", 10, 1, 4, 2, 2, 1], ["ios", "organic", 20, 2], ["ios", "unknown", 5, 0], ["android", "unknown", 15, 0, 6, 1, 1, 0]]
+    .map(([platform, source, users, customers, installs = 0, activated = 0, d1 = 0, d7 = 0]) => ({ day: utcDay(ago), platform, source, users: Number(users) / (ago >= 30 ? 5 : 1), customers,
+      installs, activated, d1: ago >= 1 ? d1 : 0, d7: ago >= 7 ? d7 : 0, d30: 0 }))),
 })
 /** Captions Bro on Android: 0.1.18 just out next to 0.1.17, and three days ago paywall offerings failed for 15 people instead of about one. */
 export const analytics = () => ({
@@ -67,6 +72,11 @@ export const analytics = () => ({
     [1, utcDay(3), "android", "0.1.15", "paywall_offering_failed", 30, 12], [1, utcDay(3), "android", "0.1.17", "paywall_offering_failed", 4, 3],
     // Captions generated on the last 10 days: 30 a day on iOS over two versions, 10 on Android.
     ...Array.from({ length: 10 }, (_, i) => [[1, utcDay(i), "ios", "2.0", "transcription_completed", 20, 8], [1, utcDay(i), "ios", "2.1", "transcription_completed", 10, 4], [1, utcDay(i), "android", "0.1.17", "transcription_completed", 10, 5]]).flat(),
+    // Each day 5 caption runs fail on iOS; Android sends no such event. 30 videos a day on iOS and 10 on Android; 3 iOS exports fail.
+    // iOS captions take 2.5 s (median) and 30 s (90th percentile) over 30 runs.
+    ...Array.from({ length: 10 }, (_, i) => [[1, utcDay(i), "ios", "2.1", "transcription_failed", 5, 2], [1, utcDay(i), "ios", "", "video_exported", 30, 10], [1, utcDay(i), "android", "", "video_exported", 10, 4],
+      [1, utcDay(i), "ios", "2.1", "export_failed", 3, 1], [1, utcDay(i), "ios", "", "transcription_completed.seconds:p50", 2500, 30], [1, utcDay(i), "ios", "", "transcription_completed.seconds:p90", 30000, 30],
+      [1, utcDay(i), "all", "", "transcription_completed.seconds:p50", 2500, 30], [1, utcDay(i), "all", "", "transcription_completed.seconds:p90", 30000, 30]]).flat(),
   ],
   crashFree: [
     crashFree("0.1.15", 114, 0.9211, 10), crashFree("0.1.17", 124, 0.9274, 6), crashFree("0.1.18", 30, 0.95, 1), crashFree("0.1.19", 4, 1, 0),

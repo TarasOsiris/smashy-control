@@ -355,9 +355,10 @@ class AppLogTest {
                 version("watch", "1.0", 3),
                 version("ios", "1.11", 150, mapOf("bad name!" to listOf(1, 1), "export_failed" to listOf(13, 5), "export_started" to listOf(-1, 2))),
                 version("ios", "1.12", 4, first = 0)),
-                "days" to listOf(usage("android", "0.1.15", 19), usage("ios", "1.11", 3), usage("watch", "1.0", 1))))
-            // Unknown platforms, invalid first-seen times and malformed events are left out.
-            assertEquals(5, rows)
+                "days" to listOf(usage("android", "0.1.15", 19), usage("ios", "1.11", 3), usage("watch", "1.0", 1), usage("all", "", 1),
+                    obj("day" to day, "platform" to "all", "version" to "", "event" to "transcription_completed.seconds:p50", "count" to 2500, "users" to 9))))
+            // Unknown platforms, invalid first-seen times and malformed events are left out. Platform "all" holds only timings of all platforms.
+            assertEquals(6, rows)
             assertEquals(483956L, log.app(captions).long("posthogProject"))
             assertTrue(log.importTimes().long("analytics") > now - 60_000)
             // A later import updates days and versions in place.
@@ -368,7 +369,7 @@ class AppLogTest {
             assertEquals(setOf("export_failed"), versions.getValue("ios 1.11")["events"]!!.jsonObject.keys)
             assertEquals(120L, versions.getValue("android 0.1.15").long("users"))
             assertEquals(now - 86_400_000, versions.getValue("android 0.1.15").long("firstSeen"), "first seen never moves later")
-            assertEquals(listOf("[$captions,\"$day\",\"android\",\"0.1.15\",\"export_failed\",20,2]", "[$captions,\"$day\",\"ios\",\"1.11\",\"export_failed\",3,2]"), a["days"]!!.jsonArray.map { it.toString() }.sorted())
+            assertEquals(listOf("[$captions,\"$day\",\"all\",\"\",\"transcription_completed.seconds:p50\",2500,9]", "[$captions,\"$day\",\"android\",\"0.1.15\",\"export_failed\",20,2]", "[$captions,\"$day\",\"ios\",\"1.11\",\"export_failed\",3,2]"), a["days"]!!.jsonArray.map { it.toString() }.sorted())
             assertFailsWith<IllegalArgumentException> { log.importAnalytics(obj("app" to captions, "project" to 0)) }
             assertFailsWith<IllegalArgumentException> { log.importAnalytics(obj("app" to captions, "project" to 1, "days" to listOf(usage("ios", "1.11", 1, "today")))) }
             assertFailsWith<IllegalArgumentException> { log.importAnalytics(obj("app" to captions, "project" to 1, "days" to listOf(usage("ios", "1.11", -4)))) }
@@ -393,6 +394,12 @@ class AppLogTest {
             assertFailsWith<IllegalArgumentException> { log.importAudience(obj("app" to captions, "from" to old, "to" to today.toString())) }
             assertEquals(3, log.audience(captions)["days"]!!.jsonArray.size, "a refused import changes nothing")
             assertFailsWith<NoSuchElementException> { log.importAudience(obj("app" to 999, "from" to day, "to" to day, "days" to emptyList<JsonObject>())) }
+            // The install cohort of a day: without installs they are not known, a missing part is 0, and no part can be larger than the installs.
+            assertTrue(log.audience(captions)["days"]!!.jsonArray.all { it.jsonObject["installs"] == JsonNull })
+            fun cohort(installs: Int, d7: Int) = JsonObject(row("ads", 0, 0) + mapOf("installs" to JsonPrimitive(installs), "activated" to JsonPrimitive(2), "d1" to JsonPrimitive(3), "d7" to JsonPrimitive(d7)))
+            assertEquals(1, import(day, cohort(5, 1)))
+            assertEquals("5 2 3 1 0", log.audience(captions)["days"]!!.jsonArray.last().jsonObject.let { r -> listOf("installs", "activated", "d1", "d7", "d30").joinToString(" ") { r.long(it).toString() } })
+            assertFailsWith<IllegalArgumentException> { import(day, cohort(5, 6)) }
         }
     }
 

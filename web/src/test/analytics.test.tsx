@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { audienceView, axisMax, labelText, labelWidth, outcomeDays, placeLabels, releaseMarks, releasesWithData, type AudienceDay } from "@/lib/audience"
+import { audienceView, axisMax, cohortLast, labelText, labelWidth, outcomeDays, perActiveUser, placeLabels, rateView, releaseMarks, releasesWithData, successRows, timeView, type AudienceDay } from "@/lib/audience"
 import type { UsageRow } from "@/lib/health"
 import { dayLabel } from "@/lib/format"
 import { admin, audience, member, releases, routes, utcDay } from "./fixtures"
@@ -10,6 +10,7 @@ import { mockApi, renderApp } from "./harness"
 const url = "#apps?app=captions-bro&tab=analytics"
 const card = (name: string) => within(screen.getByRole("region", { name }))
 const legend = (name: string) => card(name).getAllByRole("listitem").map((li) => li.textContent)
+const figure = (name: string) => screen.getByRole("region", { name }).querySelector(".audience-average")
 
 describe("Analytics", () => {
   it("shows daily active users and customers by platform and by source", async () => {
@@ -43,12 +44,45 @@ describe("Analytics", () => {
     await screen.findByRole("region", { name: "Captions generated" })
     // The import covered 19 full days, and the captions came on the last 9 of them.
     expect(legend("Captions generated")).toEqual(["iOS 1475%", "Android 4.725%"])
-    expect(document.querySelectorAll(".audience-average")[2]).toHaveTextContent("19")
+    expect(figure("Captions generated")).toHaveTextContent("19")
     await user.click(screen.getByRole("radio", { name: "Source" }))
     expect(card("Captions generated").queryByRole("list")).toBeNull()
     expect(card("Captions generated").getByText(/Not split by source/)).toBeInTheDocument()
     await user.click(screen.getByRole("radio", { name: "Android" }))
-    expect(document.querySelectorAll(".audience-average")[2]).toHaveTextContent("4.7")
+    expect(figure("Captions generated")).toHaveTextContent("4.7")
+  })
+
+  it("shows new users, how many of them export and come back, and how results go", async () => {
+    const user = userEvent.setup()
+    mockApi(routes(admin))
+    await renderApp(url)
+    await screen.findByRole("region", { name: "Caption time" })
+    // 10 installs a day: 4 on iOS and 6 on Android. 3 of them export a video in 24 hours, and 3 come back the next day.
+    expect(figure("New users")).toHaveTextContent("10"); expect(legend("New users")).toEqual(["iOS 4.040%", "Android 6.060%"])
+    expect(figure("Activation")).toHaveTextContent("30%"); expect(legend("Activation")).toEqual(["iOS 50%of 112", "Android 17%of 168"])
+    expect(figure("Retention")).toHaveTextContent("30%")
+    await user.click(card("Retention").getByRole("radio", { name: "Day 7" }))
+    expect(figure("Retention")).toHaveTextContent("10%"); expect(location.hash).toContain("return=d7")
+    // Day 30 is not known for any install of the last 30 days.
+    await user.click(card("Retention").getByRole("radio", { name: "Day 30" }))
+    expect(card("Retention").getByText(/Select 90d to see it/)).toBeInTheDocument()
+    await user.click(screen.getByRole("radio", { name: "90d" }))
+    expect(figure("Retention")).toHaveTextContent("0%")
+    // Android reports no caption errors, so only iOS counts: 30 of 35 runs a day. 30 of 33 iOS exports work.
+    expect(figure("Caption success")).toHaveTextContent("86%"); expect(legend("Caption success")).toEqual(["iOS 86%of 315"])
+    expect(figure("Export success")).toHaveTextContent("91%")
+    expect(screen.getByRole("region", { name: "Videos exported" }).querySelector(".per-user")).toHaveTextContent("0.4 per active user")
+    expect(figure("Caption time")).toHaveTextContent("2.5 s")
+    await user.click(card("Caption time").getByRole("radio", { name: "90th percentile" }))
+    expect(figure("Caption time")).toHaveTextContent("30 s")
+    // The readout of a share gives the counts behind it.
+    const success = screen.getByRole("group", { name: /^Export success, last 90 days/ }); success.focus()
+    await user.keyboard("{ArrowLeft}")
+    expect(success.querySelector(".chart-readout")).toHaveTextContent("91% 30 of 33 exports")
+    // Android sends no caption errors and no caption times, so it has neither card. One platform's bars have its color.
+    await user.click(screen.getByRole("radio", { name: "Android" }))
+    expect(screen.queryByRole("region", { name: "Caption time" })).toBeNull(); expect(screen.queryByRole("region", { name: "Caption success" })).toBeNull()
+    expect(card("Activation").getAllByRole("group")[0].querySelector(".bg-viz-2")).not.toBeNull()
   })
 
   it("marks the days a version went live, with the platform filter", async () => {
@@ -60,8 +94,9 @@ describe("Analytics", () => {
     const lines = () => [...chart.querySelectorAll(".release-line")].map((l) => l.closest("[data-day]")!.getAttribute("data-day"))
     // The Mac release (day 4) gets no line: no chart has Mac data.
     await waitFor(() => expect(lines()).toEqual([utcDay(2)]))
-    // The test data has no Android customers, so the customers chart gets no line for the Android release.
-    expect(document.querySelectorAll(".release-labels")).toHaveLength(2)
+    // The test data has no Android customers, caption errors or timings, so those charts get no line for the Android release.
+    expect([...document.querySelectorAll(".audience-card")].filter((c) => c.querySelector(".release-labels")).map((c) => c.getAttribute("aria-label")))
+      .toEqual(["Daily active users", "New users", "Activation", "Retention", "Captions generated", "Videos exported"])
     expect(screen.getByRole("region", { name: "Daily active customers" }).querySelector(".release-line")).toBeNull()
     chart.focus()
     await user.keyboard("{ArrowLeft}{ArrowLeft}")
@@ -161,11 +196,30 @@ describe("Analytics", () => {
     // A chart marks only the platforms that have data in it.
     const marks = [{ day: utcDay(3), platform: "ios", version: "1.11" }, { day: utcDay(3), platform: "mac", version: "1.13" }, { day: utcDay(2), platform: "android", version: "0.1.18" }].map((m) => ({ ...m, named: true }))
     const chartRows = [row(3, 10), { ...row(3, 0), platform: "android", customers: 2 }, { ...row(3, 0), platform: "mac", customers: null }, { ...row(40, 5), platform: "mac" }]
-    expect(releasesWithData(marks, chartRows, "users", utcDay(29)).map((m) => m.version)).toEqual(["1.11"])
-    expect(releasesWithData(marks, chartRows, "customers", utcDay(29)).map((m) => m.platform)).toEqual(["android"])
+    expect(releasesWithData(marks, chartRows, (r) => r.users > 0, utcDay(29)).map((m) => m.version)).toEqual(["1.11"])
+    expect(releasesWithData(marks, chartRows, (r) => (r.customers ?? 0) > 0, utcDay(29)).map((m) => m.platform)).toEqual(["android"])
     // Data from before the chart's first day does not count.
-    expect(releasesWithData(marks, chartRows, "users", utcDay(89)).map((m) => m.platform)).toEqual(["ios", "mac"])
+    expect(releasesWithData(marks, chartRows, (r) => r.users > 0, utcDay(89)).map((m) => m.platform)).toEqual(["ios", "mac"])
     expect(labelText([{ day: "", platform: "ios", version: "1.11", named: true }, { day: "", platform: "android", version: "0.1.17", named: true }])).toBe("1.11 +1")
+    // A share leaves out the days after its last known day, and has no earlier period before the data starts.
+    const rates = [0, 1, 2, 3].map((ago) => ({ day: utcDay(ago), platform: "ios", source: "ads" as const, num: ago, den: 10 }))
+    expect(rateView(rates, "total", "all", 30, utcDay(2))).toMatchObject({ rate: 0.25, previous: null })
+    expect(rateView(rates, "total", "all", 30, utcDay(2)).days.slice(-3).map((d) => d.known)).toEqual([true, false, false])
+    expect(cohortLast("d7", Date.parse("2026-12-21T10:00:00Z"))).toBe("2026-12-13")
+    // A platform that never reported the failure event has no success share.
+    const tries: UsageRow[] = [[1, utcDay(1), "ios", "", "done", 9, 3], [1, utcDay(1), "ios", "1.0", "failed", 1, 1], [1, utcDay(2), "ios", "", "done", 5, 3], [1, utcDay(1), "android", "", "done", 4, 2]]
+    expect(successRows(tries, 1, "done", "failed")).toEqual([{ day: utcDay(1), platform: "ios", source: "unknown", num: 9, den: 10 }, { day: utcDay(2), platform: "ios", source: "unknown", num: 5, den: 5 }])
+    // All platforms show the quantile of all their runs together, with each platform's own quantile as a part.
+    const times = [{ day: utcDay(1), platform: "ios", p50: 2, p90: 20, runs: 30 }, { day: utcDay(1), platform: "mac", p50: 6, p90: 40, runs: 10 }, { day: utcDay(1), platform: "all", p50: 2.2, p90: 35, runs: 40 }]
+    expect(timeView(times, "p50", true, "all", 30).days.at(-2)).toEqual({ day: utcDay(1), value: 2.2, runs: 40, parts: [2, 6] })
+    expect(timeView(times, "p90", false, "mac", 30)).toMatchObject({ average: 40, series: [] })
+    expect(timeView(times, "p90", true, "android", 30)).toMatchObject({ average: null, series: [] })
+    // Days imported before installs were counted have none: they are not known, not 0.
+    const installs = [{ ...row(3, 5), installs: 4 }, { ...row(2, 5), installs: 0 }, { ...row(40, 5), installs: null }, row(41, 5)]
+    expect(audienceView(installs, "installs", "total", "all", 30)).toMatchObject({ average: 4 / 3, previous: null })
+    // Results per active user count only the days that have both results and people.
+    expect(perActiveUser([row(2, 6), row(3, 4)], [row(3, 8), row(4, 10)], "all", 30)).toBe(0.5)
+    expect(perActiveUser([row(2, 6)], [row(3, 8)], "all", 30)).toBeNull()
     expect([0, 4, 5, 12, 17, 35, 175, 210, 999].map(axisMax)).toEqual([4, 4, 6, 12, 20, 40, 200, 300, 1000])
   })
 })

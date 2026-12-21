@@ -1019,8 +1019,17 @@ PAYWALL_EVENTS=('paywall_viewed','paywall_shown')
 PURCHASE_EVENTS=('purchase_completed','paywall_purchased','pro_purchased')
 CONVERSION_EVENTS=PAYWALL_EVENTS+PURCHASE_EVENTS
 # Results that an Analytics tab counts per day and platform, all versions together: Captions Bro sends transcription_completed
-# when it generated captions.
-OUTCOME_EVENTS=('transcription_completed',)
+# when it generated captions and video_exported when it saved a video.
+OUTCOME_EVENTS=('transcription_completed','video_exported')
+# How long a result took, as (event, property in seconds): per day and platform the median and the 90th percentile in
+# milliseconds go under "<event>.<property>:p50" and ":p90", with the number of events that had the property as the people.
+# The rows of platform 'all' hold the quantiles of all platforms together.
+TIMINGS=(('transcription_completed','seconds'),)
+def timing_name(event,prop,quantile):return event+'.'+prop+':'+quantile
+TIMING_NAMES=tuple(timing_name(e,p,q) for e,p in TIMINGS for q in ('p50','p90'))
+# The result that makes a new person "activated" when it happens in the 24 hours after the install, per app.
+ACTIVATION={'captions-bro':'video_exported'}
+INSTALL_EVENT='Application Installed'
 PH_PLATFORM="multiIf(properties.$os IN ('iOS', 'iPadOS'), 'ios', properties.$os = 'macOS', 'mac', properties.$os = 'Android', 'android', properties.$os = 'Windows', 'windows', properties.$os = 'Linux', 'linux', '')"
 def ph_text(prop):return "ifNull(toString(properties."+prop+"), '')"
 PH_VERSION=ph_text('$app_version')
@@ -1056,8 +1065,23 @@ def usage(key,project,days):
  since="FROM events WHERE timestamp >= toStartOfDay(now()) - INTERVAL "+str(int(days)-1)+" DAY"
  rows=q("SELECT toString(toDate(timestamp)) AS day, "+PH_PLATFORM+" AS platform, "+PH_VERSION+" AS version, event, count(), uniq(person_id) "+since+" AND event IN ("+sql_list(failures|conversions)+") GROUP BY day, platform, version, event HAVING platform != '' LIMIT 50000") if failures or conversions else []
  outcomes=''.join(", countIf(event = '"+e+"'), uniqIf(person_id, event = '"+e+"')" for e in OUTCOME_EVENTS)
- for day,platform,n,users,seen,seen_by,bought,bought_by,*results in q("SELECT toString(toDate(timestamp)) AS day, "+PH_PLATFORM+" AS platform, count(), uniq(person_id), "+funnel+outcomes+" "+since+" GROUP BY day, platform HAVING platform != '' LIMIT 5000"):
-  rows+=[[day,platform,'',event,n,u] for event,n,u in (('$active',n,users),('$paywall',seen,seen_by),('$purchase',bought,bought_by),*zip(OUTCOME_EVENTS,results[::2],results[1::2])) if event=='$active' or n]
+ # A value that is not a number of seconds from 0 to a day is left out, so one bad event cannot stop the import.
+ seconds=lambda p:"toFloatOrNull(toString(properties."+p+"))"
+ timed=lambda e,p:"event = '"+e+"' AND "+seconds(p)+" >= 0 AND "+seconds(p)+" < 86400"
+ quantiles=''.join(", quantileIf(0.5)("+seconds(p)+", "+timed(e,p)+"), quantileIf(0.9)("+seconds(p)+", "+timed(e,p)+"), countIf("+timed(e,p)+")" for e,p in TIMINGS)
+ def timing_rows(day,platform,timings):
+  out=[]
+  for i,(e,p) in enumerate(TIMINGS):
+   p50,p90,samples=timings[3*i:3*i+3]
+   if samples:out+=[[day,platform,'',timing_name(e,p,name),round(value*1000),samples] for name,value in (('p50',p50),('p90',p90))]
+  return out
+ for day,platform,n,users,seen,seen_by,bought,bought_by,*results in q("SELECT toString(toDate(timestamp)) AS day, "+PH_PLATFORM+" AS platform, count(), uniq(person_id), "+funnel+outcomes+quantiles+" "+since+" GROUP BY day, platform HAVING platform != '' LIMIT 5000"):
+  counts=results[:2*len(OUTCOME_EVENTS)]
+  rows+=[[day,platform,'',event,n,u] for event,n,u in (('$active',n,users),('$paywall',seen,seen_by),('$purchase',bought,bought_by),*zip(OUTCOME_EVENTS,counts[::2],counts[1::2])) if event=='$active' or n]
+  rows+=timing_rows(day,platform,results[2*len(OUTCOME_EVENTS):])
+ # A mean of the platforms' quantiles is not the quantile of all of them, so the import reads that too.
+ if TIMINGS:
+  for day,*timings in q("SELECT toString(toDate(timestamp)) AS day"+quantiles+" "+since+" AND "+PH_PLATFORM+" != '' GROUP BY day LIMIT 1000"):rows+=timing_rows(day,'all',timings)
  daily=[{'day':day,'platform':platform,'version':version,'event':event,'count':n,'users':users} for day,platform,version,event,n,users in rows]
  return {'versions':list(versions.values()),'days':daily}
 # HogQL returns at most 50,000 rows, so the person-days are read in short windows; a full window fails the import, not the figures.
@@ -1074,10 +1098,38 @@ def paid_spans(detail,payments):
  Grants, Family Sharing and refunded purchases never count. One-time purchases last for good: the apps sell only unlocks."""
  spans=[(min((p for p in payments if p>=s['startsAt']-3600000),default=s['startsAt']),float('inf') if s['access'] else s['endsAt'] or s['periodEndsAt']) for s in detail.get('subscriptions') or [] if s['usd']>0 and s['store']!='promotional' and s.get('ownership')!='family_shared']
  return spans+[(b['at'],float('inf')) for b in detail.get('purchases') or [] if b['usd']>0 and b['status']!='refunded']
-def audience(key,project,days,details,payments,now):
+def window_rows(key,project,sql,error='Too many rows in one query'):
+ """A HogQL query that must return all its rows: at PH_ROWS rows some can be missing, so the import fails."""
+ rows=ph_query(key,project,sql+" LIMIT "+str(PH_ROWS))
+ if len(rows)>=PH_ROWS:raise ValueError(error)
+ return rows
+def ph_day(d):return "toDateTime('"+str(d)+" 00:00:00')"
+def installs(key,project,start,end,persons,activation=None):
+ """The people whose first install ever came on a day from `start` to `end`, as {person: (day, epoch ms, platform, activated)}:
+ `activated` when their `activation` event came in the 24 hours after it. Several installs of one person count once, the first
+ one, also when the person has more PostHog IDs (`persons`). The day is the day of the events table, as for the active people."""
+ first="SELECT person_id AS pid, min(timestamp) AS at, toString(toDate(at)) AS day, argMin("+PH_PLATFORM+", timestamp) AS platform FROM events WHERE event = '"+INSTALL_EVENT+"' AND "+PH_PLATFORM+" != '' GROUP BY person_id HAVING at >= "+ph_day(start)+" AND at < "+ph_day(end+datetime.timedelta(days=1))
+ if activation:
+  done="SELECT person_id AS pid, timestamp FROM events WHERE event = '"+activation+"' AND timestamp >= "+ph_day(start)+" AND timestamp < "+ph_day(end+datetime.timedelta(days=2))
+  sql="SELECT toString(i.pid), i.day, i.at, i.platform, max(e.timestamp >= i.at AND e.timestamp < i.at + INTERVAL 1 DAY) FROM ("+first+") AS i LEFT JOIN ("+done+") AS e ON e.pid = i.pid GROUP BY i.pid, i.day, i.at, i.platform"
+ else:sql="SELECT toString(i.pid), i.day, i.at, i.platform, 0 FROM ("+first+") AS i"
+ out={}
+ for pid,day,at,platform,activated in window_rows(key,project,sql):
+  who=persons.get(pid,pid);at=epoch_ms(at)
+  if who not in out or at<out[who][1]:out[who]=(day,at,platform,bool(activated))
+ # A person with another PostHog ID that installed before `start` is not new.
+ others=sorted({p for p,who in persons.items() if who in out})
+ for i in range(0,len(others),500):
+  for (pid,) in window_rows(key,project,"SELECT DISTINCT toString(person_id) FROM events WHERE event = '"+INSTALL_EVENT+"' AND timestamp < "+ph_day(start)+" AND toString(person_id) IN ("+sql_list(others[i:i+500])+")"):out.pop(persons[pid],None)
+ return out
+def audience(key,project,days,details,payments,now,activation=None):
  """People active per UTC day, platform and source over the last `days` days, and how many of them were paying customers that day.
  A person counts once a day, on the platform they used last, so the parts add up to the day's total. `details` holds the app's
- RevenueCat customers; without it (None) the paying customers are unknown."""
+ RevenueCat customers; without it (None) the paying customers are unknown.
+ The people whose first install ever came on a day count on the platform and day of that install: `installs`, the ones among them
+ whose `activation` event came in the 24 hours after the install (`activated`), and the ones active again 1, 7 and 30 days later
+ (`d1`, `d7`, `d30`; a later day that has not come yet counts 0). When the installs cannot be read, they are not known (None)
+ and the people still import."""
  today=datetime.datetime.fromtimestamp(now,datetime.timezone.utc).date();start=today-datetime.timedelta(days=days-1)
  spans={};media={}
  for c,detail in (details or {}).items():
@@ -1087,8 +1139,7 @@ def audience(key,project,days,details,payments,now):
  # Every customer is matched, free ones too: several installs of one customer are one person.
  persons=ph_persons(key,project,rc_owners(details or {}))
  source_text=ph_text('$mediaSource');asa_text=ph_text('asa_attributed')
- known=ph_query(key,project,"SELECT toString(id), "+source_text+", "+asa_text+" FROM persons WHERE "+source_text+" != '' OR "+asa_text+" != '' LIMIT "+str(PH_ROWS))
- if len(known)>=PH_ROWS:raise ValueError('Too many attributed people')
+ known=window_rows(key,project,"SELECT toString(id), "+source_text+", "+asa_text+" FROM persons WHERE "+source_text+" != '' OR "+asa_text+" != ''",'Too many attributed people')
  sources={}
  for pid,m,attributed in known:
   who=persons.get(pid,pid);source=ad_source(m,attributed)
@@ -1097,17 +1148,25 @@ def audience(key,project,days,details,payments,now):
  seen={};first=start
  while first<=today:
   last=min(today,first+datetime.timedelta(days=AUDIENCE_WINDOW-1))
-  rows=ph_query(key,project,"SELECT toString(toDate(timestamp)) AS day, toString(person_id) AS person, argMax("+PH_PLATFORM+", timestamp) AS platform, max(timestamp) AS latest FROM events WHERE timestamp >= toDateTime('"+str(first)+" 00:00:00') AND timestamp < toDateTime('"+str(last+datetime.timedelta(days=1))+" 00:00:00') AND "+PH_PLATFORM+" != '' GROUP BY day, person LIMIT "+str(PH_ROWS))
-  if len(rows)>=PH_ROWS:raise ValueError('Too many people in one window')
+  rows=window_rows(key,project,"SELECT toString(toDate(timestamp)) AS day, toString(person_id) AS person, argMax("+PH_PLATFORM+", timestamp) AS platform, max(timestamp) AS latest FROM events WHERE timestamp >= "+ph_day(first)+" AND timestamp < "+ph_day(last+datetime.timedelta(days=1))+" AND "+PH_PLATFORM+" != '' GROUP BY day, person",'Too many people in one window')
   for day,pid,platform,latest in rows:
    who=(day,persons.get(pid,pid))
    if who not in seen or latest>seen[who][1]:seen[who]=(platform,latest)
   first=last+datetime.timedelta(days=1)
  out={}
  for (day,who),(platform,_) in seen.items():
-  begins=epoch_ms(day+'T00:00:00Z');row=out.setdefault((day,platform,sources.get(who,'unknown')),[0,0]);row[0]+=1
+  begins=epoch_ms(day+'T00:00:00Z');row=out.setdefault((day,platform,sources.get(who,'unknown')),[0]*7);row[0]+=1
   if any(a<begins+86400000 and b>begins for a,b in spans.get(who,())):row[1]+=1
- return {'from':str(start),'to':str(today),'days':[{'day':d,'platform':p,'source':s,'users':u,'customers':None if details is None else n} for (d,p,s),(u,n) in sorted(out.items())]}
+ try:new=installs(key,project,start,today,persons,activation)
+ except Exception as error:
+  print('Installs of PostHog project '+str(project)+' unavailable: '+str(error),file=sys.stderr);new=None
+ for who,(day,_,platform,activated) in (new or {}).items():
+  row=out.setdefault((day,platform,sources.get(who,'unknown')),[0]*7);row[2]+=1;row[3]+=activated
+  day=datetime.date.fromisoformat(day)
+  for i,n in enumerate((1,7,30)):
+   if (str(day+datetime.timedelta(days=n)),who) in seen:row[4+i]+=1
+ return {'from':str(start),'to':str(today),'days':[{'day':d,'platform':p,'source':s,'users':u,'customers':None if details is None else n,'installs':None if new is None else i,'activated':a,'d1':d1,'d7':d7,'d30':d30}
+                                                    for (d,p,s),(u,n,i,a,d1,d7,d30) in sorted(out.items())]}
 def analytics(state,now=None):
  """Import PostHog usage for every app with a PostHog project of the same name (key: ~/.secrets/project-admin/posthog-personal-api-key.secret). The first import reaches back 90 days; later runs refresh the last 3. The active people are read again over all 90 days once a day, because a source, a linked ID or a refund can become known later."""
  now=time.time() if now is None else now
@@ -1116,8 +1175,8 @@ def analytics(state,now=None):
  key=POSTHOG_KEY.read_text().strip()
  if 'ph_projects' not in state or now-state.get('ph_projects_at',0)>86400:state['ph_projects']=ph_projects(key);state['ph_projects_at']=now
  # When the events the import counts change, the next run reads the full 90 days again, as for a new app.
- counted=list(CONVERSION_EVENTS+OUTCOME_EVENTS)
- if state.get('ph_events')!=counted:state['ph_imported']=[];state['ph_events']=counted
+ counted=[*CONVERSION_EVENTS,*OUTCOME_EVENTS,*TIMING_NAMES,INSTALL_EVENT,*(slug+':'+e for slug,e in sorted(ACTIVATION.items()))]
+ if state.get('ph_events')!=counted:state['ph_imported']=[];state['ph_audience_day']={};state['ph_events']=counted
  done=state.setdefault('ph_imported',[]);audiences=state.setdefault('ph_audience_day',{});today=int(now//86400);failed=[];customers=None
  for app in json.loads(cli('--app-stores'))['apps']:
   slug=app.get('slug','');project=state['ph_projects'].get(slug)
@@ -1129,7 +1188,7 @@ def analytics(state,now=None):
    portraits,payments=customers
    details={c:v['detail'] for c,v in portraits[slug].items() if v.get('detail')} if slug in portraits else None
    days=3 if audiences.get(slug)==today else AUDIENCE_DAYS
-   cli('--audience-import',data=json.dumps({'app':app['id'],**audience(key,project,days,details,payments.get(str(app['id']),{}),now)}))
+   cli('--audience-import',data=json.dumps({'app':app['id'],**audience(key,project,days,details,payments.get(str(app['id']),{}),now,ACTIVATION.get(slug))}))
    audiences[slug]=today
   except (urllib.error.URLError,ValueError,KeyError,IndexError,TypeError,OSError,subprocess.CalledProcessError):failed.append(slug)
  if failed:raise RuntimeError('Analytics import failed for '+', '.join(failed))

@@ -40,6 +40,8 @@ class AppLog(private val db: Store, seedApps: Boolean = false) {
         /** The customer events that are money for a subscription, as an SQL condition. */
         private const val SUBSCRIPTION_PAYMENT = "kind IN ('new','conversion','renewal') AND usd>0 AND ownership!='family_shared'"
         private val audienceSources = setOf("ads", "organic", "unknown")
+        /** The install cohort of an audience row: `installs`, then the parts of them that were activated or came back. */
+        private val COHORT_COLUMNS = listOf("installs", "activated", "d1", "d7", "d30")
         /** The App Store states of a version that people can download (the web's LIVE). */
         val liveStatuses = setOf("READY_FOR_SALE", "READY_FOR_DISTRIBUTION")
         /** A release event that put a version in front of users, as an SQL condition on events `e` of releases `r` (web: `reachesUsers`). */
@@ -62,6 +64,8 @@ class AppLog(private val db: Store, seedApps: Boolean = false) {
         /** App versions as PostHog reports them ("1.11", "0.1.18"); empty in daily rows means events without a version. */
         private val versionName = Regex("[A-Za-z0-9._()+ -]{0,60}")
         private val eventName = Regex("\\$?[A-Za-z0-9_.:-]{1,80}")
+        /** A timing row, such as `transcription_completed.seconds:p50`: platform `all` holds the quantile of all platforms together. */
+        private val timingName = Regex("[a-z0-9_]+\\.[a-z0-9_]+:p(50|90)")
         private val repo = Regex("[A-Za-z0-9_.-]{1,39}/[A-Za-z0-9_.-]{1,100}")
         private val sha = Regex("[a-f0-9]{40}")
         private val day = Regex("\\d{4}-\\d{2}-\\d{2}")
@@ -181,6 +185,10 @@ class AppLog(private val db: Store, seedApps: Boolean = false) {
             db.execute("ALTER TABLE app_customers ADD COLUMN posthog_checked INTEGER NOT NULL DEFAULT 0")
             db.execute("UPDATE app_customers SET posthog_checked=updated WHERE posthog IS NOT NULL")
         }
+        // The people who installed the app on a day: how many, how many of them did the app's key result in 24 hours, and how many came back 1, 7 and 30 days later.
+        val audienceColumns = db.rows("PRAGMA table_info(app_audience_days)").map { it.str("name") }
+        // Days imported before then have no install count (null), not 0.
+        for (column in COHORT_COLUMNS) if (column !in audienceColumns) db.execute("ALTER TABLE app_audience_days ADD COLUMN $column INTEGER${if (column == "installs") "" else " NOT NULL DEFAULT 0"}")
         if ("baseline" !in db.rows("PRAGMA table_info(app_release_events)").map { it.str("name") }) {
             db.execute("ALTER TABLE app_release_events ADD COLUMN baseline INTEGER NOT NULL DEFAULT 0")
             // Before this column existed only the first import recorded undated releases: they are that baseline.
@@ -543,7 +551,7 @@ class AppLog(private val db: Store, seedApps: Boolean = false) {
             for (d in days) {
                 val date = d.str("day"); val platform = d.str("platform"); val version = d.str("version").trim(); val event = d.str("event")
                 require(day.matches(date)) { "Invalid day." }
-                if (platform !in platformKeys || !versionName.matches(version) || !eventName.matches(event)) continue
+                if ((platform !in platformKeys && !(platform == "all" && timingName.matches(event))) || !versionName.matches(version) || !eventName.matches(event)) continue
                 db.execute("INSERT INTO app_usage_days(app_id,day,platform,version,event,count,users) VALUES(?,?,?,?,?,?,?) ON CONFLICT(app_id,day,platform,version,event) DO UPDATE SET count=excluded.count, users=excluded.users",
                     appId, date, platform, version, event, count(d, "count"), count(d, "users"))
                 rows++
@@ -554,7 +562,9 @@ class AppLog(private val db: Store, seedApps: Boolean = false) {
 
     /**
      * The people active per day, platform and source (`ads`, `organic`, `unknown`) in one app, with the paying customers among
-     * them. The import replaces every day from `from` to `to`, because a person's source can become known later.
+     * them, and the people who installed the app that day (see COHORT_COLUMNS; without `installs` the installs are not known and
+     * the other figures are 0). The import replaces
+     * every day from `from` to `to`, because a person's source can become known later.
      */
     fun importAudience(value: JsonObject): Int {
         val appId = value.long("app")
@@ -569,18 +579,21 @@ class AppLog(private val db: Store, seedApps: Boolean = false) {
             db.execute("DELETE FROM app_audience_days WHERE app_id=? AND day>=? AND day<=?", appId, from, to)
             for (d in days) {
                 val users = d.long("users"); val customers = (d["customers"] as? JsonPrimitive)?.longOrNull
+                val installs = (d["installs"] as? JsonPrimitive)?.longOrNull; val parts = COHORT_COLUMNS.drop(1).map { (d[it] as? JsonPrimitive)?.longOrNull ?: 0L }
                 require(d.str("day") in from..to && day.matches(d.str("day")) && d.str("platform") in platformKeys && d.str("source") in audienceSources) { "Invalid audience row." }
                 require(users in 0..1_000_000_000 && (customers == null || customers in 0..users)) { "Invalid audience count." }
-                db.execute("INSERT INTO app_audience_days(app_id,day,platform,source,users,customers,updated) VALUES(?,?,?,?,?,?,?)", appId, d.str("day"), d.str("platform"), d.str("source"), users, customers, now)
+                require((installs == null || installs in 0..1_000_000_000) && parts.all { it in 0..(installs ?: 0) }) { "Invalid install count." }
+                db.execute("INSERT INTO app_audience_days(app_id,day,platform,source,users,customers,${COHORT_COLUMNS.joinToString(",")},updated) VALUES(?,?,?,?,?,?${",?".repeat(COHORT_COLUMNS.size)},?)",
+                    appId, d.str("day"), d.str("platform"), d.str("source"), users, customers, installs, *parts.toTypedArray(), now)
             }
             days.size
         }
     }
-    /** The last 180 days of an app's active people and paying customers per platform and source, oldest first. */
+    /** The last 180 days of an app's active people, paying customers and installs per platform and source, oldest first. */
     fun audience(app: Long): JsonObject {
         val since = today().minusDays(180).toString()
         val updated = db.rows("SELECT MAX(updated) at FROM app_audience_days WHERE app_id=?", app).first().long("at")
-        return obj("updated" to updated, "days" to db.rows("SELECT day, platform, source, users, customers FROM app_audience_days WHERE app_id=? AND day>=? ORDER BY day, platform, source", app, since))
+        return obj("updated" to updated, "days" to db.rows("SELECT day, platform, source, users, customers, ${COHORT_COLUMNS.joinToString(", ")} FROM app_audience_days WHERE app_id=? AND day>=? ORDER BY day, platform, source", app, since))
     }
     /** The dates of each customer's subscription payments, by app and RevenueCat ID, so the host does not count trial days as paid days. */
     fun subscriptionPayments(): JsonObject = JsonObject(db.rows("SELECT app_id, customer, at FROM app_customer_events WHERE $SUBSCRIPTION_PAYMENT ORDER BY at")
