@@ -558,6 +558,12 @@ class AppLogTest {
             log.importReleases(obj("app" to captions, "releases" to listOf(JsonObject(play + ("approxAt" to JsonPrimitive(1_762_968_822_000L))))))
             val dated = log.releaseEvents(captions, 20).first { it.str("store") == "play" && it.str("version") == "0.1.18" }
             assertEquals(1_762_968_822_000L, dated.long("at")); assertEquals(2L, dated.long("dated")); assertEquals(0L, dated.long("baseline"))
+            // `live` keeps only the events that put a version in front of users: the App Store version that waits for review is not one.
+            val live = log.releaseEvents(captions, 20, live = true)
+            assertEquals(setOf("completed", "READY_FOR_DISTRIBUTION"), live.map { it.str("status") }.toSet())
+            assertTrue(log.releaseEvents(captions, 20).any { it.str("status") == "WAITING_FOR_REVIEW" })
+            // A null limit returns all events.
+            assertEquals(log.releaseEvents(captions, 2000).size, log.releaseEvents(captions, null).size); assertEquals(1, log.releaseEvents(captions, 1).size)
             log.importReleases(obj("app" to captions, "releases" to listOf(obj("key" to "play:production:28", "platform" to "android", "store" to "play", "track" to "production", "version" to "0.1.19", "build" to "28", "status" to "completed"))))
             assertEquals(0L, log.releaseEvents(captions, 10).first { it.str("version") == "0.1.19" }.long("baseline"))
         }

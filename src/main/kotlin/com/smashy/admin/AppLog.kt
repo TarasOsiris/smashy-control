@@ -40,6 +40,11 @@ class AppLog(private val db: Store, seedApps: Boolean = false) {
         /** The customer events that are money for a subscription, as an SQL condition. */
         private const val SUBSCRIPTION_PAYMENT = "kind IN ('new','conversion','renewal') AND usd>0 AND ownership!='family_shared'"
         private val audienceSources = setOf("ads", "organic", "unknown")
+        /** The App Store states of a version that people can download (the web's LIVE). */
+        val liveStatuses = setOf("READY_FOR_SALE", "READY_FOR_DISTRIBUTION")
+        /** A release event that put a version in front of users, as an SQL condition on events `e` of releases `r` (web: `reachesUsers`). */
+        private val LIVE_EVENT = "((r.store='app_store' AND e.status IN (${liveStatuses.joinToString(",") { "'$it'" }})) OR " +
+            "(r.store='play' AND r.track='production' AND (e.status='completed' OR e.status LIKE 'inProgress%' OR e.status LIKE 'halted%')) OR (r.store='direct' AND e.status LIKE 'published%'))"
         private val imports = listOf("commits", "releases", "purchases", "analytics", "sentry", "portraits", "reviews", "uptime", "ads", "website", "aso")
         /** RevenueCat subscription metrics per day: import field → column and type. */
         private val subscriptionColumns = linkedMapOf("mrr" to ("mrr" to "REAL"), "actives" to ("actives" to "INTEGER"), "activeTrials" to ("active_trials" to "INTEGER"),
@@ -748,10 +753,19 @@ class AppLog(private val db: Store, seedApps: Boolean = false) {
         return if (app == null) db.rows(sql) else db.rows(sql, app)
     }
 
-    fun releaseEvents(app: Long?, limit: Int): List<JsonObject> {
+    /**
+     * Store release events, newest first. With `live`, only the events that put a version in front of users: live on the
+     * App Store, a Google Play production rollout (started, halted or complete) or a published direct download. An app has
+     * few of those, so the limit reaches back to its first release.
+     */
+    /** The newest release events; a null `limit` returns them all. */
+    fun releaseEvents(app: Long?, limit: Int?, live: Boolean = false): List<JsonObject> {
+        val filter = listOfNotNull(if (app == null) null else "r.app_id=?", if (live) LIVE_EVENT else null).joinToString(" AND ").let { if (it.isEmpty()) "" else "WHERE $it" }
         val sql = "SELECT e.id, e.release_id releaseId, e.at, e.status, e.first, e.dated, e.baseline, r.app_id appId, r.platform, r.store, r.track, r.version, r.build, r.url, r.notes " +
-            "FROM app_release_events e JOIN app_releases r ON r.id=e.release_id ${if (app == null) "" else "WHERE r.app_id=?"} ORDER BY e.at DESC LIMIT ?"
-        return if (app == null) db.rows(sql, limit.coerceIn(1, 2000)) else db.rows(sql, app, limit.coerceIn(1, 2000))
+            "FROM app_release_events e JOIN app_releases r ON r.id=e.release_id $filter ORDER BY e.at DESC LIMIT ?"
+        // SQLite reads a LIMIT of -1 as no limit.
+        val n = limit?.coerceIn(1, 2000) ?: -1
+        return if (app == null) db.rows(sql, n) else db.rows(sql, app, n)
     }
 }
 
@@ -779,7 +793,13 @@ fun Route.appLogRoutes(log: AppLog, db: Store, screens: ChangeScreens? = null) {
     get("/api/customers/summary") { call.json(obj("apps" to log.customerSummary())) }
     get("/api/customers") { call.json(log.customers(call.app() ?: throw IllegalArgumentException("Choose an app."))) }
     get("/api/customer") { call.json(log.customer(call.app() ?: throw IllegalArgumentException("Choose an app."), call.request.queryParameters["id"].orEmpty())) }
-    get("/api/releases") { val app = call.app(); call.json(obj("releases" to log.releases(app), "events" to log.releaseEvents(app, call.request.queryParameters["limit"]?.toIntOrNull() ?: 600))) }
+    get("/api/releases") {
+        val app = call.app(); val live = call.request.queryParameters["live"] == "1"
+        // The live events alone are for the Analytics charts. They need each version's first one, so one app's list has no limit,
+        // and they do not need the store entries.
+        val limit = if (live && app != null) null else call.request.queryParameters["limit"]?.toIntOrNull() ?: 600
+        call.json(obj("releases" to if (live) emptyList() else log.releases(app), "events" to log.releaseEvents(app, limit, live)))
+    }
     post("/api/changes/{id}") {
         val input = call.input()
         // Members may only mark changes.

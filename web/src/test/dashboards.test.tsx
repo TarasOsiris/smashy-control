@@ -332,6 +332,16 @@ describe("release notes drafts", () => {
     expect(within(checklist).getByRole("link", { name: /Open App Store Connect/ })).toBeInTheDocument()
   })
 
+  it("opens the version a link asks for", async () => {
+    mockApi(routes())
+    await renderApp("#apps?app=captions-bro&tab=versions&platform=ios&version=1.11")
+    const card = await waitFor(() => { const c = document.querySelector("[data-version='ios-1.11']"); expect(c).not.toBeNull(); return c as HTMLElement })
+    expect(card).toHaveAttribute("data-target", "true")
+    expect(document.querySelectorAll("[data-target]")).toHaveLength(1)
+    // A keyboard user lands on the version: its heading takes the focus.
+    await waitFor(() => expect(document.activeElement).toBe(within(card).getByRole("heading", { name: "1.11" })))
+  })
+
   it("offers no drafts to members", async () => {
     mockApi(routes(member))
     await renderApp("#apps?app=captions-bro&tab=versions&platform=ios")

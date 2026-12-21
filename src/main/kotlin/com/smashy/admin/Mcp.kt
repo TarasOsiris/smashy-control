@@ -60,7 +60,6 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         private const val maxOutput = 200_000
         /** Minutes after which an import counts as late (the panel's staleImports). */
         private val importLimits = linkedMapOf("commits" to 30, "releases" to 45, "purchases" to 180, "analytics" to 180, "sentry" to 180, "portraits" to 180, "reviews" to 840, "uptime" to 15)
-        private val liveStatuses = setOf("READY_FOR_SALE", "READY_FOR_DISTRIBUTION")
         /** Store states of a version still on its way (the app log's IN_PROGRESS). */
         private val inProgress = setOf("WAITING_FOR_REVIEW", "IN_REVIEW", "PENDING_APPLE_RELEASE", "ACCEPTED", "PROCESSING_FOR_DISTRIBUTION", "PREPARE_FOR_SUBMISSION", "READY_FOR_REVIEW",
             "WAITING_FOR_EXPORT_COMPLIANCE", "PENDING_DEVELOPER_RELEASE", "inProgress", "draft", "halted")
@@ -519,10 +518,10 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
     private fun liveRelease(releases: List<JsonObject>, platform: String): JsonObject? {
         val mine = releases.filter { it.str("platform") == platform }.sortedByDescending { it.long("created") }
         return if (platform == "android") mine.firstOrNull { it.str("store") == "play" && it.str("track") == "production" }
-        else mine.firstOrNull { it.str("store") == "app_store" && it.str("status") in liveStatuses } ?: mine.firstOrNull { it.str("store") == "direct" && it.str("status") == "published" }
+        else mine.firstOrNull { it.str("store") == "app_store" && it.str("status") in AppLog.liveStatuses } ?: mine.firstOrNull { it.str("store") == "direct" && it.str("status") == "published" }
     }
     private fun production(e: JsonObject): Boolean { val word = e.str("status").substringBefore(' ')
-        return (e.str("store") == "app_store" && word in liveStatuses) || (e.str("store") == "play" && e.str("track") == "production" && word == "completed") || (e.str("store") == "direct" && word == "published") }
+        return (e.str("store") == "app_store" && word in AppLog.liveStatuses) || (e.str("store") == "play" && e.str("track") == "production" && word == "completed") || (e.str("store") == "direct" && word == "published") }
     /** When the live entry first reached its live status, and whether that date is approximate (first import, or no event at all). */
     private fun liveSince(live: JsonObject, app: Long): Pair<Long, Boolean> =
         log.releaseEvents(app, 2000).filter { it.long("releaseId") == live.long("id") && production(it) }.minByOrNull { it.long("at") }?.let { it.long("at") to (it.long("dated") != 1L) } ?: (live.long("created") to true)

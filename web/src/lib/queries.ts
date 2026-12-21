@@ -46,6 +46,15 @@ export function useAnalytics() {
   return useQuery({ queryKey: ["analytics"], refetchInterval: 300000, queryFn: () => api<Analytics>("/api/analytics") })
 }
 
+/**
+ * Every event that put one app's versions in front of users, back to its first release, newest first. The app log loads
+ * the newest events of all apps, which can miss the first live day of a version.
+ */
+export function useLiveReleaseEvents(app: number) {
+  // Releases change only with the store import, so a slow refresh is enough.
+  return useQuery({ queryKey: ["live-release-events", app], refetchInterval: 1800000, queryFn: async () => (await api<{ events: ReleaseEvent[] }>(`/api/releases?app=${app}&live=1`)).events })
+}
+
 /** An app's active people and paying customers per day, platform and source (owner and admins only); they change hourly. */
 export function useAudience(app: number) {
   return useQuery({ queryKey: ["audience", app], refetchInterval: 300000, queryFn: () => api<AudienceData>(`/api/audience?app=${app}`) })

@@ -59,6 +59,10 @@ export function isProduction(r: { store: string; track: string; status: string }
   const word = String(r.status || "").split(" ")[0]
   return (r.store === "app_store" && LIVE.has(word)) || (r.store === "play" && r.track === "production" && word === "completed") || (r.store === "direct" && word === "published")
 }
+/** A release event that put a version in front of users: production, or a Google Play production rollout that started (it reaches some users before it completes). */
+export function reachesUsers(e: { store: string; track: string; status: string }) {
+  return isProduction(e) || (e.store === "play" && e.track === "production" && ["inProgress", "halted"].includes(String(e.status || "").split(" ")[0]))
+}
 export function statusTone(status: string, release?: { store: string; track: string; status: string }): Tone {
   const word = String(status || "").split(" ")[0]
   if (LIVE.has(word) || word === "published" || (word === "completed" && release?.track === "production")) return "live"

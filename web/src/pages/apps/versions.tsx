@@ -1,9 +1,9 @@
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { api } from "@/lib/api"
 import { useToast } from "@/components/toaster"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { useParam } from "@/lib/router"
+import { setParams, useParam, useRoute } from "@/lib/router"
 import { ArrowDown, ArrowUp, Bug, Check, CheckCheck, ChevronDown, Circle, CircleCheck, CircleDollarSign, ExternalLink, Eye, EyeOff, FlaskConical, Globe, Layers, ListChecks, Package, Repeat, LoaderCircle, OctagonAlert, ShieldAlert, ShieldCheck, Sparkles, Star, TriangleAlert, UserPlus, Users, Wallet, type LucideIcon } from "lucide-react"
 import { PLATFORMS, splitGuide, STORES, statusLabel, statusTone, TRACKS, type App, type AppsData, type Release } from "@/lib/applog"
 import { average, money, number, plural, relative, time } from "@/lib/format"
@@ -128,15 +128,22 @@ function Checklist({ steps, app, v }: { steps: CheckStep[]; app: App; v: Version
   )
 }
 
-function VersionCard({ v, app, open, checklist }: { v: VersionInfo; app: App; open: boolean; checklist?: CheckStep[] }) {
+/** `target`: the version a link asked for (`version` in the address). Its card opens, gets a ring and scrolls into view, and its heading takes the focus. */
+function VersionCard({ v, app, open, checklist, target }: { v: VersionInfo; app: App; open: boolean; checklist?: CheckStep[]; target?: boolean }) {
   const [showChanges, setShowChanges] = useState(open)
   const marked = v.changes.filter((c) => c.marked).length, live = v.stage === "live"
+  const heading = useRef<HTMLHeadingElement>(null)
+  useEffect(() => {
+    if (!target) return
+    setShowChanges(true)
+    heading.current?.scrollIntoView?.({ block: "center" }); heading.current?.focus({ preventScroll: true })
+  }, [target])
   return (
-    <li data-version={`${v.platform}-${v.version}`} data-stage={v.stage} aria-current={live ? "true" : undefined}
-      className={cn("version-card relative rounded-lg border bg-card p-4", live && "border-emerald-500/50 bg-emerald-500/[0.06] shadow-sm ring-1 ring-emerald-500/30 dark:bg-emerald-400/[0.06]", v.stage === "older" && "opacity-75")}>
+    <li data-version={`${v.platform}-${v.version}`} data-stage={v.stage} aria-current={live ? "true" : undefined} data-target={target || undefined}
+      className={cn("version-card relative rounded-lg border bg-card p-4", live && "border-emerald-500/50 bg-emerald-500/[0.06] shadow-sm ring-1 ring-emerald-500/30 dark:bg-emerald-400/[0.06]", v.stage === "older" && "opacity-75", target && "ring-2 ring-ring")}>
       {live && <span aria-hidden className="absolute inset-y-3 left-0 w-1 rounded-r bg-emerald-500 dark:bg-emerald-400" />}
       <div className="flex flex-wrap items-center gap-2">
-        <h3 className={cn("font-semibold tabular-nums", live ? "text-lg" : "text-base")}>{v.version}</h3>
+        <h3 ref={heading} tabIndex={target ? -1 : undefined} className={cn("font-semibold tabular-nums outline-none", live ? "text-lg" : "text-base")}>{v.version}</h3>
         <PlatformChip platform={v.platform} />
         {live && v.liveRelease && (
           <span className="live-badge inline-flex items-center gap-1.5 rounded-full bg-emerald-700 px-2.5 py-0.5 text-xs font-semibold text-white dark:bg-emerald-400 dark:text-emerald-950">
@@ -206,18 +213,19 @@ function VersionCard({ v, app, open, checklist }: { v: VersionInfo; app: App; op
 /** Every version of the app per platform: where it stands in each store, what went into it and how it is doing. */
 export function VersionsTab({ app, data, analytics }: { app: App; data: AppsData; analytics?: Analytics }) {
   const platforms = app.platformKeys.filter((p) => data.releases.some((r) => r.appId === app.id && r.platform === p))
-  const [platform, setPlatform] = useParam<string>("platform", platforms[0] ?? app.platformKeys[0], platforms.length ? platforms : app.platformKeys)
-  const versions = versionsOf(data, app, platform, analytics)
+  const first = platforms[0] ?? app.platformKeys[0], [platform] = useParam<string>("platform", first, platforms.length ? platforms : app.platformKeys)
+  // The list shows the newest versions. If a link asks for an older version, the list goes back to that version.
+  const asked = useRoute().params.get("version"), versions = versionsOf(data, app, platform, analytics, 12, asked)
   // The newest version on its way gets the release checklist (or the newest one at all, before anything is live).
   const upcoming = versions.find((v) => v.stage === "next") ?? (versions[0]?.stage === "unreleased" ? versions[0] : undefined)
   return (
     <div className="versions-tab">
       {platforms.length > 1 && (
-        <ToggleGroup type="single" variant="outline" size="sm" value={platform} onValueChange={(v) => v && setPlatform(v)} aria-label="Platform" className="mb-3">
+        <ToggleGroup type="single" variant="outline" size="sm" value={platform} onValueChange={(v) => v && setParams({ platform: v === first ? null : v, version: null })} aria-label="Platform" className="mb-3">
           {platforms.map((p) => <ToggleGroupItem key={p} value={p}><PlatformIcon platform={p} />{PLATFORMS[p] ?? p}</ToggleGroupItem>)}
         </ToggleGroup>
       )}
-      {versions.length ? <ul className="grid gap-3">{versions.map((v, i) => <VersionCard key={`${v.platform}-${v.version}`} v={v} app={app} open={i === 0 || v.stage === "live"} checklist={v === upcoming ? releaseChecklist(data, app, v) : undefined} />)}</ul> : (
+      {versions.length ? <ul className="grid gap-3">{versions.map((v, i) => <VersionCard key={`${v.platform}-${v.version}`} v={v} app={app} open={i === 0 || v.stage === "live"} checklist={v === upcoming ? releaseChecklist(data, app, v) : undefined} target={v.version === asked} />)}</ul> : (
         <Empty className="border"><EmptyHeader><EmptyTitle>No versions yet</EmptyTitle>
           <EmptyDescription>Versions appear once the store import finds builds: add the App Store ID, Google Play package or appcast in the app’s settings.</EmptyDescription></EmptyHeader></Empty>
       )}

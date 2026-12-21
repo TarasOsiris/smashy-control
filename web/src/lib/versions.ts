@@ -47,7 +47,8 @@ export function abandoned(entries: Release[], events: Pick<ReleaseEvent, "releas
 }
 
 /** A platform's versions, newest first, from the store imports. */
-export function versionsOf(data: AppsData, app: App, platform: string, analytics?: Analytics, limit = 12): VersionInfo[] {
+/** The newest `limit` versions, or more to reach back to the version `until` when it is older. */
+export function versionsOf(data: AppsData, app: App, platform: string, analytics?: Analytics, limit = 12, until?: string | null): VersionInfo[] {
   const groups = new Map<string, Release[]>()
   for (const r of data.releases) {
     if (r.appId !== app.id || r.platform !== platform) continue
@@ -62,7 +63,7 @@ export function versionsOf(data: AppsData, app: App, platform: string, analytics
   const order = [...real, ...numeric.filter(left)]
   const first = (v: string) => Math.min(...groups.get(v)!.map((r) => r.created))
   const changes = data.changes.filter((c) => c.appId === app.id && touches(c, platform))
-  return order.slice(0, limit).map((v) => {
+  return order.slice(0, Math.max(limit, until ? order.indexOf(until) + 1 : 0)).map((v) => {
     // The version before is the next lower real one, so a left-behind version never shapes another's commit window
     // (and gets none itself: its neighbours by number came long after it).
     const previous = left(v) ? null : real.find((x) => compareVersions(x, v) < 0) ?? null, start = first(v)
