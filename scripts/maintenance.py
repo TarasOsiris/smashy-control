@@ -379,7 +379,7 @@ def icons(state,now=None,container_cli=None):
   except (urllib.error.URLError,ValueError,KeyError,OSError,subprocess.CalledProcessError):failed.append(str(app.get('id')))
  state['icons_at']=now
  if failed:raise RuntimeError('Icon refresh failed for apps '+', '.join(failed))
-REVIEWS_EVERY=6*3600
+REVIEWS_EVERY=3*3600
 # Ratings are per storefront; these are where the apps' ratings and reviews come from.
 RATING_STOREFRONTS=('us','ua','gb','de')
 REVIEW_PAGES=5
@@ -448,7 +448,7 @@ def app_store_ratings(asc,day):
                  'versionRating':float(r.get('averageUserRatingForCurrentVersion') or 0) if current else None,'versionCount':current})
  return items
 def reviews(state,now=None):
- """Import App Store and Google Play reviews and App Store rating snapshots every 6 hours for every app with store IDs. Ratings come from the public lookup; reviews need stores.json."""
+ """Import App Store and Google Play reviews and App Store rating snapshots every 3 hours for every app with store IDs. Ratings come from the public lookup; reviews need stores.json."""
  now=time.time() if now is None else now
  if now-state.get('reviews_at',0)<REVIEWS_EVERY:return
  state['reviews_at']=now

@@ -34,7 +34,7 @@ class Alerts(private val db: Store, private val log: AppLog, private val notifie
         private const val PER_RUN = 10
         /** How long each host import may stay away before it counts as stopped, as the Apps page warns (`staleImports` in web/src/lib/applog.ts). */
         // ASO reports are weekly: the hourly check brings nothing until Pumf has a new report, so they are late after 9 days.
-        val importLimits = linkedMapOf("commits" to 30L, "releases" to 45L, "purchases" to 180L, "analytics" to 180L, "sentry" to 180L, "portraits" to 180L, "reviews" to 840L, "uptime" to 30L, "ads" to 840L, "website" to 180L, "aso" to 12_960L).mapValues { it.value * 60_000 }
+        val importLimits = linkedMapOf("commits" to 30L, "releases" to 45L, "purchases" to 180L, "analytics" to 180L, "sentry" to 180L, "portraits" to 180L, "reviews" to 420L, "uptime" to 30L, "ads" to 840L, "website" to 180L, "aso" to 12_960L).mapValues { it.value * 60_000 }
         /** Imports that run only when their account is set up: one that never arrived is not late. */
         val optionalImports = setOf("ads", "website", "aso")
         /** Whether an import is late. Only an optional import that never arrived has no time, and that one is not late. */

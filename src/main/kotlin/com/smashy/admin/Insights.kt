@@ -136,6 +136,7 @@ class Insights(private val db: Store) {
 
     /**
      * Reviews of the last 180 days, newest first, and App Store rating snapshots of those days per platform and storefront.
+     * `totals` counts all stored reviews per app and store, also those before the 180 days, for the growth chart.
      * `summary` combines each app's storefronts on the latest day per platform: counts add up and averages are weighted by them.
      */
     fun reviews(app: Long?): JsonObject {
@@ -157,7 +158,8 @@ class Insights(private val db: Store) {
                 "version" to today.maxByOrNull { it.long("versionCount") }?.str("version").orEmpty(), "versionCount" to own, "versionRating" to if (own > 0) weighted("versionRating", "versionCount") else null,
                 "countries" to today.map { it.str("country") })
         }
-        return obj("reviews" to reviews, "ratings" to ratings, "summary" to summary)
+        val all = "SELECT app_id appId, store, COUNT(*) count FROM app_reviews ${if (app == null) "" else "WHERE app_id=?"} GROUP BY app_id, store"
+        return obj("reviews" to reviews, "ratings" to ratings, "summary" to summary, "totals" to if (app == null) db.rows(all) else db.rows(all, app))
     }
 
     /**

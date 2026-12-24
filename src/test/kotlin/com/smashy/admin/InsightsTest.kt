@@ -60,6 +60,9 @@ class InsightsTest {
             insights.importReviews(obj("app" to app, "reviews" to listOf(review("app_store", apple.str("id"), now, 5))))
             assertEquals("mac", insights.review(app, "app_store:${apple.str("id")}")!!.str("platform"))
             assertEquals(1, db.rows("SELECT * FROM app_reviews WHERE review_id='old'").size)
+            // The totals also count the reviews before the 180 days.
+            assertEquals(mapOf("app_store" to 1L, "play" to 2L), data.list("totals").associate { it.str("store") to it.long("count") })
+            assertEquals(0, insights.reviews(app + 1000).list("totals").size); assertEquals(2, insights.reviews(null).list("totals").size)
             val ratings = data["ratings"]!!.jsonArray.map { it.jsonObject }
             assertEquals(3, ratings.size)
             assertEquals(JsonNull, ratings.first { it.str("platform") == "mac" }["rating"])

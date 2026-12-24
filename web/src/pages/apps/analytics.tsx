@@ -124,7 +124,7 @@ function DailyBars({ bars, max, tick, title, releases, app, readout, describe, z
 }
 
 /** A line of the readout: a series' color, its figure and its name. */
-const ReadoutLine = ({ color, value, label }: { color: string; value: string; label: string }) => (
+export const ReadoutLine = ({ color, value, label }: { color: string; value: string; label: string }) => (
   <div className="mt-0.5 flex items-center gap-1.5"><span className={cn("h-0.5 w-3 shrink-0 rounded-full", color)} /><b className="font-semibold tabular-nums">{value}</b><span className="text-muted-foreground">{label}</span></div>
 )
 
@@ -132,7 +132,7 @@ type LegendItem = { key: string; label: string; color: string; value: string; no
 type DayTable = { head: string[]; rows: { day: string; cells: string[] }[] }
 
 /** A chart card: the title and the main figure, a control, the legend, the chart and the daily figures. */
-function ChartCard({ title, icon: Icon, description, figure, control, legend, legendLabel, table, wide, children }: {
+export function ChartCard({ title, icon: Icon, description, figure, control, legend, legendLabel, table, wide, children }: {
   title: string; icon: LucideIcon; description: ReactNode; figure: ReactNode; control?: ReactNode; legend: LegendItem[]; legendLabel: string; table: DayTable; wide?: boolean; children: ReactNode
 }) {
   return (
@@ -170,7 +170,7 @@ function ChartCard({ title, icon: Icon, description, figure, control, legend, le
 }
 
 /** The main figure of a card and its change from the period before. */
-const Figure = ({ value, note, change, extra }: { value: string; note: string; change?: ReactNode; extra?: ReactNode }) => (
+export const Figure = ({ value, note, change, extra }: { value: string; note: string; change?: ReactNode; extra?: ReactNode }) => (
   <>
     <p><b className="audience-average text-xl font-semibold">{value}</b> <span className="text-xs text-muted-foreground">{note}</span></p>
     {change && <p className="flex flex-wrap items-center gap-x-1 text-xs text-muted-foreground sm:justify-end">{change}</p>}

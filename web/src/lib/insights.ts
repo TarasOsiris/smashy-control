@@ -3,7 +3,34 @@ import { utcDay } from "./customers"
 export type Review = { appId: number; store: "app_store" | "play"; platform?: string; id: string; at: number; rating: number; title: string; body: string; territory: string; language: string; version: string; responded: boolean }
 /** The latest rating of an app on a platform, storefronts combined (counts add up, averages weighted by them). */
 export type RatingSummary = { appId: number; platform: string; day: string; count: number; rating: number | null; version: string; versionCount: number; versionRating: number | null; countries: string[] }
-export type ReviewsData = { reviews: Review[]; ratings: unknown[]; summary: RatingSummary[] }
+/** The all-time number of star ratings of an app on one day, platform and storefront. */
+export type RatingSnapshot = { appId: number; platform: string; country: string; day: string; count: number }
+/** `reviews` and `ratings` cover 180 days; `totals` counts all the reviews that the panel has, the older ones too. */
+export type ReviewsData = { reviews: Review[]; ratings: RatingSnapshot[]; summary: RatingSummary[]; totals?: { appId: number; store: Review["store"]; count: number }[] }
+
+/** One UTC day: all written reviews up to its end, those written on it, and all star ratings (null before the first snapshot). */
+export type GrowthDay = { day: string; reviews: number; added: number; ratings: number | null }
+/**
+ * How the number of an app's written reviews and star ratings grew in one store over the last `count` days, oldest first.
+ * The import reads the ratings of each storefront once or more a day. A day without a snapshot keeps the last count. A storefront
+ * that the import added later counts with its first number before that, so that its old ratings do not look like growth.
+ */
+export function reviewGrowth(data: ReviewsData, appId: number, store: Review["store"], count: number, now = Date.now()) {
+  const list = Array.from({ length: count + 1 }, (_, i) => utcDay(now - (count - i) * 86400000)), first = list[1]
+  const added = new Map<string, number>(), own = data.reviews.filter((r) => r.appId === appId && r.store === store && utcDay(r.at) >= first)
+  for (const r of own) added.set(utcDay(r.at), (added.get(utcDay(r.at)) ?? 0) + 1)
+  const listed = data.reviews.filter((r) => r.appId === appId && r.store === store).length
+  const before = Math.max(0, (data.totals?.find((t) => t.appId === appId && t.store === store)?.count ?? listed) - own.length)
+  const fronts = new Map<string, RatingSnapshot[]>()
+  if (store === "app_store") for (const r of data.ratings) if (r.appId === appId) { const key = `${r.platform}|${r.country}`, rows = fronts.get(key); if (rows) rows.push(r); else fronts.set(key, [r]) }
+  const storefronts = [...fronts.values()].map((rows) => rows.sort((a, b) => a.day.localeCompare(b.day)))
+  const ratingsSince = storefronts.length ? storefronts.map((rows) => rows[0].day).sort()[0] : null
+  const ratingsOn = (day: string) => ratingsSince === null || day < ratingsSince ? null : storefronts.reduce((n, rows) => n + (rows.findLast((r) => r.day <= day) ?? rows[0]).count, 0)
+  let reviews = before
+  const days: GrowthDay[] = list.slice(1).map((day) => { const n = added.get(day) ?? 0; reviews += n; return { day, reviews, added: n, ratings: ratingsOn(day) } })
+  const start = ratingsOn(list[0]) ?? days.find((d) => d.ratings !== null)?.ratings ?? 0
+  return { days, newReviews: own.length, newRatings: (days[days.length - 1].ratings ?? start) - start, ratingsSince }
+}
 
 export type AdTotals = { spend: number; currency: string; impressions: number; taps: number; installs: number; totalInstalls: number; customers: number; trials: number; paying: number; revenue: number; costPerTrial: number | null; costPerPaying: number | null
   /** Spend and installs of the same number of days before, when the import covers all of them. */

@@ -1072,7 +1072,7 @@ class ReviewImportTest(unittest.TestCase):
                 self.play_tokens=play.call_count
         return sent
 
-    def test_reviews_and_ratings_are_imported_every_six_hours_without_reviewer_names(self):
+    def test_reviews_and_ratings_are_imported_every_three_hours_without_reviewer_names(self):
         state={}
         sent=self.run_import(state,now=1794550000)
         self.assertEqual(len(sent),1);s=sent[0]
@@ -1088,9 +1088,9 @@ class ReviewImportTest(unittest.TestCase):
         self.assertEqual(s['ratings'],[{'platform':'ios','country':'us','day':'2026-11-13','rating':4.5,'count':10,'version':'1.11','versionRating':4.0,'versionCount':2},
                                        {'platform':'ios','country':'ua','day':'2026-11-13','rating':None,'count':0,'version':'1.11','versionRating':None,'versionCount':0}])
         self.assertEqual(self.play_tokens,1)
-        # Within six hours nothing runs.
-        self.assertEqual(self.run_import(state,now=1794550000+6*3600-10),[]);self.assertEqual(self.urls,[])
-        self.assertEqual(len(self.run_import(state,now=1794550000+6*3600)),1)
+        # Within three hours nothing runs.
+        self.assertEqual(self.run_import(state,now=1794550000+3*3600-10),[]);self.assertEqual(self.urls,[])
+        self.assertEqual(len(self.run_import(state,now=1794550000+3*3600)),1)
 
     def test_version_lookup_failure_keeps_reviews_without_guessing_platform(self):
         working=self.http_json

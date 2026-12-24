@@ -4,9 +4,10 @@ import userEvent from "@testing-library/user-event"
 import type { App, AppsData, Change, Release } from "@/lib/applog"
 import { atRisk, monthlyValue, type Customer } from "@/lib/customers"
 import type { Analytics } from "@/lib/health"
+import { reviewGrowth, type ReviewsData } from "@/lib/insights"
 import { appKpis, buildLabel, byBuild, productionCut, testingQueue, versionsOf } from "@/lib/versions"
 import { mockApi, renderApp } from "./harness"
-import { member, purchasesToYesterday, routes } from "./fixtures"
+import { apps, member, purchasesToYesterday, routes } from "./fixtures"
 
 const D = 86400000, now = Date.now()
 const app = { id: 1, slug: "captions-bro", name: "Captions Bro", platformKeys: ["ios", "android"] } as App
@@ -189,6 +190,46 @@ describe("reviews, ads, uptime and conversion", () => {
     shown = [...document.querySelectorAll(".review-item")].map((r) => r.textContent)
     // Google Play gives a language, not a country.
     expect(shown).toHaveLength(1); expect(shown[0]).toMatch(/★★☆☆☆.*Body c.*Android.*German.*Version 0\.1\.18/)
+  })
+
+  it("counts how written reviews and star ratings grew", () => {
+    const at = Date.parse("2026-12-24T10:00:00Z"), ago = (n: number) => at - n * D, day = (n: number) => new Date(ago(n)).toISOString().slice(0, 10)
+    const rating = (n: number, country: string, count: number, platform = "ios") => ({ appId: 1, platform, country, day: day(n), count })
+    const data = { summary: [], totals: [{ appId: 1, store: "app_store", count: 12 }], reviews: [review("a", 5, { at: ago(1) }), review("b", 4, { at: ago(1) }), review("c", 4, { at: ago(20) }), review("d", 4, { at: ago(1), store: "play" }), review("e", 4, { at: ago(1), appId: 2 })],
+      // The UK is read from day 2 on: its 5 old ratings are not growth. Day 1 has no US snapshot.
+      ratings: [rating(6, "us", 10), rating(3, "us", 12), rating(2, "us", 12), rating(0, "us", 13), rating(2, "gb", 5), rating(0, "gb", 5), rating(4, "us", 1, "mac")] } as unknown as ReviewsData
+    const g = reviewGrowth(data, 1, "app_store", 5, at)
+    expect(g.days.map((d) => [d.day, d.reviews, d.added, d.ratings])).toEqual([[day(4), 10, 0, 16], [day(3), 10, 0, 18], [day(2), 10, 0, 18], [day(1), 12, 2, 18], [day(0), 12, 0, 19]])
+    expect([g.newReviews, g.newRatings, g.ratingsSince]).toEqual([2, 3, day(6)])
+    // Before the first snapshot the ratings are not known, and growth counts from that snapshot.
+    const long = reviewGrowth(data, 1, "app_store", 30, at)
+    expect(long.days[22].ratings).toBeNull(); expect(long.days[23].ratings).toBe(16)
+    expect([long.newReviews, long.newRatings, long.days[0].reviews]).toEqual([3, 3, 9])
+    // Google Play has no ratings. Without totals, the listed reviews count.
+    const play = reviewGrowth(data, 1, "play", 30, at)
+    expect([play.newReviews, play.newRatings, play.days.at(-1)!.reviews, play.days.at(-1)!.ratings]).toEqual([1, 0, 1, null])
+  })
+
+  it("charts the review growth of one store and shows when the stores were checked", async () => {
+    const utc = (n: number) => new Date(Date.now() - n * D).toISOString().slice(0, 10)
+    const data = { ...reviews, totals: [{ appId: 1, store: "app_store", count: 9 }, { appId: 1, store: "play", count: 1 }], ratings: [{ appId: 1, platform: "ios", country: "us", day: utc(10), count: 100 }, { appId: 1, platform: "ios", country: "us", day: utc(0), count: 120 }] }
+    const base = routes()
+    mockApi((path) => path.startsWith("/api/reviews") ? data : path === "/api/apps" ? { ...apps(), imports: { reviews: Date.now() - 2 * 3600000 } } : base(path))
+    await renderApp("#apps?app=captions-bro&tab=reviews")
+    const user = userEvent.setup()
+    const card = await screen.findByRole("region", { name: "Review growth" })
+    expect(card).toHaveTextContent(/\+3 written reviews in 90 days.*\+20 star ratings since.*Written reviews 9.*Star ratings 120/)
+    expect(screen.getByText("Stores checked 2h ago · every 3 hours")).toBeInTheDocument()
+    const chart = within(card).getByRole("group", { name: /Review growth, last 90 days/ })
+    chart.focus()
+    await user.keyboard("{ArrowLeft}")
+    expect(card.querySelector(".chart-readout")).toHaveTextContent(/9written reviews \(3 new\)100star ratings/)
+    await user.click(within(card).getByRole("radio", { name: "30 days" }))
+    expect(location.hash).toContain("range=30")
+    await user.click(screen.getByRole("radio", { name: /Google Play: 1 review/ }))
+    const play = screen.getByRole("region", { name: "Review growth" })
+    expect(play).toHaveTextContent(/\+1 written review in 30 days1 in total/)
+    expect(play).not.toHaveTextContent("Star ratings")
   })
 
   it("shows Apple Ads in its own tab: totals against the period before, campaigns with status and budget, and their keywords", async () => {
