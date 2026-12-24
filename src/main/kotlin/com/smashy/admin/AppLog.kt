@@ -18,8 +18,10 @@ import kotlinx.serialization.json.*
  */
 class AppLog(private val db: Store, seedApps: Boolean = false) {
     companion object {
-        /** The customers an app's lists read: biggest spenders first, at most 5,000 (the Customers tab and the overview count the same ones). */
-        private const val CUSTOMER_ORDER = "ORDER BY spent DESC, customer LIMIT 5000"
+        /** The most customers one app can have; the host import (PORTRAIT_LIMIT in maintenance.py) stops at the same number. */
+        private const val PORTRAIT_LIMIT = 20_000
+        /** The customers an app's lists read: biggest spenders first, as many as an import accepts (the Customers tab and the overview count the same ones). */
+        private const val CUSTOMER_ORDER = "ORDER BY spent DESC, customer LIMIT $PORTRAIT_LIMIT"
         /**
          * Customers in brief: paying, renewing, in a trial, and at risk with the monthly revenue at stake (USD, cents),
          * by why (a failing payment the store retries, renewal turned off, a cancelled trial), biggest first.
@@ -28,14 +30,12 @@ class AppLog(private val db: Store, seedApps: Boolean = false) {
             val risks = all.mapNotNull(Portrait::risk)
             val reasons = risks.groupBy { it.first }.map { (why, list) -> obj("reason" to why, "customers" to list.size, "monthly" to money(list.sumOf { it.third })) }.sortedByDescending { it.long("customers") }
             return obj("customers" to all.size, "paying" to all.count(Portrait::paying), "subscribedNow" to all.count(Portrait::renewing),
-                "inTrial" to all.count { it.str("status") == "trialing" }, "atRisk" to risks.size, "atRiskMonthly" to money(risks.sumOf { it.third }), "riskReasons" to reasons)
+                "inTrial" to all.count(Portrait::inTrial), "atRisk" to risks.size, "atRiskMonthly" to money(risks.sumOf { it.third }), "riskReasons" to reasons)
         }
         /** Device platforms an app can list, and the log platform each belongs to. */
         val devices = linkedMapOf("iPhone" to "ios", "iPad" to "ios", "Watch" to "ios", "Mac" to "mac", "Android" to "android", "Windows" to "windows", "Linux" to "linux", "Web" to "web")
         val platformKeys = listOf("ios", "mac", "android", "windows", "linux", "web")
         val stores = setOf("app_store", "testflight", "play", "direct")
-        /** The most customers one app can have; the host import (PORTRAIT_LIMIT in maintenance.py) stops at the same number. */
-        private const val PORTRAIT_LIMIT = 20_000
         /** Customer events from RevenueCat: what happened to one subscriber or buyer. */
         val customerKinds = setOf("trial", "new", "conversion", "renewal", "purchase", "cancel", "trial_cancel", "resume", "billing", "expire", "trial_end", "refund", "family_share", "family_end")
         /** Where an active person came from, as the host classifies them. */
@@ -49,6 +49,8 @@ class AppLog(private val db: Store, seedApps: Boolean = false) {
         /** A release event that put a version in front of users, as an SQL condition on events `e` of releases `r` (web: `reachesUsers`). */
         private val LIVE_EVENT = "((r.store='app_store' AND e.status IN (${liveStatuses.joinToString(",") { "'$it'" }})) OR " +
             "(r.store='play' AND r.track='production' AND (e.status='completed' OR e.status LIKE 'inProgress%' OR e.status LIKE 'halted%')) OR (r.store='direct' AND e.status LIKE 'published%'))"
+        /** Where each optional import (`Alerts.optionalImports`) keeps its data. */
+        private val optionalTables = mapOf("ads" to listOf("app_ads", "app_ad_state"), "website" to listOf("app_website", "site_website"), "aso" to listOf("app_aso"))
         private val imports = listOf("commits", "releases", "purchases", "analytics", "sentry", "portraits", "reviews", "uptime", "ads", "website", "aso")
         /** RevenueCat subscription metrics per day: import field → column and type. */
         private val subscriptionColumns = linkedMapOf("mrr" to ("mrr" to "REAL"), "actives" to ("actives" to "INTEGER"), "activeTrials" to ("active_trials" to "INTEGER"),
@@ -199,7 +201,13 @@ class AppLog(private val db: Store, seedApps: Boolean = false) {
         // Testing statuses became plain marks: only "passed" (now "marked") carries over.
         if (db.setting("app_marks") != "1") { db.execute("UPDATE app_changes SET testing='none' WHERE testing<>'passed'"); db.setting("app_marks", "1") }
         // Import freshness starts counting from the first start of this version, so a timer that never runs is noticed.
-        imports.forEach { if (db.setting("import_${it}_at") == null) db.setting("import_${it}_at", System.currentTimeMillis().toString()) }
+        // An optional import has no time until it arrives. Earlier versions gave it one at the first start, so one without data goes back to none, once.
+        if (db.setting("optional_imports_reset") == null) {
+            fun empty(table: String) = db.rows("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", table).isEmpty() || db.rows("SELECT 1 FROM $table LIMIT 1").isEmpty()
+            optionalTables.filterValues { it.all(::empty) }.keys.forEach { db.setting("import_${it}_at", "0") }
+            db.setting("optional_imports_reset", "1")
+        }
+        imports.filter { it !in Alerts.optionalImports }.forEach { if (db.setting("import_${it}_at") == null) db.setting("import_${it}_at", System.currentTimeMillis().toString()) }
         // Screenshot Bro also ships outside the Mac App Store; its Sparkle appcast lists those releases.
         if (db.setting("appcast_seeded") == null) { db.execute("UPDATE apps SET appcast='https://screenshotbro.app/appcast.xml' WHERE slug='screenshot-bro' AND appcast=''"); db.setting("appcast_seeded", "1") }
         // Seed once: deleting a seeded app must not bring it back on the next start.
@@ -211,9 +219,26 @@ class AppLog(private val db: Store, seedApps: Boolean = false) {
         if (db.setting("sentry_seeded") == null) { sentrySeeds.forEach { (slug, projects) -> db.execute("UPDATE apps SET sentry=? WHERE slug=? AND sentry=''", projects, slug) }; db.setting("sentry_seeded", "1") }
     }
 
-    private fun stamp(kind: String) = db.setting("import_${kind}_at", System.currentTimeMillis().toString())
-    /** When each host import last reached the panel, so the page can warn when one stops. */
-    fun importTimes(): JsonObject = buildJsonObject { imports.forEach { put(it, db.setting("import_${it}_at")?.toLongOrNull() ?: 0L) } }
+    /** Remembers that an import arrived; with an app, also when that app's own part did. */
+    private fun stamp(kind: String, app: Long? = null) {
+        val now = System.currentTimeMillis().toString()
+        db.setting("import_${kind}_at", now); if (app != null) db.setting("import_${kind}_at_$app", now)
+    }
+    /** One app's part of an import, and when it last arrived. */
+    data class AppImport(val app: Long, val name: String, val at: Long)
+    /**
+     * When each app's part of an import last arrived. One app can fail while the others arrive, which the time of the whole
+     * import hides. An app silent for two weeks no longer counts: its key or its project was removed on purpose.
+     */
+    fun appImports(kind: String): List<AppImport> = db.rows("SELECT a.id, a.name, CAST(s.value AS INTEGER) at FROM apps a JOIN settings s ON s.key='import_' || ? || '_at_' || a.id", kind)
+        .map { AppImport(it.long("id"), it.str("name"), it.long("at")) }.filter { it.at > System.currentTimeMillis() - 14 * 86_400_000L }
+    /** When any part of an import last arrived. */
+    fun importTime(kind: String) = db.setting("import_${kind}_at")?.toLongOrNull() ?: 0L
+    /** When each host import last reached the panel, so the page can warn when one stops: the oldest app's time, or that of one app. */
+    fun importTimes(app: Long? = null): JsonObject = buildJsonObject { imports.forEach { kind ->
+        val all = importTime(kind)
+        put(kind, appImports(kind).filter { app == null || it.app == app }.minOfOrNull { it.at }?.coerceAtMost(all) ?: all)
+    } }
 
     private fun list(value: JsonElement?): List<String> = (value as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim() }?.filter { it.isNotEmpty() }.orEmpty()
     private fun url(value: String, label: String): String {
@@ -385,7 +410,7 @@ class AppLog(private val db: Store, seedApps: Boolean = false) {
         }
         val metrics = subscriptionColumns.entries.toList()
         val now = System.currentTimeMillis()
-        stamp("purchases")
+        stamp("purchases", appId)
         return db.atomic {
             days.sumOf { d ->
                 val date = d.str("day"); require(day.matches(date)) { "Invalid day." }
@@ -454,11 +479,12 @@ class AppLog(private val db: Store, seedApps: Boolean = false) {
      * estimated from consecutive days' "set to cancel" snapshots: the change in that count plus the subscriptions that expired.
      * `mrr`, `actives` (active paid subscriptions) and `activeTrials` are that day's snapshot, so a period takes its last day's
      * value rather than a sum; `trialConversions` and `completedTrials` count the trials that started that day; null when not imported.
+     * `since` leaves out the days before it.
      */
-    fun purchases(app: Long?): List<JsonObject> {
+    fun purchases(app: Long?, since: String = ""): List<JsonObject> {
         val sql = "SELECT app_id appId, day, currency, revenue, transactions, subscriptions, trials, refunds, expired, set_to_cancel setToCancel, incomplete, " +
-            "mrr, actives, active_trials activeTrials, trial_conversions trialConversions, completed_trials completedTrials, new_customers newCustomers FROM app_purchases ${if (app == null) "" else "WHERE app_id=?"} ORDER BY app_id, day LIMIT 5000"
-        val rows = if (app == null) db.rows(sql) else db.rows(sql, app)
+            "mrr, actives, active_trials activeTrials, trial_conversions trialConversions, completed_trials completedTrials, new_customers newCustomers FROM app_purchases WHERE day>=? ${if (app == null) "" else "AND app_id=?"} ORDER BY app_id, day"
+        val rows = if (app == null) db.rows(sql, since) else db.rows(sql, since, app)
         val previous = mutableMapOf<Long, JsonObject>()
         return rows.map { row ->
             val before = previous[row.long("appId")]; previous[row.long("appId")] = row
@@ -530,7 +556,7 @@ class AppLog(private val db: Store, seedApps: Boolean = false) {
         require(versions.size <= 2000 && days.size <= 50_000) { "Too many rows in one import." }
         fun count(o: JsonObject, key: String) = ((o[key] as? JsonPrimitive)?.longOrNull ?: 0L).also { require(it in 0..1_000_000_000) { "Invalid $key." } }
         val now = System.currentTimeMillis()
-        stamp("analytics")
+        stamp("analytics", appId)
         return db.atomic {
             db.execute("UPDATE apps SET posthog_project=? WHERE id=?", project, appId)
             var rows = 0
@@ -687,7 +713,7 @@ class AppLog(private val db: Store, seedApps: Boolean = false) {
             .mapValues { (_, v) -> JsonPrimitive(((v as? JsonPrimitive)?.longOrNull ?: 0L).coerceIn(0, 999_999_999_999)) }
         fun blob(c: JsonObject, key: String, max: Int): String? = (c[key] as? JsonObject)?.toString()?.also { require(it.length <= max) { "The $key part of a customer is too large." } }
         val now = System.currentTimeMillis()
-        stamp("portraits")
+        stamp("portraits", appId)
         return db.atomic {
             if ("all" in value) db.rows("SELECT customer FROM app_customers WHERE app_id=?", appId).map { it.str("customer") }.filter { it !in all }
                 .forEach { db.execute("DELETE FROM app_customers WHERE app_id=? AND customer=?", appId, it) }
@@ -739,7 +765,7 @@ class AppLog(private val db: Store, seedApps: Boolean = false) {
         val upcoming = rows.flatMap { c -> c.child("revenuecat")?.list("subscriptions").orEmpty().mapNotNull { p ->
             val at = Portrait.ends(p)
             if (!Portrait.access(p) || at <= now || at >= now + 9 * 86_400_000L || p.str("ownership") == "family_shared" ||
-                (p.str("autoRenew") == "will_not_renew" && !Portrait.grant(p))) return@mapNotNull null
+                (p.str("autoRenew") == "will_not_renew" && !Portrait.free(p))) return@mapNotNull null
             val charge = !Portrait.grant(p) &&
                 p.str("autoRenew") == "will_renew" && p.str("status") in setOf("active", "trialing")
             val lastCharge = if (charge && p.str("status") != "trialing") paid[Triple(c.str("id"), p.str("product"), p.str("store"))]
@@ -749,7 +775,7 @@ class AppLog(private val db: Store, seedApps: Boolean = false) {
             val regionalPrice = regionalPrices[listOf(p.str("product"), p.str("store"), p.str("period"), country)]?.firstOrNull()?.num("usd")
             val amount = if (charge) lastCharge ?: catalogPrice ?: regionalPrice ?: Portrait.otherStorePrice(p) else null
             obj("customer" to c.str("id"), "at" to at, "kind" to if (charge) "charge" else "expiration",
-                "trial" to (p.str("status") == "trialing"), "product" to p.str("product"), "store" to p.str("store"),
+                "trial" to (p.str("status") == "trialing" && !Portrait.free(p)), "product" to p.str("product"), "store" to p.str("store"),
                 "country" to country,
                 "amountUsd" to amount, "priceSource" to when { amount == null -> ""; lastCharge != null -> "last_charge"; catalogPrice != null -> "product_price"; regionalPrice != null -> "regional_charge"; else -> "other_store" })
         } }.sortedBy { it.long("at") }
@@ -801,7 +827,7 @@ fun Route.appLogRoutes(log: AppLog, db: Store, screens: ChangeScreens? = null) {
         call.response.header(HttpHeaders.CacheControl, "private, max-age=31536000, immutable")
         call.respondBytes(java.nio.file.Files.readAllBytes(file), ContentType.Image.JPEG)
     }
-    get("/api/purchases") { val app = call.app(); call.json(obj("purchases" to log.purchases(app), "customers" to log.customerEvents(app), "renewals" to log.renewals(app))) }
+    get("/api/purchases") { val app = call.app(); call.json(obj("purchases" to log.purchases(app, today().minusDays(180).toString()), "customers" to log.customerEvents(app), "renewals" to log.renewals(app))) }
     get("/api/analytics") { call.json(log.analytics(call.app())) }
     // Owner only: members are not allowed these routes.
     get("/api/audience") { call.json(log.audience(call.app() ?: throw IllegalArgumentException("Choose an app."))) }

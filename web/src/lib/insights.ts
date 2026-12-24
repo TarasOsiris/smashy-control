@@ -1,12 +1,16 @@
 /** Store reviews and ratings, Apple Ads spend and uptime checks, as the host imports them (see README "App log imports"). */
+import { utcDay } from "./customers"
 export type Review = { appId: number; store: "app_store" | "play"; platform?: string; id: string; at: number; rating: number; title: string; body: string; territory: string; language: string; version: string; responded: boolean }
 /** The latest rating of an app on a platform, storefronts combined (counts add up, averages weighted by them). */
 export type RatingSummary = { appId: number; platform: string; day: string; count: number; rating: number | null; version: string; versionCount: number; versionRating: number | null; countries: string[] }
 export type ReviewsData = { reviews: Review[]; ratings: unknown[]; summary: RatingSummary[] }
 
 export type AdTotals = { spend: number; currency: string; impressions: number; taps: number; installs: number; totalInstalls: number; customers: number; trials: number; paying: number; revenue: number; costPerTrial: number | null; costPerPaying: number | null
-  /** Spend and installs of the same number of days before the window, when the import covers all of them. */
-  previous?: { spend: number; installs: number } | null }
+  /** Spend and installs of the same number of days before, when the import covers all of them. */
+  previous?: AdComparison | null }
+type AdSums = { spend: number; installs: number }
+/** Two equal runs of full days: `compared` ends yesterday, and the figures beside it are the days before those. Today is not over, so it is in neither. */
+export type AdComparison = AdSums & { compared: AdSums }
 /** What a campaign, ad group or keyword is now, as of the last import: Apple Ads' status (RUNNING, PAUSED, ON_HOLD …), a campaign's countries. */
 export type AdState = { status?: string | null; amountCurrency?: string | null; countries?: string[] }
 export type AdCampaign = AdTotals & AdState & { campaignId: number; campaign: string; firstDay: string | null; lastDay: string | null; dailyBudget?: number }
@@ -17,8 +21,8 @@ export type AdDay = { day: string; campaignId: number; campaign: string; spend: 
 export type AdsData = {
   /** The window's first day (or the first imported day), and the window asked for (null: every imported day). */
   since: string | null; rangeDays?: number | null; updated?: number | null; currency: string; revenueCurrency: string
-  /** Spend and installs of the same number of days before the window; `complete` when the import covers all of them. */
-  previous?: { spend: number; installs: number; complete: boolean } | null
+  /** As a row's comparison, for all campaigns; `complete` when the import covers all of the days before. */
+  previous?: (AdComparison & { complete: boolean }) | null
   /** Campaign days of the last 180 days, newest first, whatever the window. */
   days?: AdDay[]
   campaigns: AdCampaign[]
@@ -40,7 +44,9 @@ export function adTotals(ads: AdsData) {
 
 export type Uptime = { uuid: string; url: string; lastCheck: number; ok: boolean; status: number; error: string; certDays: number | null; checks: number; succeeded: number; successPct: number; medianMs: number | null }
 
-export type WebsitePeriod = { users: number; newUsers: number; sessions: number; engagedSessions: number; pageviews: number; avgDuration: number }
+export type WebsitePeriod = { users: number; newUsers: number; sessions: number; engagedSessions: number; pageviews: number; avgDuration: number
+  /** Clicks on links to the app's store pages and installers, and the people who made them, once each (30d and 90d). */
+  storeClicks?: number; storeClickUsers?: number }
 export type WebsiteDay = WebsitePeriod & { day: string }
 export type WebsiteRange = "30d" | "90d"
 export type WebsiteSource = { channel: string; sourceMedium: string; users: number; sessions: number; engagedSessions: number }
@@ -79,11 +85,23 @@ export function storeLinkKind(url: string, app?: { ascId?: string; playPackage?:
   return null
 }
 
-/** Total outbound clicks to this app's store listings or direct installers in a range. */
-export function storeClickTotals(clicks: WebsiteClick[] = [], app?: { ascId?: string; playPackage?: string }) {
-  let total = 0, users = 0
-  for (const c of clicks) if (storeLinkKind(c.url, app)) { total += c.clicks; users += c.users }
-  return { clicks: total, users }
+/**
+ * Clicks on this app's store listings or direct installers in a range, and the people who made them. The people come from
+ * the period: added up per link, someone who used two links would count twice, so without them `users` is null.
+ */
+export function storeClickTotals(clicks: WebsiteClick[] = [], app?: { ascId?: string; playPackage?: string }, period?: WebsitePeriod): { clicks: number; users: number | null } {
+  if (period?.storeClicks != null) return { clicks: period.storeClicks, users: period.storeClickUsers ?? null }
+  return { clicks: clicks.reduce((n, c) => n + (storeLinkKind(c.url, app) ? c.clicks : 0), 0), users: null }
+}
+
+/** The last `count` days of a website, oldest first, with empty days filled in. Google Analytics counts days in the property's own time zone, so today shows only once it has figures; with `fullDays` the list always ends yesterday, like the 7-day figures. */
+export function websiteDays(days: WebsiteDay[] | undefined, count: number, now = Date.now(), fullDays = false): WebsiteDay[] {
+  const byDay = new Map((days ?? []).map((d) => [d.day, d])), dayAt = (ago: number) => utcDay(now - ago * 86400000)
+  const last = !fullDays && byDay.has(dayAt(0)) ? 0 : 1
+  return Array.from({ length: count }, (_, i) => {
+    const day = dayAt(count - 1 - i + last)
+    return byDay.get(day) ?? { day, users: 0, newUsers: 0, sessions: 0, engagedSessions: 0, pageviews: 0, avgDuration: 0 }
+  })
 }
 
 /** "1m 24s" or "42s" for an average session duration in seconds. */

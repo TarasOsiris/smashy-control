@@ -623,13 +623,20 @@ def ga_discover_properties(token):
  return hosts
 def ga_batch(token,property_id,requests):
  return ga_http(GA_DATA_API+'/properties/'+property_id+':batchRunReports',{'Authorization':'Bearer '+token,'Content-Type':'application/json'},data=json.dumps({'requests':requests}).encode(),method='POST',timeout=60).get('reports') or []
-def ga_report(token,property_id):
- """Pull 7d/prev7d/30d/90d summaries, 90-day daily traffic, and 30d/90d breakdowns of sources, pages, countries, devices and outbound clicks from GA4 Data API v1beta."""
+def store_link_pattern(app=None):
+ """A GA4 regular expression for the links to this app's store pages and installers, as storeLinkKind in web/src/lib/insights.ts reads them."""
+ app=app or {};asc=re.escape(str(app.get('ascId') or ''));package=re.escape(str(app.get('playPackage') or ''))
+ return '|'.join((r'^https?://(apps|itunes)\.apple\.com/'+(r'.*id'+asc+r'([^0-9]|$)' if asc else ''),r'^https?://play\.google\.com/'+(r'.*[?&]id='+package+r'(&|#|$)' if package else ''),
+                  r'^https?://[^/?#]+/[^?#]*\.(dmg|pkg|zip|exe|msi|apk)([?#]|$)',r'^https?://[^/?#]+(/[^?#]*)?/download'))
+def ga_report(token,property_id,app=None):
+ """Pull 7d/prev7d/30d/90d summaries, 90-day daily traffic, and 30d/90d breakdowns of sources, pages, countries, devices and outbound clicks from GA4 Data API v1beta.
+ 7d and prev7d are full days that end yesterday, so a comparison never sets a part of today against a whole day. The 30d and 90d summaries also count the
+ people who clicked a link to the app's store pages once each, which the clicks per link cannot do."""
  overview_metrics=[{'name':m} for m in ('activeUsers','newUsers','sessions','engagedSessions','screenPageViews','averageSessionDuration')]
  ranges_2=[{'startDate':'29daysAgo','endDate':'today','name':'30d'},{'startDate':'89daysAgo','endDate':'today','name':'90d'}]
  batch1=ga_batch(token,property_id,[
-  {'dateRanges':[{'startDate':'6daysAgo','endDate':'today','name':'7d'},{'startDate':'13daysAgo','endDate':'7daysAgo','name':'prev7d'},*ranges_2],'metrics':overview_metrics},
-  {'dateRanges':[{'startDate':'89daysAgo','endDate':'today'}],'dimensions':[{'name':'date'}],'metrics':overview_metrics,'orderBys':[{'dimension':{'dimensionName':'date'}}],'limit':120},
+  {'dateRanges':[{'startDate':'7daysAgo','endDate':'yesterday','name':'7d'},{'startDate':'14daysAgo','endDate':'8daysAgo','name':'prev7d'},*ranges_2],'metrics':overview_metrics},
+  {'dateRanges':[{'startDate':'90daysAgo','endDate':'today'}],'dimensions':[{'name':'date'}],'metrics':overview_metrics,'orderBys':[{'dimension':{'dimensionName':'date'}}],'limit':120},
   {'dateRanges':ranges_2,'dimensions':[{'name':'sessionDefaultChannelGroup'},{'name':'sessionSourceMedium'}],'metrics':[{'name':'activeUsers'},{'name':'sessions'},{'name':'engagedSessions'}],'orderBys':[{'metric':{'metricName':'sessions'},'desc':True}],'limit':100},
   {'dateRanges':ranges_2,'dimensions':[{'name':'pagePath'}],'metrics':[{'name':'activeUsers'},{'name':'screenPageViews'},{'name':'sessions'},{'name':'engagedSessions'},{'name':'averageSessionDuration'}],'orderBys':[{'metric':{'metricName':'screenPageViews'},'desc':True}],'limit':100},
  ])
@@ -637,6 +644,7 @@ def ga_report(token,property_id):
   {'dateRanges':ranges_2,'dimensions':[{'name':'countryId'}],'metrics':[{'name':'activeUsers'},{'name':'sessions'}],'orderBys':[{'metric':{'metricName':'activeUsers'},'desc':True}],'limit':60},
   {'dateRanges':ranges_2,'dimensions':[{'name':'deviceCategory'}],'metrics':[{'name':'activeUsers'},{'name':'sessions'}],'orderBys':[{'metric':{'metricName':'activeUsers'},'desc':True}],'limit':20},
   {'dateRanges':ranges_2,'dimensions':[{'name':'linkUrl'}],'metrics':[{'name':'eventCount'},{'name':'activeUsers'}],'dimensionFilter':{'filter':{'fieldName':'eventName','stringFilter':{'value':'click'}}},'orderBys':[{'metric':{'metricName':'eventCount'},'desc':True}],'limit':60},
+  {'dateRanges':ranges_2,'metrics':[{'name':'eventCount'},{'name':'activeUsers'}],'dimensionFilter':{'andGroup':{'expressions':[{'filter':{'fieldName':'eventName','stringFilter':{'value':'click'}}},{'filter':{'fieldName':'linkUrl','stringFilter':{'matchType':'PARTIAL_REGEXP','value':store_link_pattern(app)}}}]}}},
  ])
  def iv(row,i):return max(0,int(float((row.get('metricValues') or [])[i].get('value') or 0)))
  def fv(row,i):return max(0.0,round(float((row.get('metricValues') or [])[i].get('value') or 0),1))
@@ -663,6 +671,9 @@ def ga_report(token,property_id):
    item=shape(row)
    if item is not None:out[rk].append(item)
   return out
+ if len(batch2)>3:
+  # A range without a row had no clicks.
+  for key,rows in split_ranges(batch2[3],1,lambda r:{'storeClicks':iv(r,0),'storeClickUsers':iv(r,1)}).items():summary[key].update(rows[0] if rows else {'storeClicks':0,'storeClickUsers':0})
  sources=split_ranges(batch1[2] if len(batch1)>2 else {},50,lambda r:{'channel':dv(r,0)[:80],'sourceMedium':dv(r,1)[:160],'users':iv(r,0),'sessions':iv(r,1),'engagedSessions':iv(r,2)})
  pages=split_ranges(batch1[3] if len(batch1)>3 else {},50,lambda r:{'path':dv(r,0)[:240],'users':iv(r,0),'pageviews':iv(r,1),'sessions':iv(r,2),'engagedSessions':iv(r,3),'avgDuration':fv(r,4)})
  countries=split_ranges(batch2[0] if len(batch2)>0 else {},30,lambda r:{'country':dv(r,0).upper()[:12],'users':iv(r,0),'sessions':iv(r,1)} if dv(r,0) and dv(r,0)!='(not set)' else None)
@@ -691,7 +702,7 @@ def website(state,now=None,force=False):
   if not re.fullmatch(r'[0-9]{1,20}',pid):pid=discovered.get(ga_host(app.get('website')),'')
   if not pid:continue
   try:
-   cli('--website-import',data=json.dumps({'app':app['id'],'propertyId':pid,**ga_report(token,pid)}))
+   cli('--website-import',data=json.dumps({'app':app['id'],'propertyId':pid,**ga_report(token,pid,app)}))
    imported+=1
   except (urllib.error.URLError,ValueError,KeyError,IndexError,TypeError,OSError,subprocess.CalledProcessError):failed.append(app.get('slug') or str(app['id']))
  for site_key,site_url in STANDALONE_GA_SITES:
@@ -804,9 +815,14 @@ def aso(state,now=None,force=False,container_cli=None):
 PURCHASES_EVERY=3600
 RC_KEYS=pathlib.Path.home()/'.secrets/project-admin'
 # Chart → measure display name → field. MRR, actives and active trials are each day's snapshot, not a sum; trial conversions
-# and completed trials belong to the day the trials started (RevenueCat's trial conversion chart is a cohort chart).
-RC_CHARTS={'revenue':{'Revenue':'revenue','Transactions':'transactions'},'trials_new':{'New Trials':'trials'},'actives_new':{'Total Paid Subscriptions':'subscriptions'},'refund_rate':{'Refunded Transactions':'refunds'},'churn':{'Churned Actives':'expired'},
+# and completed trials belong to the day the trials started (RevenueCat's trial conversion chart is a cohort chart). Refunds
+# belong to the day the store processed them; RevenueCat's refund rate chart puts them on the day of the purchase.
+RC_CHARTS={'revenue':{'Revenue':'revenue','Transactions':'transactions'},'trials_new':{'New Trials':'trials'},'actives_new':{'Total Paid Subscriptions':'subscriptions'},'refunds':{'Refunded Transactions':'refunds'},'churn':{'Churned Actives':'expired'},
            'mrr':{'MRR':'mrr'},'actives':{'Actives':'actives'},'trials':{'Active Trials':'activeTrials'},'trial_conversion_rate':{'Conversions':'trialConversions','Completed Trials':'completedTrials'},'customers_new':{'New Customers':'newCustomers'}}
+# Trials convert up to weeks after they start and late refunds change past days, so every run reads this many days again. The first
+# run of an app reads about as much as the panel takes in one import (400 days): a full year, and a period before it for up to half a year.
+PURCHASE_DAYS=90
+PURCHASE_HISTORY=398
 def rc_get(key,path):return http_json('https://api.revenuecat.com/v2'+path,{'Authorization':'Bearer '+key})
 def purchase_days(key,project,start,end):
  """Daily revenue, transactions, new paid subscriptions, trials, refunds and expirations, MRR, active subscriptions and trials, trial conversions and new customers from RevenueCat charts."""
@@ -826,7 +842,7 @@ def purchases(state,now=None):
  """Import daily purchase figures for every app with a RevenueCat key (~/.secrets/project-admin/revenuecat-<slug>.secret)."""
  now=time.time() if now is None else now
  if now-state.get('purchases_at',0)<PURCHASES_EVERY:return
- projects=state.setdefault('rc_projects',{});failed=[]
+ projects=state.setdefault('rc_projects',{});history=state.setdefault('purchase_history',[]);failed=[]
  for app in json.loads(cli('--app-stores'))['apps']:
   slug=app.get('slug','')
   if not re.fullmatch(r'[a-z0-9-]{1,80}',slug):continue
@@ -835,7 +851,7 @@ def purchases(state,now=None):
   try:
    key=path.read_text().strip()
    if slug not in projects:projects[slug]=rc_get(key,'/projects')['items'][0]['id']
-   start=time.strftime('%Y-%m-%d',time.gmtime(now-(14 if state.get('purchases_at') else 60)*86400));end=time.strftime('%Y-%m-%d',time.gmtime(now))
+   start=time.strftime('%Y-%m-%d',time.gmtime(now-(PURCHASE_DAYS if slug in history else PURCHASE_HISTORY)*86400));end=time.strftime('%Y-%m-%d',time.gmtime(now))
    currency,days=purchase_days(key,projects[slug],start,end)
    # RevenueCat only reports the current "set to cancel" count; keep one snapshot per day so the panel can derive cancellations.
    status=rc_get(key,'/projects/'+projects[slug]+'/charts/subscription_status')
@@ -845,7 +861,9 @@ def purchases(state,now=None):
     today=time.strftime('%Y-%m-%d',time.gmtime(now));entry=next((d for d in days if d['day']==today),None)
     if entry is None:entry={'day':today,'incomplete':True};days.append(entry)
     entry['setToCancel']=int(cancel)
-   if days:cli('--purchases-import',data=json.dumps({'app':app['id'],'currency':currency,'days':days}))
+   if days:
+    cli('--purchases-import',data=json.dumps({'app':app['id'],'currency':currency,'days':days}))
+    if slug not in history:history.append(slug)
   except (urllib.error.URLError,ValueError,KeyError,IndexError,OSError,subprocess.CalledProcessError):failed.append(slug)
  state['purchases_at']=now
  if failed:raise RuntimeError('Purchase import failed for '+', '.join(failed))
@@ -917,6 +935,13 @@ def rc_products(key,project):
  return products
 def gross(revenue):
  return round(float((revenue or {}).get('gross') or 0),2),((revenue or {}).get('currency') or '')[:3]
+def free_offer(sub,previous=None):
+ """A long free period from an offer code that never renews ("1 year free"): RevenueCat lists it as a cancelled trial, but nobody
+ cancelled anything (freeOffer in Portrait.kt and isFreeOffer in web/src/lib/customers.ts use the same rule).
+ With the remembered signature, an offer that was set to renew and no longer is counts as cancelled."""
+ start=sub.get('current_period_starts_at') or 0;end=sub.get('current_period_ends_at') or sub.get('ends_at') or 0
+ if previous and previous[1]=='will_renew' or gross(sub.get('total_revenue_in_usd'))[0]>0:return False
+ return sub.get('status')=='trialing' and sub.get('auto_renewal_status')=='will_not_renew' and start>0 and end-start>90*86400000
 def trial_cancelled_at(key,project,customer,sub):
  """When RevenueCat recorded the cancellation of this subscription's current trial (epoch milliseconds), or None.
  A failed request fails the import, so the next run tries again instead of keeping a wrong date."""
@@ -950,7 +975,7 @@ def subscription_events(key,project,customer,sub,products,previous,now,known,res
    if t.get('purchased_at'):events.append({**base,'key':'txn:'+sid+':'+str(t.get('id'))[:60],'at':int(t['purchased_at']),'kind':kind,'usd':usd,'amount':amount,'currency':currency})
   if status=='expired' and sub.get('ends_at'):events.append({**base,'key':'end:'+sid+':'+str(sub['ends_at']),'at':int(sub['ends_at']),'kind':'family_end' if shared else 'expire' if paid else 'trial_end'})
  # Cancelling, resuming and billing trouble carry no date in RevenueCat: they are dated when an import first notices them.
- if known and not shared:
+ if known and not shared and not free_offer(sub,previous):
   was=previous or [None,'will_renew',None,None]
   cancelled_at=None
   if status in LIVE_SUBSCRIPTION and renew=='will_not_renew' and was[1]!='will_not_renew':cancelled_at=int(now*1000)
@@ -967,20 +992,39 @@ def customer_events(key,project,products,cache,now):
  events=[];one_time=any(p['one_time'] for p in products.values());refresh_ownership=cache.get('ownershipVersion')!=1
  # Until December 2026 the panel dropped trial cancellations, so the first import after the fix sends the open ones again.
  resend=cache.get('trialCancelVersion')!=1
- for customer,(status,total) in rc_customers(key,project).items():
+ found=rc_customers(key,project)
+ def queue():
+  yield from found.items()
+  # A preview returns at most 50 customers for each sort order, so a large group has people that no preview lists. Everyone whose
+  # last known subscription still ran is read again, or their renewal or cancellation would stay unseen.
+  for customer in sorted(set(live_signatures(subs))-set(found)):yield customer,spend.get(customer,['active',0])
+ for customer,(status,total) in queue():
   live=any(v['customer']==customer and v['signature'][0] in LIVE_SUBSCRIPTION for v in subs.values())
   # Lapsed subscribers and one-time buyers whose spend has not changed have nothing new.
   if not refresh_ownership and status not in LIVE_SUBSCRIPTION and not live and spend.get(customer)==[status,total]:continue
   q=urllib.parse.quote(customer,safe='')
-  for sub in rc_list(key,'/projects/'+project+'/customers/'+q+'/subscriptions'):
+  try:owned=rc_list(key,'/projects/'+project+'/customers/'+q+'/subscriptions')
+  except urllib.error.HTTPError as error:
+   if error.code!=404 or customer in found:raise
+   # Deleted in RevenueCat: nothing more can happen to them.
+   for sid in [sid for sid,v in subs.items() if v['customer']==customer]:del subs[sid]
+   continue
+  for sub in owned:
    if sub.get('environment')!='production' or not sub.get('id') or sub.get('store')=='promotional':continue
-   found,signature=subscription_events(key,project,customer,sub,products,(subs.get(sub['id']) or {}).get('signature'),now,known,resend)
-   events+=found;subs[sub['id']]={'customer':customer,'signature':signature}
+   changes,signature=subscription_events(key,project,customer,sub,products,(subs.get(sub['id']) or {}).get('signature'),now,known,resend)
+   events+=changes;subs[sub['id']]={'customer':customer,'signature':signature}
+  bought=[]
   if one_time or status=='purchase':
    for p in rc_list(key,'/projects/'+project+'/customers/'+q+'/purchases'):
     if p.get('environment')!='production' or not p.get('purchased_at'):continue
-    product=products.get(p.get('product_id'),{});usd,_=gross(p.get('revenue_in_usd'))
+    product=products.get(p.get('product_id'),{});usd,_=gross(p.get('revenue_in_usd'));bought.append(usd)
     events.append({'key':'buy:'+str(p.get('id'))[:80],'at':int(p['purchased_at']),'kind':'refund' if p.get('status')=='refunded' else 'purchase','customer':customer,'product':product.get('name',''),'period':product.get('period',''),'store':(p.get('store') or '')[:40],'country':(p.get('country') or '')[:2],'usd':usd,'amount':usd,'currency':'USD'})
+  if customer not in found:
+   # Without a preview, the status and the spend come from what was just read; the old ones would keep an ended plan active.
+   mine=[s for s in owned if s.get('environment')=='production' and s.get('id') and s.get('store')!='promotional']
+   plan=next((s for s in mine if s.get('status') in LIVE_SUBSCRIPTION),None) or next(iter(mine),None)
+   status=plan['status'] if plan else 'purchase' if bought else 'free'
+   total=max(0,round(sum(gross(s.get('total_revenue_in_usd'))[0] for s in mine)+sum(bought),2))
   spend[customer]=[status,total]
  cache['ready']=True;cache['ownershipVersion']=1;cache['trialCancelVersion']=1
  return events
@@ -1168,7 +1212,7 @@ def audience(key,project,days,details,payments,now,activation=None):
  return {'from':str(start),'to':str(today),'days':[{'day':d,'platform':p,'source':s,'users':u,'customers':None if details is None else n,'installs':None if new is None else i,'activated':a,'d1':d1,'d7':d7,'d30':d30}
                                                     for (d,p,s),(u,n,i,a,d1,d7,d30) in sorted(out.items())]}
 def analytics(state,now=None):
- """Import PostHog usage for every app with a PostHog project of the same name (key: ~/.secrets/project-admin/posthog-personal-api-key.secret). The first import reaches back 90 days; later runs refresh the last 3. The active people are read again over all 90 days once a day, because a source, a linked ID or a refund can become known later."""
+ """Import PostHog usage for every app with a PostHog project of the same name (key: ~/.secrets/project-admin/posthog-personal-api-key.secret). The first import reaches back 90 days; later runs refresh the last 3. The first run of each UTC day reads all 90 days again, because phones send events days late, and a source, a linked ID or a refund can become known later."""
  now=time.time() if now is None else now
  if now-state.get('analytics_at',0)<ANALYTICS_EVERY or not POSTHOG_KEY.exists():return
  state['analytics_at']=now
@@ -1176,19 +1220,18 @@ def analytics(state,now=None):
  if 'ph_projects' not in state or now-state.get('ph_projects_at',0)>86400:state['ph_projects']=ph_projects(key);state['ph_projects_at']=now
  # When the events the import counts change, the next run reads the full 90 days again, as for a new app.
  counted=[*CONVERSION_EVENTS,*OUTCOME_EVENTS,*TIMING_NAMES,INSTALL_EVENT,*(slug+':'+e for slug,e in sorted(ACTIVATION.items()))]
- if state.get('ph_events')!=counted:state['ph_imported']=[];state['ph_audience_day']={};state['ph_events']=counted
- done=state.setdefault('ph_imported',[]);audiences=state.setdefault('ph_audience_day',{});today=int(now//86400);failed=[];customers=None
+ if state.get('ph_events')!=counted:state['ph_audience_day']={};state['ph_events']=counted
+ state.pop('ph_imported',None);audiences=state.setdefault('ph_audience_day',{});today=int(now//86400);failed=[];customers=None
  for app in json.loads(cli('--app-stores'))['apps']:
   slug=app.get('slug','');project=state['ph_projects'].get(slug)
   if not project:continue
   try:
-   cli('--analytics-import',data=json.dumps({'app':app['id'],'project':project,**usage(key,project,3 if slug in done else 90)}))
-   if slug not in done:done.append(slug)
+   recent=audiences.get(slug)==today
+   cli('--analytics-import',data=json.dumps({'app':app['id'],'project':project,**usage(key,project,3 if recent else 90)}))
    if customers is None:customers=(json.loads(PORTRAITS.read_text()) if PORTRAITS.exists() else {},json.loads(cli('--subscription-payments'))['apps'])
    portraits,payments=customers
    details={c:v['detail'] for c,v in portraits[slug].items() if v.get('detail')} if slug in portraits else None
-   days=3 if audiences.get(slug)==today else AUDIENCE_DAYS
-   cli('--audience-import',data=json.dumps({'app':app['id'],**audience(key,project,days,details,payments.get(str(app['id']),{}),now,ACTIVATION.get(slug))}))
+   cli('--audience-import',data=json.dumps({'app':app['id'],**audience(key,project,3 if recent else AUDIENCE_DAYS,details,payments.get(str(app['id']),{}),now,ACTIVATION.get(slug))}))
    audiences[slug]=today
   except (urllib.error.URLError,ValueError,KeyError,IndexError,TypeError,OSError,subprocess.CalledProcessError):failed.append(slug)
  if failed:raise RuntimeError('Analytics import failed for '+', '.join(failed))

@@ -132,8 +132,10 @@ class Insights(private val db: Store) {
                 val total = today.sumOf { it.long(count) }
                 return if (total == 0L) null else today.sumOf { ((it[rating] as? JsonPrimitive)?.doubleOrNull ?: 0.0) * it.long(count) } / total
             }
-            obj("appId" to key.first, "platform" to key.second, "day" to latest, "count" to today.sumOf { it.long("count") }, "rating" to weighted("rating", "count"),
-                "version" to today.maxByOrNull { it.long("versionCount") }?.str("version").orEmpty(), "versionCount" to today.sumOf { it.long("versionCount") }, "versionRating" to weighted("versionRating", "versionCount"),
+            // Apple repeats the all-time figures as the version's own until the owner resets the ratings, so equal counts say nothing about the version.
+            val total = today.sumOf { it.long("count") }; val own = today.sumOf { it.long("versionCount") }.takeIf { it < total } ?: 0L
+            obj("appId" to key.first, "platform" to key.second, "day" to latest, "count" to total, "rating" to weighted("rating", "count"),
+                "version" to today.maxByOrNull { it.long("versionCount") }?.str("version").orEmpty(), "versionCount" to own, "versionRating" to if (own > 0) weighted("versionRating", "versionCount") else null,
                 "countries" to today.map { it.str("country") })
         }
         return obj("reviews" to reviews, "ratings" to ratings, "summary" to summary)
@@ -249,8 +251,9 @@ class Insights(private val db: Store) {
      * An app's Apple Ads spend: campaign-level days of the last 180 days, newest first, and per campaign, ad group and keyword
      * its totals over the last `days` days (every imported day when null) with the customers it brought, and what it is now
      * (status, daily budget or bid, a campaign's countries). Every campaign, ad group and keyword the last import listed
-     * shows, with zero totals when it delivered nothing in the window. With `days`, `previous` adds up the spend and
-     * installs of the same number of days before the window, and says whether the import covers all of those days.
+     * shows, with zero totals when it delivered nothing in the window. Today is not over, so with `days` a comparison
+     * uses full days: `previous.compared` adds up the spend and installs of the `days` days that end yesterday, `previous`
+     * those of the same number of days before, and it says whether the import covers all of those days.
      * Customers are matched by RevenueCat's Apple Search Ads attributes (`$campaign`, `$adGroup`, `$keyword`: names) or the
      * PostHog person properties `asa_campaign_id`, `asa_ad_group_id`, `asa_keyword_id` (IDs). Only customers first seen since
      * the window's first day (or the first imported ad day) count, so spend and customers cover the same period.
@@ -296,14 +299,17 @@ class Insights(private val db: Store) {
         fun key(r: JsonObject) = ids.map { r.long(it) }
         val stateBy = states.groupBy { it.str("level") }.mapValues { (_, list) -> list.associateBy(::key) }
         fun name(level: String, k: List<Long>) = stateBy[level]?.get(k)?.str("name").orEmpty()
-        // The same number of days before the window, for a comparison; complete only when the import reaches back that far.
-        val before = days?.let { today.minusDays(2L * it - 1).toString() }
+        // Full days only: `days` days that end yesterday, and as many before them; complete only when the import reaches back that far.
+        val full = days?.let { today.minusDays(it.toLong()).toString() }
+        val before = days?.let { today.minusDays(2L * it).toString() }
         // Each level imports on its own (a campaign's keyword report can start later), so each level is complete on its own.
         val firstDay = if (before == null) emptyMap() else db.rows("SELECT level, MIN(day) day FROM app_ads WHERE app_id=? GROUP BY level", app).associate { it.str("level") to it.str("day") }
         fun complete(level: String) = before != null && firstDay[level]?.let { it <= before } == true
-        val prior = if (before == null || from == null) emptyMap() else db.rows("SELECT level, campaign_id campaignId, ad_group_id adGroupId, keyword_id keywordId, SUM(spend) spend, SUM(installs) installs FROM app_ads WHERE app_id=? AND day>=? AND day<? GROUP BY level, campaign_id, ad_group_id, keyword_id", app, before, from)
+        fun delivery(first: String?, end: String?) = if (first == null || end == null) emptyMap() else db.rows("SELECT level, campaign_id campaignId, ad_group_id adGroupId, keyword_id keywordId, SUM(spend) spend, SUM(installs) installs FROM app_ads WHERE app_id=? AND day>=? AND day<? GROUP BY level, campaign_id, ad_group_id, keyword_id", app, first, end)
             .groupBy { it.str("level") }.mapValues { (_, list) -> list.associateBy(::key) }
-        fun previousOf(row: JsonObject?) = obj("spend" to money(row?.num("spend") ?: 0.0), "installs" to (row?.long("installs") ?: 0L))
+        val prior = delivery(before, full); val compared = delivery(full, today.toString())
+        fun sums(rows: Collection<JsonObject>) = obj("spend" to money(rows.sumOf { it.num("spend") }), "installs" to rows.sumOf { it.long("installs") })
+        fun previousOf(level: String, k: List<Long>) = JsonObject(sums(listOfNotNull(prior[level]?.get(k))) + ("compared" to sums(listOfNotNull(compared[level]?.get(k)))))
         /**
          * Totals per campaign, ad group or keyword: those with rows in the window, and those the last import listed (zero totals).
          * Names come from the newest row, or from the listed state when there is none.
@@ -326,7 +332,7 @@ class Insights(private val db: Store) {
                     "impressions" to group.sumOf { it.long("impressions") }, "taps" to group.sumOf { it.long("taps") }, "installs" to group.sumOf { it.long("installs") }, "totalInstalls" to group.sumOf { it.long("totalInstalls") },
                     "customers" to mine.size, "trials" to trial, "paying" to paying, "revenue" to money(mine.sumOf { it.spent }),
                     "costPerTrial" to if (trial > 0) money(spend / trial) else null, "costPerPaying" to if (paying > 0) money(spend / paying) else null,
-                    "previous" to if (complete(level)) previousOf(prior[level]?.get(k)) else null))
+                    "previous" to if (complete(level)) previousOf(level, k) else null))
             }.sortedByDescending { it["spend"]!!.jsonPrimitive.double }
         }
         val campaigns = totals("campaign", ids.take(1), listOf("campaign"), ::inCampaign)
@@ -334,9 +340,7 @@ class Insights(private val db: Store) {
         val keywords = totals("keyword", ids, listOf("campaign", "adGroup", "keyword", "matchType"), ::onKeyword)
         val daily = db.rows("$select AND level='campaign' AND day>=? ORDER BY day DESC", app, today.minusDays(180).toString())
             .map { JsonObject(it.filterKeys { k -> k !in setOf("level", "adGroupId", "adGroup", "keywordId", "keyword", "matchType") }) }
-        val previous = if (before == null || from == null) null else prior["campaign"].orEmpty().values.let { list ->
-            obj("spend" to money(list.sumOf { it.num("spend") }), "installs" to list.sumOf { it.long("installs") }, "complete" to complete("campaign"))
-        }
+        val previous = if (before == null) null else JsonObject(sums(prior["campaign"].orEmpty().values) + obj("complete" to complete("campaign"), "compared" to sums(compared["campaign"].orEmpty().values)))
         val updated = maxOf(imported.long("updated"), states.maxOfOrNull { it.long("updated") } ?: 0L).takeIf { it > 0 }
         return obj("since" to since, "rangeDays" to days, "updated" to updated, "currency" to (rows.lastOrNull()?.str("currency") ?: states.firstOrNull()?.str("currency")?.ifEmpty { null }),
             "revenueCurrency" to "USD", "previous" to previous, "days" to daily, "campaigns" to campaigns, "adGroups" to groups, "keywords" to keywords,
@@ -351,7 +355,10 @@ class Insights(private val db: Store) {
 
     private fun websitePeriod(o: JsonObject) = obj(
         "users" to count(o, "users"), "newUsers" to count(o, "newUsers"), "sessions" to count(o, "sessions"),
-        "engagedSessions" to count(o, "engagedSessions"), "pageviews" to count(o, "pageviews"), "avgDuration" to duration(o, "avgDuration"))
+        "engagedSessions" to count(o, "engagedSessions"), "pageviews" to count(o, "pageviews"), "avgDuration" to duration(o, "avgDuration")).let { p ->
+        // People who clicked a link to the app's store pages, once each; the clicks per link count someone on two links twice.
+        if ("storeClicks" in o) JsonObject(p + obj("storeClicks" to count(o, "storeClicks"), "storeClickUsers" to count(o, "storeClickUsers"))) else p
+    }
 
     private data class ValidWebsite(val property: String, val summary: JsonObject, val days: List<JsonObject>, val sources: JsonObject, val pages: JsonObject, val countries: JsonObject, val devices: JsonObject, val clicks: JsonObject)
 

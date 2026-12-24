@@ -36,6 +36,8 @@ export const releases = () => ({
   ],
 })
 const customer = (id: number, extra: Record<string, unknown>) => ({ id, appId: 1, at: Date.now() - id * 1000, kind: "new", project: "f6cc2c24", customer: "$RCAnonymousID:004264b7a623430aab5ad041d7e2348a", product: "Captions Bro Yearly", period: "year", store: "app_store", country: "US", usd: 19.99, amount: 19.99, currency: "USD", ...extra })
+/** The purchases import with one more full day: weekly figures end yesterday, because today is not over. */
+export const purchasesToYesterday = () => { const p = purchases(); return { ...p, purchases: [...p.purchases, { ...p.purchases[0], day: new Date(Date.now() - 86400000).toISOString().slice(0, 10), revenue: 12.5 }] } }
 export const purchases = () => ({
   purchases: [{ appId: 1, day: today(), currency: "USD", revenue: 50.94, transactions: 6, subscriptions: 2, trials: 1, refunds: 0, expired: 1, cancellations: 3, incomplete: 1 }],
   customers: [

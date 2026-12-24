@@ -180,15 +180,16 @@ class IconTest(unittest.TestCase):
 
 class PurchaseTest(unittest.TestCase):
     def test_revenuecat_charts_become_daily_purchases(self):
-        sent=[]
+        sent=[];asked=[]
         def cli(*args,data=None):
             if args==('--app-stores',):return json.dumps({'apps':[{'id':1,'slug':'captions-bro'},{'id':2,'slug':'no-key'}]})
             sent.append(json.loads(data));return ''
         def rc(key,path):
             if path=='/projects':return {'items':[{'id':'proj1'}]}
             if path.endswith('/subscription_status'):return {'measures':[{'display_name':'Total Active Subscriptions'},{'display_name':'Active Subscriptions Set to Cancel'}],'values':[{'measure':0,'value':46.0},{'measure':1,'value':12.0}]}
+            asked.append(path.split('start_date=')[1].split('&')[0])
             chart=path.split('/charts/')[1].split('?')[0]
-            measures={'revenue':['Revenue','Transactions'],'trials_new':['New Trials'],'actives_new':['Trial Conversions','Total Paid Subscriptions'],'refund_rate':['Transactions','Refunded Transactions'],'churn':['Actives','Churned Actives','Churn Rate'],
+            measures={'revenue':['Revenue','Transactions'],'trials_new':['New Trials'],'actives_new':['Trial Conversions','Total Paid Subscriptions'],'refunds':['Refunded Revenue','Refunded Transactions'],'churn':['Actives','Churned Actives','Churn Rate'],
                       'mrr':['MRR'],'actives':['Actives'],'trials':['Active Trials'],'trial_conversion_rate':['Trial Starts','Conversions','Expirations','Pending','Completed Trials','Conversion Rate'],'customers_new':['New Customers']}[chart]
             return {'yaxis_currency':'USD','measures':[{'display_name':m} for m in measures],'values':[{'cohort':1794528000,'measure':i,'value':float(i+1)*(141.24 if chart=='mrr' else 1),'incomplete':chart=='revenue'} for i in range(len(measures))]}
         with tempfile.TemporaryDirectory() as directory:
@@ -200,6 +201,9 @@ class PurchaseTest(unittest.TestCase):
                     'mrr':141.24,'actives':1.0,'activeTrials':1.0,'trialConversions':2.0,'completedTrials':5.0,'newCustomers':1.0,'setToCancel':12}]}])
                 self.assertEqual(state['rc_projects'],{'captions-bro':'proj1'})
                 maintenance.purchases(state,now=1794550100);self.assertEqual(len(sent),1)
+                # The first run reads as many days as one import takes; later runs read 90, because trials convert weeks after they start.
+                self.assertEqual(set(asked),{'2025-10-11'});asked.clear()
+                maintenance.purchases(state,now=1794554000);self.assertEqual(set(asked),{'2026-08-15'})
 
 
 class ReleaseDateTest(unittest.TestCase):
@@ -342,6 +346,42 @@ class CustomerEventTest(unittest.TestCase):
         self.events=[];cache.pop('trialCancelVersion')
         self.assertEqual(self.run_import(cache,now=9),[])
 
+    def test_a_long_free_offer_is_not_a_cancelled_trial(self):
+        self.subs['sub1'].update(status='trialing',auto_renewal_status='will_not_renew',current_period_starts_at=1000,current_period_ends_at=1000+365*86400000,total_revenue_in_usd={'gross':0})
+        self.transactions['sub1']=[{'id':'t1','purchased_at':1000,'revenue_in_usd':{'gross':0},'revenue_in_local_currency':{'gross':0}}]
+        cache={'ready':True,'ownershipVersion':1,'trialCancelVersion':1}
+        self.assertEqual([e['kind'] for e in self.run_import(cache,now=7)],['trial'])
+        # An offer that was set to renew can be cancelled.
+        cache['subs']['sub1']['signature'][1]='will_renew'
+        self.assertIn('trial_cancel',[e['kind'] for e in self.run_import(cache,now=8)])
+        # The panel does not call it a free offer after a payment, so the import does not either.
+        self.assertFalse(maintenance.free_offer({**self.subs['sub1'],'total_revenue_in_usd':{'gross':5}}))
+
+    def test_a_live_subscriber_that_no_preview_lists_is_still_read(self):
+        cache={};self.run_import(cache,now=5)
+        self.subs['sub1']['auto_renewal_status']='will_not_renew'
+        with patch.object(maintenance,'rc_list',side_effect=self.rc_list),patch.object(maintenance,'rc_customers',return_value={}):
+            events=maintenance.customer_events('sk','projf6cc2c24',self.products,cache,now=7)
+        self.assertEqual([(e['kind'],e['customer']) for e in events if e['kind']=='cancel'],[('cancel','$RCAnonymousID:abc')])
+        # The portrait import takes the status and the spend from here, so they must follow what was read, not the last preview.
+        self.subs['sub1']['status']='expired'
+        with patch.object(maintenance,'rc_list',side_effect=self.rc_list),patch.object(maintenance,'rc_customers',return_value={}):
+            maintenance.customer_events('sk','projf6cc2c24',self.products,ended:=json.loads(json.dumps(cache)),now=7.5)
+        self.assertEqual(ended['customers']['$RCAnonymousID:abc'][0],'expired')
+        # Deleted in RevenueCat: forgotten, and the import goes on.
+        gone=maintenance.urllib.error.HTTPError('u',404,'gone',{},None)
+        with patch.object(maintenance,'rc_list',side_effect=gone),patch.object(maintenance,'rc_customers',return_value={}):
+            self.assertEqual(maintenance.customer_events('sk','projf6cc2c24',self.products,cache,now=8),[])
+        self.assertEqual(cache['subs'],{})
+
+    def test_store_link_pattern_matches_only_this_apps_store_pages_and_installers(self):
+        import re
+        matches=lambda url,app:bool(re.search(maintenance.store_link_pattern(app),url,re.I))
+        app={'ascId':'6770987720','playPackage':'app.captions'}
+        for url in ('https://apps.apple.com/us/app/captions-bro/id6770987720?mt=8','https://play.google.com/store/apps/details?id=app.captions&hl=uk','https://x.dev/Captions-1.2.dmg','https://x.dev/download/latest'):self.assertTrue(matches(url,app),url)
+        for url in ('https://apps.apple.com/us/app/other/id67709877201','https://play.google.com/store/apps/details?id=app.captions2','https://x.dev/?next=/download','https://download.example.com/','https://example.com/'):self.assertFalse(matches(url,app),url)
+        self.assertTrue(matches('https://apps.apple.com/us/app/id1',None))
+
     def test_first_import_does_not_invent_cancellation_dates(self):
         self.subs['sub1']['auto_renewal_status']='will_not_renew'
         self.assertNotIn('cancel',[e['kind'] for e in self.run_import({},now=5)])
@@ -425,9 +465,9 @@ class AnalyticsImportTest(unittest.TestCase):
         self.assertEqual(self.run_import(state,now=1794550100),([],[]))
         sent,queries=self.run_import(state,now=1794553700)
         self.assertEqual(len(sent),1);self.assertTrue(any('INTERVAL 2 DAY' in q for q in queries))
-        # The active people are read over 90 days on the first run of each UTC day, then over the last three.
+        # Usage and active people are read over 90 days on the first run of each UTC day, then over the last three.
         self.assertEqual([(a['from'],a['to']) for a in self.audiences],[('2026-11-11','2026-11-13')])
-        self.run_import(state,now=1794553700+86400);self.assertEqual([(a['from'],a['to']) for a in self.audiences],[('2026-08-17','2026-11-14')])
+        self.assertTrue(any('INTERVAL 89 DAY' in q for q in self.run_import(state,now=1794553700+86400)[1]));self.assertEqual([(a['from'],a['to']) for a in self.audiences],[('2026-08-17','2026-11-14')])
         self.run_import(state,now=1794553700+86400+3600);self.assertEqual([(a['from'],a['to']) for a in self.audiences],[('2026-11-12','2026-11-14')])
         # When the counted events change, the next run reads 90 days again.
         state['ph_events']=[];sent,queries=self.run_import(state,now=1794553700+86400+7200)
@@ -1314,11 +1354,11 @@ class AiRunnerTest(unittest.TestCase):
 
 class WebsiteAnalyticsTest(unittest.TestCase):
     def test_ga4_discovery_and_batch_reports_import_per_app(self):
-        sent=[]
+        sent=[];bodies=[]
         def cli(*args,data=None):
             if args==('--app-stores',):return json.dumps({'apps':[
                 {'id':1,'slug':'captions-bro','website':'https://captionsbro.app/','gaPropertyId':''},
-                {'id':2,'slug':'screenshot-bro','website':'https://screenshotbro.app/','gaPropertyId':'987654321'},
+                {'id':2,'slug':'screenshot-bro','website':'https://screenshotbro.app/','gaPropertyId':'987654321','ascId':'6760177675','playPackage':'app.shots'},
             ]})
             sent.append(json.loads(data));return '{"rows":1}'
         def http_json(url,headers,data=None,method=None,timeout=30):
@@ -1329,7 +1369,8 @@ class WebsiteAnalyticsTest(unittest.TestCase):
             if url.endswith('/properties/563707359/dataStreams?pageSize=200'):
                 return {'dataStreams':[{'type':'WEB_DATA_STREAM','webStreamData':{'defaultUri':'https://tt.smashyapps.com'}}]}
             body=json.loads(data.decode())
-            if len(body['requests'])==4:
+            bodies.append(body)
+            if body['requests'][0]['dateRanges'][0].get('name')=='7d':
                 return {'reports':[
                     {'dimensionHeaders':[{'name':'dateRange'}],'rows':[
                         {'dimensionValues':[{'value':'7d'}],'metricValues':[{'value':'120'},{'value':'100'},{'value':'160'},{'value':'110'},{'value':'250'},{'value':'82.4'}]},
@@ -1358,6 +1399,7 @@ class WebsiteAnalyticsTest(unittest.TestCase):
                 {'dimensionHeaders':[{'name':'linkUrl'},{'name':'dateRange'}],'rows':[
                     {'dimensionValues':[{'value':'https://apps.apple.com/us/app/id6770987720'},{'value':'30d'}],'metricValues':[{'value':'44'},{'value':'39'}]},
                 ]},
+                {'dimensionHeaders':[{'name':'dateRange'}],'rows':[{'dimensionValues':[{'value':'30d'}],'metricValues':[{'value':'44'},{'value':'31'}]}]},
             ]}
         with tempfile.TemporaryDirectory() as directory:
             sa=Path(directory)/'sa.json';sa.write_text('{}')
@@ -1369,7 +1411,11 @@ class WebsiteAnalyticsTest(unittest.TestCase):
                 self.assertEqual(count,3)
                 self.assertEqual([s['propertyId'] for s in sent],['123456789','987654321','563707359'])
                 self.assertEqual(sent[2]['site'],'tennis-bot')
-                self.assertEqual(sent[0]['summary']['7d']['users'],120)
+                self.assertEqual(sent[0]['summary']['7d']['users'],120);self.assertNotIn('storeClicks',sent[0]['summary']['7d'])
+                # Someone who used two store links counts once; a period without clicks has none, rather than an unknown number.
+                self.assertEqual([(sent[0]['summary'][k]['storeClicks'],sent[0]['summary'][k]['storeClickUsers']) for k in ('30d','90d')],[(44,31),(0,0)])
+                # The week and the week before are full days: a part of today would always read as a fall.
+                self.assertEqual([(r['startDate'],r['endDate']) for r in bodies[0]['requests'][0]['dateRanges'][:2]],[('7daysAgo','yesterday'),('14daysAgo','8daysAgo')])
                 self.assertEqual(sent[0]['days'],[{'day':'2026-11-23','users':25,'newUsers':20,'sessions':32,'engagedSessions':22,'pageviews':50,'avgDuration':90.1}])
                 self.assertEqual(sent[0]['countries']['30d'],[{'country':'US','users':200,'sessions':250}])
                 self.assertEqual(sent[0]['clicks']['30d'],[{'url':'https://apps.apple.com/us/app/id6770987720','clicks':44,'users':39}])

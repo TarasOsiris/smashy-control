@@ -191,7 +191,7 @@ function SortTh({ value, sort, reversed, onSort, className, title, children }: {
   )
 }
 
-/** Up or down against the same number of days before: a percentage from $100 up (any amount in another currency), otherwise the plain difference. */
+/** Up or down between two equal runs of full days: a percentage from $100 up (any amount in another currency), otherwise the plain difference. */
 function RowChange({ now, then, better, currency }: { now: number; then: number; better: "none" | "down"; currency: string }) {
   const change = relativeChange(now, then, "money", currency)
   return <div className="text-[11px] font-normal"><ChangeTag better={better} format="money" change={change} delta={change === null && currency === "USD" ? now - then : null} /></div>
@@ -224,7 +224,7 @@ function AdTable({ level, rows, currency, sort, reversed, onSort, onCampaign }: 
           </thead>
           <tbody className="divide-y">
             {shown.map((r) => {
-              const quiet = r.status === "PAUSED" || r.status === "DELETED", cpi = cpiOf(r), before = r.previous, beforeCpi = before ? cpiOf(before) : null
+              const quiet = r.status === "PAUSED" || r.status === "DELETED", cpi = cpiOf(r), before = r.previous, beforeCpi = before ? cpiOf(before) : null, nowCpi = before ? cpiOf(before.compared) : null
               return (
                 <tr key={r.key} className={cn("ad-row tabular-nums", quiet && r.spend === 0 && "text-muted-foreground")}>
                   <td className={cn(sticky, "py-1.5 pr-3")}>
@@ -236,7 +236,7 @@ function AdTable({ level, rows, currency, sort, reversed, onSort, onCampaign }: 
                   </td>
                   <td className="px-2 text-right font-medium">
                     {money(r.spend, currency)}
-                    {before && (before.spend > 0 ? <RowChange now={r.spend} then={before.spend} better="none" currency={currency} /> : r.spend > 0 && <div className="text-[11px] font-normal text-muted-foreground">new</div>)}
+                    {before && (before.spend > 0 ? <RowChange now={before.compared.spend} then={before.spend} better="none" currency={currency} /> : before.compared.spend > 0 && <div className="text-[11px] font-normal text-muted-foreground">new</div>)}
                   </td>
                   <td className="px-2 text-right">{r.amount ? money(r.amount, r.amountCurrency ?? currency) : "—"}</td>
                   <td className="px-2 text-right">{number(r.impressions)}</td>
@@ -244,7 +244,7 @@ function AdTable({ level, rows, currency, sort, reversed, onSort, onCampaign }: 
                   <td className="px-2 text-right">{number(r.installs)}</td>
                   <td className="px-2 text-right">
                     {cpi !== null ? money(cpi, currency) : "—"}
-                    {cpi !== null && beforeCpi && <RowChange now={cpi} then={beforeCpi} better="down" currency={currency} />}
+                    {nowCpi !== null && beforeCpi && <RowChange now={nowCpi} then={beforeCpi} better="down" currency={currency} />}
                   </td>
                   <td className="px-2 text-right">{number(r.trials)}</td>
                   <td className="px-2 text-right">{number(r.paying)}</td>
@@ -297,7 +297,8 @@ export function AdsTab({ app }: { app: App }) {
   const days = PERIOD_DAYS[shown]
   // The same number of days before, only when the import covers all of them.
   const prev = !days ? null : chosen ? chosen.previous ?? null : ads.previous?.complete ? ads.previous : null
-  const usd = currency === "USD", cpi = cpiOf({ spend, installs }), prevCpi = prev ? cpiOf(prev) : null
+  const usd = currency === "USD", cpi = cpiOf({ spend, installs }), prevCpi = prev ? cpiOf(prev) : null, full = prev?.compared, fullCpi = full ? cpiOf(full) : null
+  const fullDays = `The ${days} full days to yesterday, against the ${days} before. Today is not over, so it does not count here.`
   const label = days ? `Last ${days} days` : ads.since ? `Since ${ads.since}` : "All time"
   const span = days ?? (ads.since ? daysSince(ads.since) : 1)
   const listed = rowsOf(level, ads, chosen?.campaignId ?? null, nameOf)
@@ -324,11 +325,11 @@ export function AdsTab({ app }: { app: App }) {
 
       <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
         <Tile kpi="spend" icon={CircleDollarSign} label={days ? `Spend, last ${days} days` : "Spend, all time"} value={money(spend, currency)}
-          note={prev && prev.spend > 0 ? <><ChangeTag better="none" format="money" change={relativeChange(spend, prev.spend, "money", currency)} delta={usd ? spend - prev.spend : null} /><span>vs the {days} days before</span></> : <span>{money(spend / span, currency)} a day</span>} />
+          note={prev && full && prev.spend > 0 ? <><ChangeTag better="none" format="money" change={relativeChange(full.spend, prev.spend, "money", currency)} delta={usd ? full.spend - prev.spend : null} /><span title={fullDays}>vs the {days} days before</span></> : <span>{money(spend / span, currency)} a day</span>} />
         <Tile kpi="installs" icon={Download} label="Installs" value={number(installs)}
-          note={prev && prev.installs > 0 ? <><ChangeTag format="number" change={relativeChange(installs, prev.installs, "number")} delta={installs - prev.installs} /><span>vs before</span></> : <span>{plural(taps, "tap")}, {percentOf(taps, impressions)} of {number(impressions)} seen</span>} />
+          note={prev && full && prev.installs > 0 ? <><ChangeTag format="number" change={relativeChange(full.installs, prev.installs, "number")} delta={full.installs - prev.installs} /><span title={fullDays}>vs before</span></> : <span>{plural(taps, "tap")}, {percentOf(taps, impressions)} of {number(impressions)} seen</span>} />
         <Tile kpi="cpi" icon={MousePointerClick} label="Cost per install" value={cpi !== null ? money(cpi, currency) : "—"}
-          note={cpi !== null && prevCpi ? <><ChangeTag better="down" format="money" change={relativeChange(cpi, prevCpi, "money", currency)} delta={usd ? cpi - prevCpi : null} /><span>vs {money(prevCpi, currency)}</span></> : <span>{per(spend, taps, currency)} a tap</span>} />
+          note={fullCpi !== null && prevCpi ? <><ChangeTag better="down" format="money" change={relativeChange(fullCpi, prevCpi, "money", currency)} delta={usd ? fullCpi - prevCpi : null} /><span title={fullDays}>vs {money(prevCpi, currency)}</span></> : <span>{per(spend, taps, currency)} a tap</span>} />
         <Tile kpi="trials" icon={FlaskConical} label="Trials from ads" value={number(trials)} note={<span>{per(spend, trials, currency)} a trial</span>} />
         <Tile kpi="paying" icon={UserCheck} label="Paying customers" value={number(paying)} note={<span>{per(spend, paying, currency)} a payer</span>} />
         {/* Below 1× the ads cost more than their customers paid so far; renewals can still raise it. */}
@@ -361,7 +362,7 @@ export function AdsTab({ app }: { app: App }) {
         Spend, impressions, taps and installs come from Apple Ads every 6 hours, in UTC days and in {currency}. Status, budgets and bids are as of the last import.
         Trials, payers and revenue count the customers whose Apple Ads attribution names the campaign, ad group or keyword, first seen in the period
         ({number(ads.customers.matched)} of {number(ads.customers.sinceFirstAdDay)} attributed customers first seen in the period). Revenue is what they paid so far, in USD before store fees, so it grows as they renew.
-        {rows.some((r) => r.previous) && " The small figures under spend and cost per install compare each row with the same number of days before."}
+        {rows.some((r) => r.previous) && " The small figures under spend and cost per install compare the full days to yesterday with the same number of days before."}
       </p>
     </div>
   )

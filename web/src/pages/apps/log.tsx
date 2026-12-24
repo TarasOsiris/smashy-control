@@ -463,7 +463,7 @@ function CustomerHistory({ steps, data, app }: { steps: CustomerEvent[]; data: A
         })}
       </ol>
       <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t pt-2 text-xs text-muted-foreground">
-        <span>{spent > 0 ? `${money(spent, "USD")} paid in total` : "Nothing paid yet"}</span>
+        <span>{spent > 0 ? `${money(spent, "USD")} paid in the last 180 days` : "Nothing paid in the last 180 days"}</span>
         <a href={customerUrl(c)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-medium text-foreground hover:underline">Open in RevenueCat <ExternalLink className="size-3.5" /></a>
       </div>
     </div>

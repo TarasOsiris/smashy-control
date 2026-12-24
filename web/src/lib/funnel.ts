@@ -15,7 +15,7 @@ type Daily = Purchase & { trialConversions?: number | null; completedTrials?: nu
 
 export type Funnel = {
   /** GA4 landing page over 90 days, when connected. */
-  website?: { visitors: number; sessions: number; engagedSessions: number; storeClicks: number; storeClickUsers: number }
+  website?: { visitors: number; sessions: number; engagedSessions: number; storeClicks: number; storeClickUsers: number | null }
   /** PostHog over 90 days, platforms added up; null when the app sends no paywall event. */
   app: { people: number; paywall: number; bought: number } | null
   /** `renewals` is null when the server sent no count. */
@@ -29,9 +29,11 @@ export function funnel(data: AppsData, app: App, analytics?: Analytics, ads?: Ad
   const since = now - FUNNEL_DAYS * DAY, from = utcDay(since)
   const rows = (data.purchases as Daily[]).filter((p) => p.appId === app.id && p.day > from)
   const sum = (key: keyof Daily) => rows.reduce((n, r) => n + (Number(r[key]) || 0), 0)
-  const known = (key: keyof Daily) => (rows.some((r) => r[key] != null) ? sum(key) : null)
+  // Null when the first days lack the figure: a part of the 90 days would read as all of them.
+  const oldest = rows.reduce<Daily | null>((a, r) => (!a || r.day < a.day ? r : a), null)
+  const known = (key: keyof Daily) => (oldest?.[key] != null ? sum(key) : null)
   const w90 = website?.updated ? website.summary?.["90d"] : undefined
-  const webClicks = w90 ? storeClickTotals(website?.clicks?.["90d"], app) : null
+  const webClicks = w90 ? storeClickTotals(website?.clicks?.["90d"], app, w90) : null
   const spent = ads?.since && ads.campaigns?.length ? adTotals(ads) : null
   const adSummary = spent && { since: ads!.since!, currency: ads!.currency, spend: spent.spend, revenue: spent.revenue, trials: spent.trials, paying: spent.paying, roas: spent.roas }
   const out: Funnel = {
@@ -39,7 +41,7 @@ export function funnel(data: AppsData, app: App, analytics?: Analytics, ads?: Ad
     subscriptions: rows.length ? { newCustomers: known("newCustomers"), trials: sum("trials"), completedTrials: known("completedTrials"), trialConversions: known("trialConversions"), newPaid: sum("subscriptions"), renewals: data.renewals ? data.renewals.find((r) => r.appId === app.id)?.count ?? 0 : null, refunds: sum("refunds") } : null,
     ads: adSummary,
   }
-  if (w90 && w90.users > 0) out.website = { visitors: w90.users, sessions: w90.sessions, engagedSessions: w90.engagedSessions, storeClicks: webClicks?.clicks ?? 0, storeClickUsers: webClicks?.users ?? 0 }
+  if (w90 && w90.users > 0) out.website = { visitors: w90.users, sessions: w90.sessions, engagedSessions: w90.engagedSessions, storeClicks: webClicks?.clicks ?? 0, storeClickUsers: webClicks?.users ?? null }
   return out
 }
 

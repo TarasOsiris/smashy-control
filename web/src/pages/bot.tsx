@@ -6,9 +6,9 @@ import {
 import { api, download } from "@/lib/api"
 import { botMetrics, classifyUsage, parseBotLogs, type BotWebsiteData, type LogLevel, type UsageChannel } from "@/lib/bot"
 import { countryName, flag } from "@/lib/countries"
-import { utcDay } from "@/lib/customers"
 import { clock, dateTime, dayLabel, number, plural, relative, time } from "@/lib/format"
-import { formatDuration, type WebsiteRange, type WebsiteSource } from "@/lib/insights"
+import { utcDay } from "@/lib/customers"
+import { formatDuration, websiteDays, type WebsiteRange, type WebsiteSource } from "@/lib/insights"
 import { useBot, useBotLogs, useBotWebsite, type Bot } from "@/lib/queries"
 import { href, navigate, useParam, useRoute } from "@/lib/router"
 import { cn } from "@/lib/utils"
@@ -34,7 +34,6 @@ import { useToast } from "@/components/toaster"
 import { TrendLine } from "@/components/trend-line"
 import { ChangeTag } from "@/pages/apps/versions"
 
-const DAY = 86400000
 const SENTRY_BOT_URL = "https://nineva-studios.sentry.io/issues/?project=4512413038936064"
 const BOT_SITE = "https://tt.smashyapps.com"
 const TABS = ["overview", "analytics", "logs", "claims", "profiles", "feedback"] as const
@@ -147,14 +146,7 @@ function DailyInteractionsChart({ days, avgDaily, peakDay }: { days: { day: stri
 function SiteTrafficChart({ days, range, onRange }: { days: BotWebsiteData["days"]; range: WebsiteRange; onRange: (r: WebsiteRange) => void }) {
   const [at, setAt] = useState<number | null>(null)
   const count = range === "90d" ? 90 : 30
-  const series = useMemo(() => {
-    const byDay = new Map((days ?? []).map((d) => [d.day, d]))
-    const now = Date.now()
-    return Array.from({ length: count }, (_, i) => {
-      const day = utcDay(now - (count - 1 - i) * DAY)
-      return byDay.get(day) ?? { day, users: 0, newUsers: 0, sessions: 0, engagedSessions: 0, pageviews: 0, avgDuration: 0 }
-    })
-  }, [days, count])
+  const series = useMemo(() => websiteDays(days, count), [days, count])
   const max = Math.max(1, ...series.map((d) => d.users))
   const shown = at === null ? null : series[at]
   const totalSessions = series.reduce((n, d) => n + d.sessions, 0)
@@ -174,7 +166,7 @@ function SiteTrafficChart({ days, range, onRange }: { days: BotWebsiteData["days
             </div>
           ))}
         </div>
-        <div className="mt-1 flex justify-between text-[11px] text-muted-foreground"><span>{dayLabel(series[0].day)}</span><span>Today</span></div>
+        <div className="mt-1 flex justify-between text-[11px] text-muted-foreground"><span>{dayLabel(series[0].day)}</span><span>{dayLabel(series.at(-1)!.day, utcDay(Date.now()))}</span></div>
         {shown && (
           <div className="chart-readout pointer-events-none absolute top-5 z-10 w-56 rounded-md border bg-popover px-3 py-2 text-xs shadow-md"
             style={at! > series.length / 2 ? { right: `${100 - ((at! + 0.5) / series.length) * 100}%` } : { left: `${((at! + 0.5) / series.length) * 100}%` }}>
@@ -516,12 +508,7 @@ export function BotPage() {
   const metrics = useMemo(() => (b ? botMetrics(b) : null), [b])
   const classified = useMemo(() => classifyUsage(b?.usage), [b?.usage])
   const parsedLogs = useMemo(() => parseBotLogs(logsQuery.data?.logs ?? ""), [logsQuery.data?.logs])
-  const webSpark = useMemo(() => {
-    const byDay = new Map((site.data?.days ?? []).map((d) => [d.day, d.users]))
-    if (!byDay.size) return undefined
-    const now = Date.now()
-    return Array.from({ length: 30 }, (_, i) => byDay.get(utcDay(now - (29 - i) * DAY)) ?? 0)
-  }, [site.data?.days])
+  const webSpark = useMemo(() => site.data?.days?.length ? websiteDays(site.data.days, 30, undefined, true).map((d) => d.users) : undefined, [site.data?.days])
 
   if (!b || !metrics) return <><PageHeader title="Table Tennis Bot" actions={actions} />{bot.error ? <Alert variant="destructive"><CircleAlert /><AlertDescription>{bot.error.message}</AlertDescription></Alert> : <Skeleton className="h-64 rounded-xl" />}</>
   const s = b.stats, stale = !!bot.error

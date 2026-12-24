@@ -154,7 +154,7 @@ function MarketReport({ market }: { market: AsoMarket }) {
   const unused = (r.unused?.items ?? []).filter((u) => u.potential === "high" || u.potential === "medium").slice(0, 16)
   const targets = keywords.filter((k) => k.verdict === "target").length
   const moved = keywords.filter((k) => k.improved != null)
-  const up = moved.filter((k) => k.improved! > 0).length, down = moved.filter((k) => k.improved! < 0).length + keywords.filter((k) => k.change === "dropped").length
+  const up = moved.filter((k) => k.improved! > 0).length + keywords.filter((k) => k.change === "entered").length, down = moved.filter((k) => k.improved! < 0).length + keywords.filter((k) => k.change === "dropped").length
   return (
     <div className="grid gap-4">
       <section className="rounded-lg border bg-card px-4 py-3">

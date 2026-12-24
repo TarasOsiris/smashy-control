@@ -1,7 +1,7 @@
 import { IN_PROGRESS, isProduction, liveVersion, markable, NEEDS_OWNER, PASSIVE, platformsOf, PLATFORMS, splitGuide, statusLabel, statusSince, statusTone, STORES, SUBMITTED, TRACKS, type App, type AppsData, type Change, type Purchase, type Release, type ReleaseEvent, type TestGuide } from "./applog"
 import { compareVersions, ISSUE_MIN_PEOPLE, percentFine, plainVersion, releaseHealth, type Analytics, type Issue, type ReleaseHealth } from "./health"
 import { money, number, plural } from "./format"
-import type { Review, WebsiteSummaryRow } from "./insights"
+import { websiteDays, type Review, type WebsiteSummaryRow } from "./insights"
 import { href } from "./router"
 import { RISKS, SENTRY_ORG, utcDay, type Risk, type TriageResult } from "./customers"
 
@@ -249,13 +249,14 @@ export type KpiExtras = { reviews?: Review[]; risk?: RiskSummary; website?: Webs
 
 /**
  * How an app is doing at a glance: recurring revenue and subscriptions with their trend, revenue and new subscribers
- * over the last seven days against the seven before, weekly active people, store ratings, crash-free users on each live
+ * over the last seven full days against the seven before, weekly active people, store ratings, crash-free users on each live
  * version, new Sentry issues and (for the owner) customers at risk.
  */
 export function appKpis(data: AppsData, app: App, analytics?: Analytics, ratings: Rating[] = [], now = Date.now(), extras: KpiExtras = {}): Kpi[] {
   const rows = (data.purchases.filter((p) => p.appId === app.id) as Snapshot[]).sort((x, y) => x.day.localeCompare(y.day))
   const window = (from: number, to: number) => { const days = new Set(Array.from({ length: to - from }, (_, i) => utcDay(now - (from + i) * DAY))); return rows.filter((r) => days.has(r.day)) }
-  const week = window(0, 7), before = window(7, 14)
+  // Seven full days that end yesterday against the seven before: a part of today would always read as a fall. The trend lines end yesterday too.
+  const week = window(1, 8), before = window(8, 15)
   const sum = (list: Snapshot[], key: "revenue" | "subscriptions" | "trials") => list.reduce((n, r) => n + (Number(r[key]) || 0), 0)
   const kpis: Kpi[] = []
   const snapshots = rows.filter((r) => r.mrr != null), latest = snapshots.at(-1)
@@ -269,7 +270,7 @@ export function appKpis(data: AppsData, app: App, analytics?: Analytics, ratings
   if (rows.length) {
     const revenue = sum(week, "revenue"), was = sum(before, "revenue")
     const daily = new Map(rows.map((r) => [r.day, Number(r.revenue) || 0]))
-    kpis.push({ key: "revenue", label: "Revenue, last 7 days", value: revenue, format: "money", change: relativeChange(revenue, was, "money"), delta: revenue - was, note: "vs the 7 days before", spark: Array.from({ length: 30 }, (_, i) => daily.get(utcDay(now - (29 - i) * DAY)) ?? 0) })
+    kpis.push({ key: "revenue", label: "Revenue, last 7 days", value: revenue, format: "money", change: relativeChange(revenue, was, "money"), delta: revenue - was, note: "to yesterday, vs the 7 days before", spark: Array.from({ length: 30 }, (_, i) => daily.get(utcDay(now - (30 - i) * DAY)) ?? 0) })
     const subs = sum(week, "subscriptions"), subsWas = sum(before, "subscriptions")
     kpis.push({ key: "subscriptions", label: "New subscribers, 7 days", value: subs, format: "number", change: relativeChange(subs, subsWas, "number"), delta: subs - subsWas, note: `${sum(week, "trials")} trials started` })
   }
@@ -278,8 +279,7 @@ export function appKpis(data: AppsData, app: App, analytics?: Analytics, ratings
   const web7 = extras.website?.updated ? extras.website.summary?.["7d"] : undefined
   if (web7) {
     const prev = extras.website?.summary?.prev7d
-    const byDay = new Map((extras.website?.days ?? []).map((d) => [d.day, d.users]))
-    const spark = byDay.size ? Array.from({ length: 30 }, (_, i) => byDay.get(utcDay(now - (29 - i) * DAY)) ?? 0) : undefined
+    const spark = extras.website?.days?.length ? websiteDays(extras.website.days, 30, now, true).map((d) => d.users) : undefined
     const eng = web7.sessions > 0 ? `${Math.round((web7.engagedSessions / web7.sessions) * 100)}% engaged` : undefined
     kpis.push({
       key: "website", label: "Website, 7 days", value: web7.users, format: "number",

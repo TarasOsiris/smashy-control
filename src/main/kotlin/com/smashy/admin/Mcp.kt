@@ -58,8 +58,6 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
     companion object {
         val versions = listOf("2025-11-25", "2025-06-18", "2025-03-26")
         private const val maxOutput = 200_000
-        /** Minutes after which an import counts as late (the panel's staleImports). */
-        private val importLimits = linkedMapOf("commits" to 30, "releases" to 45, "purchases" to 180, "analytics" to 180, "sentry" to 180, "portraits" to 180, "reviews" to 840, "uptime" to 15)
         /** Store states of a version still on its way (the app log's IN_PROGRESS). */
         private val inProgress = setOf("WAITING_FOR_REVIEW", "IN_REVIEW", "PENDING_APPLE_RELEASE", "ACCEPTED", "PROCESSING_FOR_DISTRIBUTION", "PREPARE_FOR_SUBMISSION", "READY_FOR_REVIEW",
             "WAITING_FOR_EXPORT_COMPLIANCE", "PENDING_DEVELOPER_RELEASE", "inProgress", "draft", "halted")
@@ -95,9 +93,9 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
     private fun actor(grant: Grant) = (grant.member?.let { id -> "member:" + (db.rows("SELECT name FROM members WHERE id=?", id).firstOrNull()?.str("name") ?: id) } ?: db.owner().orEmpty()) + " via Claude"
 
     val tools: List<McpTool> = listOf(
-        McpTool("list_apps", "List apps", "apps", "The studio's apps with their slugs, platforms, repositories, store links and linked Sentry/PostHog projects, and when each data import (commits, releases, purchases, analytics, sentry, portraits) last arrived. Start here.",
+        McpTool("list_apps", "List apps", "apps", "The studio's apps with their slugs, platforms, repositories, store links and linked Sentry/PostHog projects, and when each data import (commits, releases, purchases, analytics, sentry, portraits, ads, website, aso) last arrived. Start here.",
             schema()) { _, _ -> listApps() },
-        McpTool("get_app_overview", "Get app overview", "apps", "One app at a glance, as its page in the panel opens: headline figures (monthly recurring revenue against 30 days ago, active subscriptions and trials, revenue and new subscribers over the last 7 days against the 7 before, the store rating, crash-free users on each live version against the previous one), each platform's live version with its store, build and live date, the newest version on its way with its store status, changes waiting to be tested, unhappy reviews in the last 30 days, new crash and error issues this week, customers at risk (with the customers permission) and late imports.",
+        McpTool("get_app_overview", "Get app overview", "apps", "One app at a glance, as its page in the panel opens: headline figures (monthly recurring revenue against 30 days ago, active subscriptions and trials, revenue and new subscribers over the 7 full days to yesterday against the 7 before, the store rating, crash-free users on each live version against the previous one), each platform's live version with its store, build and live date, the newest version on its way with its store status, changes waiting to be tested, unhappy reviews in the last 30 days, new crash and error issues this week, customers at risk (with the customers permission) and late imports.",
             schema(appRequired, required = listOf("app"))) { a, g -> appOverview(a, g) },
         McpTool("get_changes", "Get changes", "apps", "What shipped: default-branch GitHub commits per app, typed (feature, fix, ui = design, perf = performance, l10n = localization, aso, monetization, marketing, tooling, tests, docs, release = version bump, refactor, revert) and tagged by platform, with author, AI co-authors, whether someone marked it checked, and the captions of attached screenshots (testers see the images in the panel for 30 days). Details include the commit body with its 'How to test' guide.",
             schema(appOptional, daysArg(7, 90), "type" to s("Only this change type.", listOf("feature", "fix", "ui", "perf", "l10n", "aso", "monetization", "marketing", "tooling", "tests", "docs", "release", "refactor", "revert")), platformArg, "search" to s("Only changes whose title or body contains this text."),
@@ -105,7 +103,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
                 "limit" to i("Most changes to return, newest first.", 1, 500, 100))) { a, _ -> changes(a) },
         McpTool("get_releases", "Get store releases", "apps", "App Store, TestFlight, Google Play and direct-download (Sparkle) releases: the current release per store and track, and every status change in the window (submitted, in review, ready for sale, rolled out, ...), with release notes.",
             schema(appOptional, daysArg(30, 365), platformArg, "store" to s("Only this store.", AppLog.stores))) { a, _ -> releases(a) },
-        McpTool("get_revenue", "Get revenue", "apps", "Daily RevenueCat figures summed over the period and per day, week or month, next to the period before: revenue, paid transactions, new paid subscriptions, trials, refunds, expired subscriptions and estimated cancellations (auto-renew turned off). Per app when no app is given.",
+        McpTool("get_revenue", "Get revenue", "apps", "Daily RevenueCat figures summed over the period (today included, though it is not over) and per day, week or month, with the full days to yesterday next to as many days before when the import covers them: revenue, paid transactions, new paid subscriptions, trials, refunds, expired subscriptions and estimated cancellations (auto-renew turned off). Per app when no app is given.",
             schema(appOptional, daysArg(30, 365), "group_by" to s("Series granularity; default day up to 31 days, else week.", listOf("day", "week", "month", "none")))) { a, _ -> revenue(a) },
         McpTool("get_customer_events", "Get customer events", "apps", "What happened to individual RevenueCat customers, newest first: $customerKinds. With store, country, product and USD amount. Counts per kind and paid/refunded totals.",
             schema(appOptional, daysArg(7, 180), "kinds" to strings("Only these kinds.", AppLog.customerKinds), "country" to s("Only this two-letter country code."), "limit" to i("Most events to return.", 1, 1000, 100))) { a, _ -> customerEvents(a) },
@@ -122,7 +120,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
             schema(appRequired, platformArg, "version" to s("Version, e.g. 1.12."), required = listOf("app"))) { a, _ -> version(a) },
         McpTool("get_reviews", "Get store reviews and ratings", "apps", "App Store and Google Play reviews (rating, title, text, country or language, version when Google Play gives it, whether a reply was posted) and the latest App Store rating per platform with the current version's rating. App Store reviews carry no version; Google Play only lists text reviews from the last week.",
             schema(appOptional, daysArg(30, 180), "max_rating" to i("Only reviews with at most this many stars, e.g. 2 for the unhappy ones.", 1, 5), "store" to s("Only this store.", listOf("app_store", "play")), "limit" to i("Most reviews to return, newest first.", 1, 500, 50))) { a, _ -> reviews(a) },
-        McpTool("get_website_analytics", "Get landing page analytics", "apps", "Google Analytics 4 traffic for an app's landing page (or every app with GA4 connected): visitors, sessions, engagement rate, page views and duration over 7d (vs prior 7d), 30d and 90d, daily trend, top traffic sources, top pages, countries, devices and outbound store link clicks.",
+        McpTool("get_website_analytics", "Get landing page analytics", "apps", "Google Analytics 4 traffic for an app's landing page (or every app with GA4 connected): visitors, sessions, engagement rate, page views and duration over 7d (full days to yesterday, vs prior 7d), 30d and 90d, the people who used a store link, daily trend, top traffic sources, top pages, countries, devices and outbound store link clicks.",
             schema(appOptional, "range" to s("Breakdown window: 30d or 90d (default 30d).", listOf("30d", "90d")))) { a, _ -> websiteAnalytics(a) },
         McpTool("get_aso_report", "Get ASO report", "apps", "The latest weekly Pumf.it App Review report for each market (an app in one store country) followed in Pumf: verdict, headline and key points, metrics (rating, ratings count, chart position, keywords ranked) next to the previous report, listing checks (good, warn, bad), prioritized recommendations with effort and what to watch, how the previous advice worked out, and the keyword table with each keyword's rank per country, its change since the previous report, verdict (target, keep, drop) and reason. With details: niche demand and competitors, paste-ready suggested title, subtitle and keyword field next to the live listing, alternative listing strategies, review complaint and praise themes of the app and its rivals, and phrases not used yet. Every app in brief when no app is given.",
             schema(appOptional, platformArg, "details" to b("Include niche, suggested metadata, strategies, review themes and unused phrases. Ask per platform when an app has several markets.", false))) { a, _ -> asoReport(a) },
@@ -152,7 +150,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
             customerAnalysisInput, readOnly = false, additionalScope = "customers") { a, g ->
             analyses.requestCustomer(log, requireApp(a).long("id"), analysisCustomer(a), actor(g))
         },
-        McpTool("get_ad_performance", "Get Apple Ads performance", "customers", "Apple Ads spend of one app per campaign, ad group and keyword (impressions, taps, installs) next to the customers the ads brought (by their attribution): trials, paying customers, revenue, and cost per trial and per paying customer, with what each is now (running or paused, a campaign's daily budget and countries, a bid). With days, the spend and installs of the same number of days before, in total and per campaign, when the import covers them. Empty until Apple Ads credentials are configured on the host.",
+        McpTool("get_ad_performance", "Get Apple Ads performance", "customers", "Apple Ads spend of one app per campaign, ad group and keyword (impressions, taps, installs) next to the customers the ads brought (by their attribution): trials, paying customers, revenue, and cost per trial and per paying customer, with what each is now (running or paused, a campaign's daily budget and countries, a bid). With days, the spend and installs of the full days to yesterday and of as many days before, in total and per campaign, when the import covers them. Empty until Apple Ads credentials are configured on the host.",
             schema(appRequired, "days" to i("Only the last this many days, counting today (UTC); leave out for every imported day.", 1, 3650),
                 "keywords" to i("How many keywords to include, biggest spend first.", 0, 200, 30), required = listOf("app"))) { a, _ -> adPerformance(a) },
         McpTool("list_projects", "List server projects", "infra", "Every Coolify resource (applications, services, databases): status, domain, project and environment, the owner's display name and notes, containers, runtime share over 24 hours, error lines seen in its logs, and open incidents.",
@@ -259,7 +257,10 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
                     "appStore" to a.str("appStore"), "googlePlay" to a.str("playStore"), "appcast" to a.str("appcast"), "sentryProjects" to a["sentryProjects"],
                     "gaPropertyId" to a.str("gaPropertyId"), "posthog" to (a.long("posthogProject") > 0), "changes" to a.long("total"), "lastChange" to iso(a.long("lastAt")))
             },
-            "imports" to importLimits.map { (k, minutes) -> val at = times.long(k); o("source" to k, "lastArrived" to iso(at), "stale" to (now - at > minutes * 60_000L)) })
+            "imports" to Alerts.importLimits.keys.filter { times.long(it) > 0L }.map { k ->
+                val at = times.long(k); val late = Alerts.late(k, at, now)
+                o("source" to k, "lastArrived" to iso(at), "stale" to late, "oldestApp" to if (late) log.appImports(k).minByOrNull { it.at }?.name else null)
+            })
     }
 
     private fun changes(a: JsonObject): JsonElement {
@@ -307,14 +308,23 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         val app = app(a.text("app")); val days = a.int("days", 30, 1..365)
         val group = a.text("group_by")?.lowercase() ?: if (days <= 31) "day" else "week"
         require(group in setOf("day", "week", "month", "none")) { "group_by is day, week, month or none." }
-        val end = today(); val from = end.minusDays(days - 1L); val previousFrom = from.minusDays(days.toLong()); val previousTo = from.minusDays(1)
+        val end = today(); val from = end.minusDays(days - 1L)
+        // Today is not over, so the comparison is between full days: as many as asked for that end yesterday, and as many before them.
+        val fullFrom = from.minusDays(1); val fullTo = end.minusDays(1); val previousFrom = fullFrom.minusDays(days.toLong()); val previousTo = fullFrom.minusDays(1)
         val rows = log.purchases(app?.long("id")); val names = slugs()
+        // The first day that every app has: figures from before it are missing, not zero.
+        val firstDay = rows.groupBy { it.long("appId") }.values.maxOfOrNull { list -> list.minOf { it.str("day") } }
         fun between(first: LocalDate, last: LocalDate) = rows.filter { it.str("day") >= first.toString() && it.str("day") <= last.toString() }
-        val current = between(from, end); val previous = between(previousFrom, previousTo)
+        val current = between(from, end); val full = between(fullFrom, fullTo); val previous = between(previousFrom, previousTo)
+        val comparable = firstDay != null && firstDay <= previousFrom.toString()
         // MRR, active subscriptions and active trials are daily snapshots: a period takes each app's last known day, summed over apps.
         fun snapshot(list: List<JsonObject>, key: String) = list.groupBy { it.long("appId") }.values
             .mapNotNull { rows -> rows.filter { (it[key] as? JsonPrimitive)?.doubleOrNull != null }.maxByOrNull { it.str("day") }?.num(key) }.takeIf { it.isNotEmpty() }?.sum()
-        fun sumOf(list: List<JsonObject>, key: String) = list.mapNotNull { (it[key] as? JsonPrimitive)?.longOrNull }.takeIf { it.isNotEmpty() }?.sum()
+        // Null when the period starts before the first day that has the figure: a part of the sum would read as all of it.
+        fun sumOf(list: List<JsonObject>, key: String): Long? {
+            val whole = list.groupBy { it.long("appId") }.values.all { app -> (app.minBy { it.str("day") }[key] as? JsonPrimitive)?.longOrNull != null }
+            return if (whole && list.isNotEmpty()) list.sumOf { it.long(key) } else null
+        }
         fun totals(list: List<JsonObject>): JsonObject {
             val cancellations = list.mapNotNull { (it["cancellations"] as? JsonPrimitive)?.longOrNull }
             val converted = sumOf(list, "trialConversions"); val completed = sumOf(list, "completedTrials")
@@ -325,14 +335,18 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
                 "newCustomers" to sumOf(list, "newCustomers"), "trialConversions" to converted, "completedTrials" to completed,
                 "trialConversionPct" to if (converted != null && completed != null && completed > 0) pct(converted.toDouble() / completed) else null)
         }
+        fun revenueOf(list: List<JsonObject>, id: Long) = JsonPrimitive(money(list.filter { it.long("appId") == id }.sumOf { it.num("revenue") }))
+        fun span(first: LocalDate, last: LocalDate, list: List<JsonObject>) = JsonObject(mapOf("from" to JsonPrimitive(first.toString()), "to" to JsonPrimitive(last.toString())) + totals(list))
         fun bucket(day: String) = when (group) { "week" -> LocalDate.parse(day).with(DayOfWeek.MONDAY).toString(); "month" -> day.take(7); else -> day }
         return o("from" to from.toString(), "to" to end.toString(), "currency" to current.map { it.str("currency") }.distinct().joinToString().ifEmpty { "USD" },
-            "total" to totals(current), "previousPeriod" to JsonObject(mapOf("from" to JsonPrimitive(previousFrom.toString()), "to" to JsonPrimitive(previousTo.toString())) + totals(previous)),
+            "dataFrom" to firstDay?.takeIf { it > fullFrom.toString() },
+            "total" to totals(current), "fullDays" to span(fullFrom, fullTo, full), "previousPeriod" to if (comparable) span(previousFrom, previousTo, previous) else null,
             "byApp" to if (app != null) null else current.groupBy { it.long("appId") }.map { (id, list) ->
-                JsonObject(mapOf("app" to JsonPrimitive(names[id] ?: "?")) + totals(list) + ("previousRevenue" to JsonPrimitive(money(previous.filter { it.long("appId") == id }.sumOf { it.num("revenue") }))))
+                JsonObject(mapOf("app" to JsonPrimitive(names[id] ?: "?")) + totals(list) + ("fullDaysRevenue" to revenueOf(full, id)) +
+                    if (comparable) mapOf("previousRevenue" to revenueOf(previous, id)) else emptyMap())
             }.sortedByDescending { it.num("revenue") },
             "series" to if (group == "none") null else current.groupBy { bucket(it.str("day")) }.toSortedMap().map { (k, list) -> JsonObject(mapOf((if (group == "day") "day" else "${group}Of") to JsonPrimitive(k)) + totals(list)) },
-            "about" to "RevenueCat chart figures across stores. mrr, activeSubscriptions and activeTrials are the last day's snapshot; trial conversions count on the day the trial started. Cancellations are estimated from RevenueCat's daily set-to-cancel snapshot plus that day's expirations, so early days may lack them; unsettled days can still change.")
+            "about" to "RevenueCat chart figures across stores. total includes today, which is not over: compare fullDays with previousPeriod, not total. previousPeriod is left out when the import does not cover it, and dataFrom is the first day with figures when that is later than the start of fullDays. mrr, activeSubscriptions and activeTrials are the last day's snapshot; trial conversions count on the day the trial started, refunds on the day the store paid them back. Cancellations are estimated from RevenueCat's daily set-to-cancel snapshot plus that day's expirations, so early days may lack them; unsettled days can still change.")
     }
 
     private fun customerEvents(a: JsonObject): JsonElement {
@@ -401,7 +415,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         return o("since" to utcDay(since), "count" to list.size, "averageRating" to list.takeIf { it.isNotEmpty() }?.map { it.long("rating") }?.average()?.let(::round1),
             "byStars" to list.groupingBy { it.long("rating").toString() }.eachCount().toSortedMap(),
             "ratings" to data.list("summary").map { r -> o("app" to names[r.long("appId")], "platform" to r.str("platform"), "rating" to (r["rating"] as? JsonPrimitive)?.doubleOrNull?.let { (it * 100).roundToLong() / 100.0 },
-                "ratings" to r.long("count"), "version" to r.str("version"), "versionRating" to (r["versionRating"] as? JsonPrimitive)?.doubleOrNull?.let { (it * 100).roundToLong() / 100.0 }, "versionRatings" to r.long("versionCount"), "storefronts" to (r["countries"] as? JsonArray)?.map { countryName(it.jsonPrimitive.content) }) },
+                "ratings" to r.long("count"), "version" to r.str("version"), "versionRating" to (r["versionRating"] as? JsonPrimitive)?.doubleOrNull?.let { (it * 100).roundToLong() / 100.0 }, "versionRatings" to r.long("versionCount").takeIf { it > 0 }, "storefronts" to (r["countries"] as? JsonArray)?.map { countryName(it.jsonPrimitive.content) }) },
             "reviews" to list.take(limit).map { r -> o("at" to iso(r.long("at")), "app" to names[r.long("appId")], "store" to r.str("store"), "stars" to r.long("rating"), "title" to r.str("title"), "text" to r.str("body").take(1500),
                 "country" to r.str("territory").takeIf { it.isNotEmpty() }?.let(::countryName), "language" to r.str("language").takeIf { it.isNotEmpty() }?.let(::languageName), "version" to r.str("version"), "replied" to (r["responded"] == JsonPrimitive(true)).takeIf { it }) })
     }
@@ -415,7 +429,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
             "campaigns" to ads.list("campaigns").map { row(it, "campaign", "firstDay", "lastDay", "dailyBudget", "countries", "previous") },
             "adGroups" to ads.list("adGroups").map { row(it, "campaign", "adGroup", "bid") },
             "keywords" to ads.list("keywords").sortedByDescending { it.num("spend") }.take(keywords).map { row(it, "campaign", "adGroup", "keyword", "matchType", "bid") },
-            "about" to "Customers count toward a campaign or keyword by their Apple Search Ads attribution, only those first seen since the window's first day; revenue is what they paid so far, before store fees. Status, budget and bids are as of the last import.",
+            "about" to "Customers count toward a campaign or keyword by their Apple Search Ads attribution, only those first seen since the window's first day; revenue is what they paid so far, before store fees. Status, budget and bids are as of the last import. The totals include today, which is not over; previous holds the same number of full days before and, as compared, the full days that end yesterday: compare those two.",
             "previous" to ads["previous"])
     }
 
@@ -433,7 +447,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         if (data.long("updated") == 0L) return o("app" to app.str("slug"), "website" to app.str("website"), "gaPropertyId" to app.str("gaPropertyId"),
             "note" to "No Google Analytics data yet for this app.")
         return o("app" to app.str("slug"), "website" to app.str("website"), "propertyId" to data.str("propertyId"), "updated" to iso(data.long("updated")),
-            "range" to range, "summary" to data.child("summary"), "days" to data.list("days").takeLast(if (range == "90d") 90 else 30),
+            "range" to range, "summary" to data.child("summary"), "days" to data.list("days").filter { it.str("day") > today().minusDays(if (range == "90d") 90 else 30).toString() },
             "sources" to data.child("sources")?.list(range), "pages" to data.child("pages")?.list(range),
             "countries" to data.child("countries")?.list(range)?.map { c -> o("country" to countryName(c.str("country")), "code" to c.str("country"), "users" to c.long("users"), "sessions" to c.long("sessions")) },
             "devices" to data.child("devices")?.list(range), "outboundClicks" to data.child("clicks")?.list(range))
@@ -542,7 +556,8 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         val app = requireApp(a); val id = app.long("id"); val now = System.currentTimeMillis(); val day = today()
         val rows = log.purchases(id)
         fun window(from: Long, to: Long) = (from until to).map { day.minusDays(it).toString() }.toSet().let { days -> rows.filter { it.str("day") in days } }
-        val week = window(0, 7); val before = window(7, 14)
+        // The seven full days that end yesterday against the seven before: a part of today would always read as a fall.
+        val week = window(1, 8); val before = window(8, 15)
         // Percentages of small figures mislead ($90 → $0 reads −100%): below $MIN_CHANGE_BASE_USD only the difference is given.
         fun change(now: Double, then: Double) = if (then >= MIN_CHANGE_BASE_USD) pct((now - then) / then) else null
         fun snap(r: JsonObject?, key: String) = (r?.get(key) as? JsonPrimitive)?.doubleOrNull
@@ -585,8 +600,8 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
                 "top" to newIssues.sortedByDescending { it.long("users") }.take(3).map { Health.issueBrief(it, null) }),
             "customers" to customers?.let { all -> AppLog.customerBrief(all).let { b -> JsonObject(b - "customers" - "atRiskMonthly" + ("atRiskMonthlyUsd" to b["atRiskMonthly"]!!) +
                 ("riskReasons" to JsonArray(b["riskReasons"]!!.jsonArray.map { r -> r.jsonObject.let { JsonObject(it - "monthly" + ("monthlyUsd" to it["monthly"]!!)) } }))) } },
-            "lateImports" to log.importTimes().let { t -> importLimits.filter { (k, minutes) -> now - t.long(k) > minutes * 60_000L }.keys.toList() },
-            "about" to "Revenue figures are RevenueCat's (USD); MRR and active counts are the latest daily snapshot. Crash-free users count people and need $MIN_PEOPLE of them. Percent changes are left out when the earlier figure is under ${'$'}${MIN_CHANGE_BASE_USD.toInt()}; the USD difference is always given. Details: get_revenue, get_version, get_testing_queue, get_reviews, list_issues, list_customers.")
+            "lateImports" to log.importTimes(id).let { t -> Alerts.importLimits.keys.filter { Alerts.late(it, t.long(it), now) } },
+            "about" to "Revenue figures are RevenueCat's (USD); the 7-day figures are the seven full days that end yesterday (UTC). MRR and active counts are the latest daily snapshot. Crash-free users count people and need $MIN_PEOPLE of them. Percent changes are left out when the earlier figure is under ${'$'}${MIN_CHANGE_BASE_USD.toInt()}; the USD difference is always given. Details: get_revenue, get_version, get_testing_queue, get_reviews, list_issues, list_customers.")
     }
 
     /** The platform's production release and when its shipped build was made (the app log's Testing tab uses the same rule). */
@@ -750,10 +765,10 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         val chosen = all.filter { c ->
             when (filter) {
                 "paying" -> Portrait.paying(c); "non_paying" -> !Portrait.paying(c); "at_risk" -> Portrait.risk(c) != null
-                "subscribers" -> c.str("status") == "active" && !Portrait.grant(Portrait.plan(c)); "trials" -> c.str("status") == "trialing"
+                "subscribers" -> c.str("status") == "active" && !Portrait.grant(Portrait.plan(c)); "trials" -> Portrait.inTrial(c)
                 "lapsed" -> c.str("status") == "expired" && c.num("spent") > 0; "trial_ended" -> c.str("status") == "expired" && c.num("spent") <= 0
                 "billing_issues" -> c.str("status") in setOf("in_grace_period", "in_billing_retry"); "one_time" -> c.str("status") == "purchase"
-                "free_access" -> Portrait.plan(c)?.let { Portrait.grant(it) && Portrait.access(it) } == true
+                "free_access" -> Portrait.freeAccess(c)
                 "from_ads" -> Portrait.attribution(c)?.get("ads") == JsonPrimitive(true); "with_errors" -> Portrait.issues(c).isNotEmpty()
                 "all" -> true; else -> throw IllegalArgumentException("Filter is ${customerFilters.joinToString()}.")
             } && (search == null || Portrait.contact(c).let { who -> listOfNotNull(c.str("id"), who.name, who.email).any { it.lowercase().contains(search) } })
@@ -764,9 +779,9 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         })
         val links = data.child("links"); val analysed = analyses.customerStatuses(app.long("id"))
         return o("app" to app.str("slug"), "platform" to platform,
-            "summary" to o("customers" to all.size, "nonPaying" to all.count { !Portrait.paying(it) }, "paying" to all.count(Portrait::paying), "revenueUsd" to money(all.sumOf { it.num("spent") }),
+            "summary" to o("customers" to all.size, "nonPaying" to all.count { !Portrait.paying(it) }, "paying" to all.count(Portrait::paying), "everPaid" to all.count { it.num("spent") > 0 }, "revenueUsd" to money(all.sumOf { it.num("spent") }),
                 "subscribedNow" to all.count(Portrait::renewing), "cancelledStillRunning" to all.count { it.str("status") == "active" && !Portrait.renewing(it) && !Portrait.grant(Portrait.plan(it)) },
-                "inTrial" to all.count { it.str("status") == "trialing" }, "freeAccess" to all.count { c -> Portrait.plan(c)?.let { Portrait.grant(it) && Portrait.access(it) } == true },
+                "inTrial" to all.count(Portrait::inTrial), "freeAccess" to all.count(Portrait::freeAccess),
                 "usedAppThisWeek" to all.count { Portrait.lastActive(it) >= now - 7 * DAY },
                 "fromAds" to all.count { Portrait.attribution(it)?.get("ads") == JsonPrimitive(true) }, "knownSource" to all.count { (Portrait.attribution(it)?.str("source") ?: "Unknown") != "Unknown" },
                 "hitErrors" to all.count { Portrait.issues(it).isNotEmpty() }, "hadACrash" to all.count { c -> Portrait.issues(c).any(Portrait::crash) },
@@ -795,7 +810,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
                     "atRisk" to Portrait.risk(c)?.let { (why, ends, monthly) -> o("reason" to why, "accessEnds" to iso(ends), "monthlyUsd" to money(monthly)) },
                     "aiAnalysis" to analysed[c.str("id")]?.let { o("status" to it.str("status"), "finishedAt" to iso(it.long("finished")), "savedAt" to iso(it.long("saved"))) })
             },
-            "about" to "Spent is what the stores charged so far, before fees. App activity covers 180 days and errors 90. Three different places: country is where they are by IP address (PostHog's location, else where RevenueCat last saw them); storeCountry is the country of the store account (App Store, Google Play, …) their plan or purchase is on, which sets their price; deviceLanguage is the language set on their device. Platform is where last seen, from the newer PostHog or RevenueCat observation; missing platform data stays unknown.")
+            "about" to "Spent is what the stores charged so far, before fees. paying leaves out customers whose subscription ended; everPaid counts them, and revenueUsd is what everPaid spent. App activity covers 180 days and errors 90. Three different places: country is where they are by IP address (PostHog's location, else where RevenueCat last saw them); storeCountry is the country of the store account (App Store, Google Play, …) their plan or purchase is on, which sets their price; deviceLanguage is the language set on their device. Platform is where last seen, from the newer PostHog or RevenueCat observation; missing platform data stays unknown.")
     }
 
     private fun listAnalyses(a: JsonObject): JsonElement {
@@ -839,7 +854,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
                     "subscriptions" to r.list("subscriptions").map { s ->
                         if (Portrait.grant(s)) o("grant" to "free access granted in RevenueCat", "product" to s.str("product"), "access" to s["access"], "started" to iso(s.long("startsAt")),
                             "runs" to if (Portrait.access(s)) Portrait.grantEnds(s, now) else null, "ended" to if (!Portrait.access(s)) iso(Portrait.ends(s)) else null)
-                        else o("product" to s.str("product"), "period" to s.str("period"), "store" to s.str("store"), "status" to s.str("status"), "autoRenew" to s.str("autoRenew"), "access" to s["access"],
+                        else o("offer" to if (Portrait.freeOffer(s)) "free access from an offer code; it never renews and is not a cancelled trial" else null, "product" to s.str("product"), "period" to s.str("period"), "store" to s.str("store"), "status" to s.str("status"), "autoRenew" to s.str("autoRenew"), "access" to s["access"],
                             "started" to iso(s.long("startsAt")), "periodStarts" to iso(s.long("periodStartsAt")), "periodEnds" to iso(s.long("periodEndsAt")), "ends" to iso(s.long("endsAt")),
                             "usd" to money(s.num("usd")), "country" to countryName(s.str("country")), "offering" to s.str("offering"))
                     },

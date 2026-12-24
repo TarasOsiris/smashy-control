@@ -129,7 +129,7 @@ class McpTest {
             val captions = log.apps().first { it.str("slug") == "captions-bro" }.long("id")
             log.importPurchases(obj("app" to captions, "currency" to "USD", "days" to listOf(
                 obj("day" to today.toString(), "revenue" to 10.5, "transactions" to 2, "subscriptions" to 1, "trials" to 3),
-                obj("day" to today.minusDays(8).toString(), "revenue" to 4, "transactions" to 1))))
+                obj("day" to today.minusDays(8).toString(), "revenue" to 4, "transactions" to 1), obj("day" to today.minusDays(14).toString()))))
             val session = http.signIn("owner", password)
             val tokens = http.connect(session, scopes = listOf("apps", "customers", "infra"))
             val access = tokens.str("access_token"); assertTrue(access.startsWith("sca_")); assertTrue(tokens.str("refresh_token").startsWith("scr_"))
@@ -160,6 +160,12 @@ class McpTest {
             assertEquals("Ukraine", countryName("UKR")); assertEquals("United Kingdom", countryName("gb")); assertEquals("🇺🇦 Ukraine", countryLabel("ua")); assertEquals("Ukrainian", languageName("uk"))
             val revenue = http.toolJson(access, "get_revenue", obj("app" to "captions-bro", "days" to 7))
             assertEquals(10.5, revenue["total"]!!.jsonObject.num("revenue")); assertEquals(4.0, revenue["previousPeriod"]!!.jsonObject.num("revenue"))
+            // Today is not over: the comparison is between the seven full days to yesterday and the seven before them.
+            assertEquals(0.0, revenue["fullDays"]!!.jsonObject.num("revenue"))
+            assertEquals(listOf(today.minusDays(7), today.minusDays(1), today.minusDays(14), today.minusDays(8)).map { it.toString() }, listOf("fullDays", "previousPeriod").flatMap { k -> listOf("from", "to").map { revenue[k]!!.jsonObject.str(it) } })
+            // The import does not reach back 30 days: no comparison, and the first day it has.
+            val month = http.toolJson(access, "get_revenue", obj("app" to "captions-bro", "days" to 30))
+            assertFalse("previousPeriod" in month); assertEquals(today.minusDays(14).toString(), month.str("dataFrom")); assertFalse("newCustomers" in month["total"]!!.jsonObject, "the first days lack it")
             val total = revenue["total"]!!.jsonObject
             assertEquals(120.5, total.num("mrr")); assertEquals(40, total.long("activeSubscriptions")); assertEquals(3, total.long("activeTrials"))
             assertEquals(37.5, total.num("trialConversionPct")); assertEquals(50, total.long("newCustomers"))

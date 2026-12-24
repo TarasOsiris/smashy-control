@@ -50,7 +50,7 @@ export function FunnelSection({ app }: { app: App }) {
           <Steps title="Landing page (Google Analytics)" icon={Globe} steps={[
             { label: "Website visitors", value: f.website.visitors },
             { label: "Engaged sessions", value: f.website.engagedSessions, share: shareOf(f.website.engagedSessions, f.website.sessions), of: `of ${number(f.website.sessions)} sessions` },
-            ...(f.website.storeClicks > 0 ? [{ label: "Store link clicks", value: f.website.storeClicks, share: shareOf(f.website.storeClickUsers, f.website.visitors), of: "of visitors" }] : []),
+            ...(f.website.storeClicks > 0 ? [{ label: "Store link clicks", value: f.website.storeClicks, ...(f.website.storeClickUsers !== null ? { share: shareOf(f.website.storeClickUsers, f.website.visitors), of: "of visitors" } : {}) }] : []),
           ]} />
         )}
         {f.app && (

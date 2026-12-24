@@ -4,7 +4,7 @@ import type { App } from "@/lib/applog"
 import { countryName, flag } from "@/lib/countries"
 import { utcDay } from "@/lib/customers"
 import { dayLabel, number, plural, relative } from "@/lib/format"
-import { formatDuration, storeClickTotals, storeLinkKind, type WebsiteDay, type WebsiteRange, type WebsiteSource } from "@/lib/insights"
+import { formatDuration, storeClickTotals, storeLinkKind, websiteDays, type WebsiteDay, type WebsiteRange, type WebsiteSource } from "@/lib/insights"
 import { useWebsite } from "@/lib/queries"
 import { useParam } from "@/lib/router"
 import { cn } from "@/lib/utils"
@@ -16,7 +16,6 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { ChangeTag } from "./versions"
 
-const DAY = 86400000
 const RANGES = ["30d", "90d"] as const
 const SOURCE_MODES = ["channel", "source"] as const
 const DEVICE_ICON: Record<string, LucideIcon> = { desktop: Laptop, mobile: Smartphone, tablet: Tablet }
@@ -57,14 +56,7 @@ function RankedBars({ rows }: { rows: { key: string; label: ReactNode; value: nu
 function TrafficChart({ days, range, onRange }: { days: WebsiteDay[]; range: WebsiteRange; onRange: (r: WebsiteRange) => void }) {
   const [at, setAt] = useState<number | null>(null)
   const count = range === "90d" ? 90 : 30
-  const series = useMemo(() => {
-    const byDay = new Map(days.map((d) => [d.day, d]))
-    const now = Date.now()
-    return Array.from({ length: count }, (_, i) => {
-      const day = utcDay(now - (count - 1 - i) * DAY)
-      return byDay.get(day) ?? { day, users: 0, newUsers: 0, sessions: 0, engagedSessions: 0, pageviews: 0, avgDuration: 0 }
-    })
-  }, [days, count])
+  const series = useMemo(() => websiteDays(days, count), [days, count])
   const max = Math.max(1, ...series.map((d) => d.users))
   const shown = at === null ? null : series[at]
   const totalSessions = series.reduce((n, d) => n + d.sessions, 0)
@@ -84,7 +76,7 @@ function TrafficChart({ days, range, onRange }: { days: WebsiteDay[]; range: Web
             </div>
           ))}
         </div>
-        <div className="mt-1 flex justify-between text-[11px] text-muted-foreground"><span>{dayLabel(series[0].day)}</span><span>Today</span></div>
+        <div className="mt-1 flex justify-between text-[11px] text-muted-foreground"><span>{dayLabel(series[0].day)}</span><span>{dayLabel(series.at(-1)!.day, utcDay(Date.now()))}</span></div>
         {shown && (
           <div className="chart-readout pointer-events-none absolute top-5 z-10 w-56 rounded-md border bg-popover px-3 py-2 text-xs shadow-md"
             style={at! > series.length / 2 ? { right: `${100 - ((at! + 0.5) / series.length) * 100}%` } : { left: `${((at! + 0.5) / series.length) * 100}%` }}>
@@ -137,7 +129,7 @@ export function WebsiteTab({ app }: { app: App }) {
   const countries = data.countries?.[range] ?? []
   const devices = data.devices?.[range] ?? []
   const clicks = data.clicks?.[range] ?? []
-  const storeClicks = storeClickTotals(clicks, app)
+  const storeClicks = storeClickTotals(clicks, app, period)
   const engRate = period && period.sessions > 0 ? Math.round((period.engagedSessions / period.sessions) * 100) : null
   const viewsPerSession = period && period.sessions > 0 ? (period.pageviews / period.sessions).toFixed(1) : null
   const channels = groupChannels(sources)
@@ -160,7 +152,7 @@ export function WebsiteTab({ app }: { app: App }) {
             <dt className="flex items-center gap-1.5 text-xs text-muted-foreground"><Users className="size-3.5" />Visitors ({range})</dt>
             <dd className="mt-0.5 text-xl font-semibold tabular-nums">{number(period.users)}</dd>
             <dd className="mt-0.5 flex flex-wrap items-center gap-x-1 text-xs text-muted-foreground">
-              {week && prev && <><ChangeTag change={relativeChange(week.users, prev.users, "number")} delta={week.users - prev.users} format="number" /><span>7d vs prior</span></>}
+              {week && prev && <><ChangeTag change={relativeChange(week.users, prev.users, "number")} delta={week.users - prev.users} format="number" /><span title="The seven full days to yesterday, against the seven before">7d vs prior</span></>}
               {(!week || !prev) && <span>{number(period.newUsers)} new</span>}
             </dd>
           </div>
@@ -182,7 +174,7 @@ export function WebsiteTab({ app }: { app: App }) {
           <div className="rounded-lg border bg-card px-3 py-2.5">
             <dt className="flex items-center gap-1.5 text-xs text-muted-foreground"><Download className="size-3.5" />Store link clicks</dt>
             <dd className="mt-0.5 text-xl font-semibold tabular-nums">{storeClicks.clicks > 0 ? number(storeClicks.clicks) : "—"}</dd>
-            <dd className="mt-0.5 text-xs text-muted-foreground">{storeClicks.clicks > 0 ? `${plural(storeClicks.users, "visitor")} clicked a store link` : "App Store, Play & download links"}</dd>
+            <dd className="mt-0.5 text-xs text-muted-foreground">{storeClicks.clicks > 0 && storeClicks.users !== null ? `${plural(storeClicks.users, "visitor")} clicked a store link` : "App Store, Play & download links"}</dd>
           </div>
         </dl>
       )}

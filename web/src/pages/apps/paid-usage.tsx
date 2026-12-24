@@ -6,7 +6,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/u
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { customerName } from "@/lib/applog"
 import { countryCode, countryName, flag } from "@/lib/countries"
-import { activitySeries, contact, currentPlan, customerState, isGrant, isPaying, locationCountry, matchesSearch, utcDay, type Customer } from "@/lib/customers"
+import { activitySeries, contact, currentPlan, customerState, isFree, isPaying, locationCountry, matchesSearch, utcDay, type Customer } from "@/lib/customers"
 import { plural } from "@/lib/format"
 import { hrefWith, setParams, useParam, useRoute } from "@/lib/router"
 import { cn } from "@/lib/utils"
@@ -98,7 +98,7 @@ function ActivityBreakdown({ totals, total, threshold, selected }: {
 function CustomerIdentity({ customer, name }: { customer: Customer; name: string }) {
   const plan = currentPlan(customer)
   const purchase = customer.revenuecat?.purchases?.find((p) => p.status !== "refunded")
-  const payment = plan?.access && !isGrant(plan) ? plan : purchase ?? plan
+  const payment = plan?.access && !isFree(plan) ? plan : purchase ?? plan
   const location = countryCode(locationCountry(customer))
   const country = location || countryCode(payment?.country)
   const countryLabel = location ? countryName(country) : `Store country · ${countryName(country)}`

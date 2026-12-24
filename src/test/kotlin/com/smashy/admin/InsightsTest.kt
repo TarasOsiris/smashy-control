@@ -67,6 +67,10 @@ class InsightsTest {
             assertEquals(41L, ios.long("count")); assertEquals((4.6 * 11 + 5 * 30) / 41, ios["rating"]!!.jsonPrimitive.double, 1e-9)
             assertEquals(7L, ios.long("versionCount")); assertEquals("1.11", ios.str("version")); assertEquals(today, ios.str("day"))
             assertEquals(JsonNull, data["summary"]!!.jsonArray.map { it.jsonObject }.first { it.str("platform") == "mac" }["rating"])
+            // Without a reset, Apple gives the all-time figures as the version's own: they say nothing about the version.
+            insights.importReviews(obj("app" to app, "ratings" to listOf("us", "ua").map { obj("platform" to "ios", "country" to it, "day" to today, "rating" to 4.5, "count" to 10, "version" to "1.12", "versionRating" to 4.5, "versionCount" to 10) }))
+            val same = insights.reviews(app).list("summary").first { it.str("platform") == "ios" }
+            assertEquals(20L, same.long("count")); assertEquals(0L, same.long("versionCount")); assertEquals(JsonNull, same["versionRating"])
             assertEquals(0, insights.reviews(app + 1000)["reviews"]!!.jsonArray.size)
             assertFailsWith<NoSuchElementException> { insights.importReviews(obj("app" to 9999, "reviews" to emptyList<String>())) }
             assertFailsWith<IllegalArgumentException> { insights.importReviews(obj("app" to app, "ratings" to listOf(obj("platform" to "ios", "country" to "us", "day" to "today")))) }
@@ -216,18 +220,23 @@ class InsightsTest {
             val week = insights.ads(app, 7)
             assertEquals(day(6), week.str("since")); assertEquals(7L, week.long("rangeDays"))
             // Nothing spent in the 7 days before, and the import reaches back that far.
-            assertEquals(obj("spend" to 0.0, "installs" to 0, "complete" to true), week["previous"])
-            assertEquals(obj("spend" to 10.0, "installs" to 10, "complete" to false), insights.ads(app, 20)["previous"])
+            assertEquals(obj("spend" to 0.0, "installs" to 0, "complete" to true, "compared" to obj("spend" to 4.0, "installs" to 10)), week["previous"])
+            // Day 20 is one of the 20 full days that end yesterday, so nothing is left for the days before.
+            assertEquals(obj("spend" to 0.0, "installs" to 0, "complete" to false, "compared" to obj("spend" to 14.0, "installs" to 20)), insights.ads(app, 20)["previous"])
             val recent = week["campaigns"]!!.jsonArray.map { it.jsonObject }.first { it.long("campaignId") == 111L }
             assertEquals(listOf(4.0, 1L, 4.99), listOf(recent["spend"]!!.jsonPrimitive.double, recent.long("paying"), recent["revenue"]!!.jsonPrimitive.double))
             assertEquals(2, week["days"]!!.jsonArray.size, "the daily series is not cut to the window")
             // Each campaign, ad group and keyword against the same number of days before, once the import covers those days.
-            assertEquals(obj("spend" to 0.0, "installs" to 0), recent["previous"])
+            assertEquals(obj("spend" to 0.0, "installs" to 0, "compared" to obj("spend" to 4.0, "installs" to 10)), recent["previous"])
             insights.importAds(obj("app" to app, "from" to day(12), "to" to day(12), "rows" to listOf(ad(day(12), "campaign", 3.0))))
-            val ten = insights.ads(app, 10)
-            assertEquals(obj("spend" to 3.0, "installs" to 10, "complete" to true), ten["previous"])
+            // Today is not over: it is in the totals, but not in the comparison.
+            insights.importAds(obj("app" to app, "from" to day(0), "to" to day(0), "rows" to listOf(ad(day(0), "campaign", 1.5))))
+            val ten = insights.ads(app, 10); val compared = "compared" to obj("spend" to 4.0, "installs" to 10)
+            assertEquals(5.5, ten["campaigns"]!!.jsonArray.first().jsonObject["spend"]!!.jsonPrimitive.double)
+            // The ten full days before are days 11 to 20.
+            assertEquals(obj("spend" to 13.0, "installs" to 20, "complete" to true, compared), ten["previous"])
             fun previousOf(data: JsonObject, list: String, id: String, value: Long) = data[list]!!.jsonArray.map { it.jsonObject }.first { it.long(id) == value }["previous"]
-            assertEquals(obj("spend" to 3.0, "installs" to 10), previousOf(ten, "campaigns", "campaignId", 111))
+            assertEquals(obj("spend" to 13.0, "installs" to 20, compared), previousOf(ten, "campaigns", "campaignId", 111))
             // The keyword report starts later than the days before, so a keyword has no comparison (not a false "new").
             assertEquals(JsonNull, previousOf(ten, "keywords", "keywordId", 333))
             assertEquals(JsonNull, previousOf(insights.ads(app, 20), "campaigns", "campaignId", 111))

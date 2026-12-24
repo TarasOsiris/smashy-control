@@ -4,12 +4,12 @@ import userEvent from "@testing-library/user-event"
 import type { App, AppsData, Change, Release, ReleaseEvent } from "@/lib/applog"
 import { funnel } from "@/lib/funnel"
 import type { Analytics, Issue } from "@/lib/health"
-import type { AdsData, Review } from "@/lib/insights"
+import { storeClickTotals, websiteDays, type AdsData, type Review } from "@/lib/insights"
 import { appSummaries, applySnoozes, attention, totals, type Attention } from "@/lib/portfolio"
 import { riskReasons, type Customer } from "@/lib/customers"
 import { appKpis, byRisk, crashTone, productionCut, newIssuesLink, relativeChange, releaseChecklist, riskMap, versionsOf, type TestItem } from "@/lib/versions"
 import { mockApi, renderApp } from "./harness"
-import { member, routes } from "./fixtures"
+import { member, purchasesToYesterday, routes } from "./fixtures"
 
 const D = 86400000, now = Date.now()
 const app = { id: 1, slug: "captions-bro", name: "Captions Bro", platformKeys: ["ios", "mac", "android"] } as App
@@ -162,7 +162,7 @@ describe("apps overview", () => {
 
   it("adds up recurring revenue, revenue and customers at risk across apps", () => {
     const other = { ...app, id: 2, slug: "screenshot-bro" } as App
-    const d = data({ apps: [app, other], purchases: [purchase(0, 60, { mrr: 150 }), purchase(30, 0, { mrr: 100 }), purchase(9, 30), { ...purchase(0, 40, { mrr: 50 }), appId: 2 }] as AppsData["purchases"] })
+    const d = data({ apps: [app, other], purchases: [purchase(0, 60, { mrr: 150 }), purchase(30, 0, { mrr: 100 }), purchase(1, 60, { mrr: 150 }), purchase(9, 30), { ...purchase(0, 0, { mrr: 50 }), appId: 2 }, { ...purchase(2, 40, { mrr: 50 }), appId: 2 }] as AppsData["purchases"] })
     const rows = appSummaries(d, [app, other], undefined, undefined, [{ appId: 1, customers: 1, paying: 1, subscribedNow: 1, inTrial: 0, atRisk: 2, atRiskMonthly: 7.5 }], now)
     expect(totals(rows)).toMatchObject({ mrr: 200, mrrDelta: 50, mrrChange: 0.5, revenue: 100, revenueDelta: 70, atRisk: 2, atRiskMonthly: 7.5 })
   })
@@ -188,10 +188,11 @@ describe("funnel", () => {
 
 describe("apps home page", () => {
   it("leads with what needs attention and one row of figures per app, with customers at risk for the owner", async () => {
-    mockApi(routes())
+    const base = routes()
+    mockApi((path) => path.startsWith("/api/purchases") ? purchasesToYesterday() : base(path))
     await renderApp()
     const row = await waitFor(() => { const r = document.querySelector('[data-app="captions-bro"]'); expect(r).not.toBeNull(); return r as HTMLElement })
-    expect(row).toHaveTextContent(/Captions Bro.*iOS 1\.11.*Android 0\.1\.18.*\$50\.94/)
+    expect(row).toHaveTextContent(/Captions Bro.*iOS 1\.11.*Android 0\.1\.18.*\$12\.50/)
     expect(within(row).getByRole("link", { name: /Captions Bro/ })).toHaveAttribute("href", "#apps?app=captions-bro")
     expect(await screen.findByRole("columnheader", { name: "At risk" })).toBeInTheDocument()
     await waitFor(() => expect(document.querySelector('[data-kind="risk"]')).toHaveTextContent(/2 customers are about to stop paying.*\$7\.32 a month at stake · 1 turned off renewal, 1 payment failing/))
@@ -408,7 +409,7 @@ describe("website analytics (GA4)", () => {
       "7d": { users: 240, newUsers: 210, sessions: 310, engagedSessions: 200, pageviews: 490, avgDuration: 84 },
       prev7d: { users: 180, newUsers: 160, sessions: 230, engagedSessions: 140, pageviews: 360, avgDuration: 72 },
       "30d": { users: 920, newUsers: 810, sessions: 1200, engagedSessions: 780, pageviews: 1900, avgDuration: 81 },
-      "90d": { users: 2500, newUsers: 2200, sessions: 3400, engagedSessions: 2100, pageviews: 5200, avgDuration: 79 },
+      "90d": { users: 2500, newUsers: 2200, sessions: 3400, engagedSessions: 2100, pageviews: 5200, avgDuration: 79, storeClicks: 210, storeClickUsers: 150 },
     },
     days: [{ day: day(0), users: 42, newUsers: 38, sessions: 55, engagedSessions: 37, pageviews: 90, avgDuration: 91 }],
     sources: { "30d": [{ channel: "Organic Search", sourceMedium: "google / organic", users: 500, sessions: 650, engagedSessions: 450 }], "90d": [] },
@@ -434,7 +435,16 @@ describe("website analytics (GA4)", () => {
 
     // Funnel includes Landing page (GA4) step when website data exists.
     const f = funnel(data({}), app, undefined, undefined, now, web)
-    expect(f.website).toEqual({ visitors: 2500, sessions: 3400, engagedSessions: 2100, storeClicks: 210, storeClickUsers: 190 })
+    expect(f.website).toEqual({ visitors: 2500, sessions: 3400, engagedSessions: 2100, storeClicks: 210, storeClickUsers: 150 })
+  })
+
+  it("ends the daily series at the last day Google Analytics has, and counts people on store links once or not at all", () => {
+    const row = (ago: number) => ({ day: day(ago), users: 5, newUsers: 0, sessions: 5, engagedSessions: 0, pageviews: 5, avgDuration: 0 })
+    // The property is in a time zone where today has not begun: no empty bar for it.
+    expect(websiteDays([row(1), row(3)], 3, now).map((d) => [d.day, d.users])).toEqual([[day(3), 5], [day(2), 0], [day(1), 5]])
+    expect(websiteDays([row(0)], 2, now).map((d) => d.day)).toEqual([day(1), day(0)])
+    const clicks = [{ url: "https://apps.apple.com/us/app/captions-bro/id6770987720", clicks: 8, users: 5 }, { url: "https://apps.apple.com/app/id6770987720", clicks: 3, users: 3 }]
+    expect(storeClickTotals(clicks, { ascId: "6770987720" })).toEqual({ clicks: 11, users: null })
   })
 
   it("renders Website tab metrics, sources, pages, countries and store link clicks", async () => {

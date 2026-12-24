@@ -6,7 +6,7 @@ import { atRisk, monthlyValue, type Customer } from "@/lib/customers"
 import type { Analytics } from "@/lib/health"
 import { appKpis, buildLabel, byBuild, productionCut, testingQueue, versionsOf } from "@/lib/versions"
 import { mockApi, renderApp } from "./harness"
-import { member, routes } from "./fixtures"
+import { member, purchasesToYesterday, routes } from "./fixtures"
 
 const D = 86400000, now = Date.now()
 const app = { id: 1, slug: "captions-bro", name: "Captions Bro", platformKeys: ["ios", "android"] } as App
@@ -79,12 +79,13 @@ describe("versions", () => {
   it("sums the last week against the one before and reads the newest subscription snapshot", () => {
     const day = (ago: number) => new Date(now - ago * D).toISOString().slice(0, 10)
     const p = (ago: number, revenue: number, extra: Record<string, unknown> = {}) => ({ appId: 1, day: day(ago), currency: "USD", revenue, transactions: 1, subscriptions: 1, trials: 2, refunds: 0, expired: 0, cancellations: null, incomplete: 0, ...extra })
-    const d = data({ purchases: [p(0, 30, { mrr: 150, actives: 40, activeTrials: 3 }), p(3, 20), p(8, 25), p(30, 5, { mrr: 100, actives: 30 })] as AppsData["purchases"] })
+    const d = data({ purchases: [p(0, 30, { mrr: 150, actives: 40, activeTrials: 3 }), p(3, 20), p(7, 30), p(8, 25), p(30, 5, { mrr: 100, actives: 30 })] as AppsData["purchases"] })
     const kpis = Object.fromEntries(appKpis(d, app, undefined, [{ label: "App Store", average: 4.6, count: 120 }], now).map((k) => [k.key, k]))
     expect(kpis.mrr).toMatchObject({ value: 150, change: 0.5 })
     expect(kpis.actives).toMatchObject({ value: 40, note: "and 3 in a trial" })
-    // $25 the week before is too little for a percentage: the figure gives the difference.
+    // Seven full days to yesterday: today's $30 is not in the figure. $25 the week before is too little for a percentage: the figure gives the difference.
     expect(kpis.revenue).toMatchObject({ value: 50, change: null, delta: 25 })
+    expect(kpis.revenue.spark?.slice(-3)).toEqual([20, 0, 0])
     expect(kpis.subscriptions).toMatchObject({ value: 2, note: "4 trials started" })
     expect(kpis.rating).toMatchObject({ value: 4.6, note: "120 ratings" })
     // Crash-free users of each live version, when Sentry has enough people on it.
@@ -110,7 +111,8 @@ describe("customers at risk", () => {
 
 describe("app page tabs", () => {
   it("gives members versions and a testing queue they can mark, but no customers", async () => {
-    const calls = mockApi(routes(member))
+    const base = routes(member)
+    const calls = mockApi((path) => path.startsWith("/api/purchases") ? purchasesToYesterday() : base(path))
     await renderApp("#apps?app=captions-bro&tab=testing")
     const user = userEvent.setup()
     expect(await screen.findByRole("tab", { name: /Testing\s*2/ })).toHaveAttribute("aria-selected", "true")
@@ -138,7 +140,7 @@ describe("app page tabs", () => {
     expect(live).toHaveTextContent(/1\.11.*Live on App Store.*live since/)
     expect(live.querySelector("[data-live-entry]")).toHaveTextContent(/App Store/)
     // Headline figures sit above the tabs: last week's revenue from the purchases import.
-    expect(document.querySelector('[data-kpi="revenue"]')).toHaveTextContent(/Revenue, last 7 days\$50\.94/)
+    expect(document.querySelector('[data-kpi="revenue"]')).toHaveTextContent(/Revenue, last 7 days\$12\.50.*to yesterday/)
   })
 })
 
@@ -191,8 +193,10 @@ describe("reviews, ads, uptime and conversion", () => {
 
   it("shows Apple Ads in its own tab: totals against the period before, campaigns with status and budget, and their keywords", async () => {
     const day = (ago: number) => new Date(Date.now() - ago * D).toISOString().slice(0, 10)
+    // $5 and 5 installs of the totals are from today, which is not over: the comparison leaves them out.
+    const compared = { spend: 115, installs: 75 }
     const paused = { ...ads.campaigns[0], campaignId: 2, campaign: "Captions Bro Canada", status: "PAUSED", dailyBudget: 5, countries: ["CA"], firstDay: null, lastDay: null, spend: 0, impressions: 0, taps: 0, installs: 0, totalInstalls: 0, customers: 0, trials: 0, paying: 0, revenue: 0, costPerTrial: null, costPerPaying: null }
-    const data = { ...ads, updated: Date.now() - 3600000, campaigns: [{ ...paused, previous: { spend: 0, installs: 0 } }, { ...ads.campaigns[0], status: "RUNNING", dailyBudget: 10, countries: ["US"], previous: { spend: 60, installs: 30 } }],
+    const data = { ...ads, updated: Date.now() - 3600000, campaigns: [{ ...paused, previous: { spend: 0, installs: 0, compared: { spend: 0, installs: 0 } } }, { ...ads.campaigns[0], status: "RUNNING", dailyBudget: 10, countries: ["US"], previous: { spend: 60, installs: 30, compared } }],
       keywords: [{ ...ads.keywords[0], status: "RUNNING", bid: 1.4 }, { ...ads.keywords[0], campaignId: 2, campaign: "Captions Bro Canada", keywordId: 4, keyword: "untertitel", spend: 5 }],
       days: [{ day: day(1), campaignId: 1, campaign: "Captions Bro US", spend: 120, currency: "USD", impressions: 9000, taps: 400, installs: 80, totalInstalls: 90 }] }
     const asked: string[] = []
@@ -200,19 +204,19 @@ describe("reviews, ads, uptime and conversion", () => {
       if (!path.startsWith("/api/ads")) return routes()(path)
       asked.push(path); const days = Number(new URLSearchParams(path.split("?")[1]).get("days")) || null
       // The 30 days before spent $60 for 30 installs; the import does not reach back 90 days before the 90-day window.
-      return { ...data, rangeDays: days, since: days ? day(days - 1) : data.since, previous: days ? { spend: 60, installs: 30, complete: days === 30 } : null }
+      return { ...data, rangeDays: days, since: days ? day(days - 1) : data.since, previous: days ? { spend: 60, installs: 30, complete: days === 30, compared } : null }
     })
     await renderApp("#apps?app=captions-bro&tab=ads")
     expect(await screen.findByRole("tab", { name: /Apple Ads\s*1/ })).toHaveAttribute("aria-selected", "true")
-    await waitFor(() => expect(document.querySelector('[data-ad-kpi="spend"]')).toHaveTextContent(/Spend, last 30 days\$120\.00\+?\$60\.00vs the 30 days before/))
+    await waitFor(() => expect(document.querySelector('[data-ad-kpi="spend"]')).toHaveTextContent(/Spend, last 30 days\$120\.00\+?\$55\.00vs the 30 days before/))
     expect(asked).toContain("/api/ads?app=1&days=30")
-    expect(document.querySelector('[data-ad-kpi="cpi"]')).toHaveTextContent(/Cost per install\$1\.50\$0\.50vs \$2\.00/)
+    expect(document.querySelector('[data-ad-kpi="cpi"]')).toHaveTextContent(/Cost per install\$1\.50\$0\.47vs \$2\.00/)
     expect(document.querySelector('[data-ad-kpi="paying"]')).toHaveTextContent(/Paying customers3\$40\.00 a payer/)
     expect(document.querySelector('[data-ad-kpi="revenue"]')).toHaveTextContent(/They paid\$119\.94.*0\.99× the spend/)
     // The running campaign first, with its budget and countries; the paused one stays listed.
     let rows = [...document.querySelectorAll(".ad-row")].map((r) => r.textContent)
-    // Without the app's name in front; each row against the 30 days before: spend +$60.00, cost per install down $0.50.
-    expect(rows[0]).toMatch(/^US.*Running.*🇺🇸.*\$120\.00\+?\$60\.00\$10\.00.*9,000.*400.*4%.*80\$1\.50\$0\.50.*6.*3.*\$119\.94.*\$40\.00/)
+    // Without the app's name in front; each row against the 30 days before: spend +$55.00, cost per install down $0.47.
+    expect(rows[0]).toMatch(/^US.*Running.*🇺🇸.*\$120\.00\+?\$55\.00\$10\.00.*9,000.*400.*4%.*80\$1\.50\$0\.47.*6.*3.*\$119\.94.*\$40\.00/)
     expect(rows[1]).toMatch(/^Canada.*Paused.*🇨🇦.*No delivery in this period.*\$0\.00\$5\.00/)
     const user = userEvent.setup()
     // A column heading sorts. Select it again to reverse the order, and a third time to show running campaigns first.
@@ -240,7 +244,7 @@ describe("reviews, ads, uptime and conversion", () => {
     expect(screen.getByText("Last 30 days, US, UTC days")).toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: /All campaigns/ }))
     expect(document.querySelectorAll(".ad-row")).toHaveLength(2)
-    expect(document.querySelector('[data-ad-kpi="installs"]')).toHaveTextContent(/Installs80167%.*vs before/)
+    expect(document.querySelector('[data-ad-kpi="installs"]')).toHaveTextContent(/Installs80150%.*vs before/)
     // Without the full 90 days before, no comparison: the spend a day instead.
     await user.click(screen.getByRole("radio", { name: "90d" }))
     await waitFor(() => expect(document.querySelector('[data-ad-kpi="spend"]')).toHaveTextContent(/Spend, last 90 days\$120\.00\$1\.33 a day/))
@@ -251,11 +255,11 @@ describe("reviews, ads, uptime and conversion", () => {
 
   it("narrows the Apple Ads figures and chart to a selected campaign, and keeps short names apart", async () => {
     const day = (ago: number) => new Date(Date.now() - ago * D).toISOString().slice(0, 10)
-    const us = { ...ads.campaigns[0], status: "RUNNING", dailyBudget: 10, previous: { spend: 100, installs: 40 } }
-    const de = { ...ads.campaigns[0], campaignId: 5, campaign: "Captions Bro Germany", status: "RUNNING", dailyBudget: 7, spend: 30, installs: 10, paying: 0, revenue: 0, costPerPaying: null, previous: { spend: 0, installs: 0 } }
+    const us = { ...ads.campaigns[0], status: "RUNNING", dailyBudget: 10, previous: { spend: 100, installs: 40, compared: { spend: 120, installs: 80 } } }
+    const de = { ...ads.campaigns[0], campaignId: 5, campaign: "Captions Bro Germany", status: "RUNNING", dailyBudget: 7, spend: 30, installs: 10, paying: 0, revenue: 0, costPerPaying: null, previous: { spend: 0, installs: 0, compared: { spend: 30, installs: 10 } } }
     // "captions bro us" would show as "us", the same as "Captions Bro US" without case: both keep their full names.
     const twin = { ...de, campaignId: 6, campaign: "captions bro us", spend: 5, installs: 1, previous: null }
-    const data = { ...ads, since: day(29), rangeDays: 30, previous: { spend: 100, installs: 40, complete: true }, campaigns: [us, de, twin], keywords: [],
+    const data = { ...ads, since: day(29), rangeDays: 30, previous: { spend: 100, installs: 40, complete: true, compared: { spend: 155, installs: 91 } }, campaigns: [us, de, twin], keywords: [],
       days: [{ day: day(1), campaignId: 1, campaign: "Captions Bro US", spend: 120, currency: "USD", impressions: 9000, taps: 400, installs: 80, totalInstalls: 90 },
         { day: day(2), campaignId: 5, campaign: "Captions Bro Germany", spend: 30, currency: "USD", impressions: 900, taps: 40, installs: 10, totalInstalls: 10 }] }
     mockApi((path) => path.startsWith("/api/ads") ? data : routes()(path))

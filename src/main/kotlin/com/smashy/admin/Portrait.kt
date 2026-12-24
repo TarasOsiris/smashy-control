@@ -11,6 +11,8 @@ import java.time.ZoneOffset
  */
 internal object Portrait {
     private const val DAY = 86_400_000L
+    /** Store trials are far shorter; a free period longer than this is a gift. */
+    private const val FREE_OFFER_DAYS = 90
     private const val SENTRY = "https://nineva-studios.sentry.io"
     private val months = mapOf("week" to 12.0 / 52, "month" to 1.0, "2 months" to 2.0, "3 months" to 3.0, "6 months" to 6.0, "year" to 12.0)
     /** Bookkeeping events that say nothing about what someone did. */
@@ -20,10 +22,22 @@ internal object Portrait {
     fun access(s: JsonObject) = (s["access"] as? JsonPrimitive)?.booleanOrNull == true
     /** Free access granted in the RevenueCat dashboard rather than bought; it never renews, so it is never "cancelled". */
     fun grant(s: JsonObject?) = s?.str("store") == "promotional"
-    /** The subscription that decides what the customer has now: a paid one that gives access, a grant that does, else the newest. */
+    /**
+     * A long free period from an offer code that never renews ("1 year free"). RevenueCat calls it a cancelled trial, but nobody
+     * cancelled anything and no payment was ever due.
+     */
+    fun freeOffer(s: JsonObject?) = s != null && !grant(s) && s.str("status") == "trialing" && s.str("autoRenew") == "will_not_renew" && s.num("usd") <= 0 &&
+        s.long("periodStartsAt") > 0 && ends(s) - s.long("periodStartsAt") > FREE_OFFER_DAYS * DAY
+    /** Access that costs nothing and leads to no payment: a grant or a long free offer. */
+    fun free(s: JsonObject?) = grant(s) || freeOffer(s)
+    /** Someone in a trial that can still become a payment. */
+    fun inTrial(c: JsonObject) = c.str("status") == "trialing" && !free(plan(c))
+    /** Someone whose access now is free: granted, or from a long free offer. */
+    fun freeAccess(c: JsonObject) = plan(c)?.let { free(it) && access(it) } == true
+    /** The subscription that decides what the customer has now: a paid one that gives access, a free one that does, else the newest. */
     fun plan(c: JsonObject): JsonObject? {
         val subs = c.child("revenuecat")?.list("subscriptions").orEmpty()
-        return subs.firstOrNull { access(it) && !grant(it) } ?: subs.firstOrNull(::access) ?: subs.firstOrNull()
+        return subs.firstOrNull { access(it) && !free(it) } ?: subs.firstOrNull(::access) ?: subs.firstOrNull()
     }
     fun ends(s: JsonObject) = s.long("periodEndsAt").takeIf { it > 0 } ?: s.long("endsAt")
     /** RevenueCat's "lifetime" grants end 200 years out; anything past 50 years is for life. */
@@ -35,6 +49,7 @@ internal object Portrait {
         val p = plan(c); val end = p?.let(::ends) ?: 0L; val cancelled = p?.str("autoRenew") == "will_not_renew"
         fun next(word: String) = if (end > 0) ", $word ${utcDay(end)}" else ""
         if (p != null && grant(p) && access(p)) return "free access granted in RevenueCat, " + grantEnds(p, now)
+        if (freeOffer(p) && access(p!!)) return "free access from an offer code" + next("until")
         return when (c.str("status")) {
             "free" -> "free user, no trial or purchase"
             "paused" -> "subscription paused"
@@ -43,19 +58,19 @@ internal object Portrait {
             "in_grace_period", "in_billing_retry" -> "billing issue, payment failing"
             "expired" -> if (c.num("spent") > 0) "lapsed" + next("ended") else "trial ended unpaid" + next("on")
             else -> c.child("revenuecat")?.list("purchases")?.firstOrNull().let { b ->
-                if (b?.str("status") == "refunded") "refunded" else "bought (one-time)" + (b?.long("at")?.takeIf { it > 0 }?.let { ", on ${utcDay(it)}" } ?: "")
+                if (b?.str("status") == "refunded") "refunded" else (if (b != null && b.num("usd") <= 0 && c.num("spent") <= 0) "free one-time purchase" else "bought (one-time)") + (b?.long("at")?.takeIf { it > 0 }?.let { ", on ${utcDay(it)}" } ?: "")
             }
         }
     }
 
     /**
      * The plan's price a month, as the Customers tab's monthlyValue: its USD catalog price, else `usd` (all it has brought in)
-     * split over the periods it ran. A Family Sharing member pays nothing themselves.
+     * split over the periods it ran, else the App Store price of the same plan. A Family Sharing member pays nothing themselves.
      */
     fun monthlyValue(p: JsonObject): Double {
         if (p.str("ownership") == "family_shared") return 0.0
         val m = months[p.str("period")] ?: 1.0
-        catalogPrice(p)?.let { return it / m }
+        (catalogPrice(p) ?: otherStorePrice(p).takeIf { p.num("usd") <= 0 })?.let { return it / m }
         val start = p.long("startsAt"); val periods = if (start > 0) maxOf(1L, Math.round((ends(p) - start) / (m * 30.44 * DAY))) else 1L
         return p.num("usd") / periods / m
     }
@@ -67,7 +82,7 @@ internal object Portrait {
 
     /** About to stop paying (the Customers tab's "At risk"): reason, when access ends, and the plan's value per month. */
     fun risk(c: JsonObject): Triple<String, Long, Double>? {
-        val p = plan(c)?.takeUnless(::grant) ?: return null
+        val p = plan(c)?.takeUnless(::free) ?: return null
         val monthly = monthlyValue(p); val cancelled = p.str("autoRenew") == "will_not_renew"
         return when {
             c.str("status") in setOf("in_grace_period", "in_billing_retry") -> Triple("payment failing", ends(p), monthly)

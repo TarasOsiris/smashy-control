@@ -233,6 +233,54 @@ class AppLogTest {
         }
     }
 
+    @Test fun `an import counts as arrived only when every app's part did`() {
+        Store(":memory:").use { db ->
+            val log = AppLog(db, seedApps = true); val now = System.currentTimeMillis()
+            val (first, second) = log.apps().map { it.long("id") }
+            fun import(app: Long) = log.importPortraits(obj("app" to app, "project" to "projf6cc2c24", "all" to emptyList<String>()))
+            import(first); import(second)
+            assertTrue(log.importTimes().long("portraits") > now - 60_000)
+            // One app's import fails for five hours while the other one arrives.
+            db.setting("import_portraits_at_$first", (now - 5 * 3_600_000L).toString())
+            assertEquals(now - 5 * 3_600_000L, log.importTimes().long("portraits")); assertTrue(log.importTime("portraits") > now - 60_000)
+            assertEquals(log.apps().first { it.long("id") == first }.str("name"), log.appImports("portraits").minBy { it.at }.name)
+            // Each app has its own time.
+            assertEquals(now - 5 * 3_600_000L, log.importTimes(first).long("portraits")); assertTrue(log.importTimes(second).long("portraits") > now - 60_000)
+            // Silent for two weeks: its key was removed, so it no longer counts.
+            db.setting("import_portraits_at_$first", (now - 15 * 86_400_000L).toString())
+            assertTrue(log.importTimes().long("portraits") > now - 60_000)
+        }
+    }
+
+    @Test fun `an optional import has no time until it arrives`() {
+        Store(":memory:").use { db ->
+            // An earlier version gave every import a time at its first start.
+            db.setting("import_ads_at", "1000"); db.setting("import_website_at", "1000"); Insights(db)
+            db.execute("INSERT INTO site_website(site,property_id,updated,summary,days,sources,pages,countries,devices,clicks) VALUES('tennis-bot','1',1,'{}','[]','{}','{}','{}','{}','{}')")
+            val times = AppLog(db, seedApps = true).importTimes()
+            assertEquals(listOf(0L, 1000L, 0L), listOf("ads", "website", "aso").map { times.long(it) }); assertTrue(times.long("commits") > 0)
+        }
+    }
+
+    @Test fun `a long free offer and a free purchase are neither trials nor payments nor at risk`() {
+        val now = System.currentTimeMillis(); val day = 86_400_000L
+        fun customer(status: String, sub: JsonObject? = null, buy: JsonObject? = null, spent: Double = 0.0) =
+            obj("id" to "c", "status" to status, "spent" to spent, "revenuecat" to obj("subscriptions" to listOfNotNull(sub), "purchases" to listOfNotNull(buy)))
+        fun sub(days: Long, vararg extra: Pair<String, Any?>) = JsonObject(obj("product" to "Yearly", "period" to "year", "store" to "app_store", "status" to "trialing", "autoRenew" to "will_not_renew", "access" to true, "usd" to 0,
+            "priceUsd" to 19.99, "startsAt" to now - day, "periodStartsAt" to now - day, "periodEndsAt" to now + days * day) + obj(*extra))
+        val gift = customer("trialing", sub(364)); val cancelled = customer("trialing", sub(2))
+        assertTrue(Portrait.freeAccess(gift)); assertFalse(Portrait.inTrial(gift)); assertEquals(null, Portrait.risk(gift))
+        assertTrue(Portrait.state(gift).startsWith("free access from an offer code, until "))
+        assertTrue(Portrait.inTrial(cancelled)); assertEquals("cancelled the trial", Portrait.risk(cancelled)!!.first); assertTrue(Portrait.state(cancelled).startsWith("trial cancelled"))
+        val brief = AppLog.customerBrief(listOf(gift, cancelled))
+        assertEquals(listOf(1L, 1L), listOf(brief.long("inTrial"), brief.long("atRisk")))
+        assertEquals("free one-time purchase", Portrait.state(customer("purchase", buy = obj("status" to "owned", "usd" to 0))))
+        assertEquals("bought (one-time)", Portrait.state(customer("purchase", buy = obj("status" to "owned", "usd" to 7), spent = 7.0)))
+        // A Google Play plan has no catalog price: before a first payment, the App Store price of the same plan stands in.
+        assertEquals(2.0, Portrait.monthlyValue(sub(2, "priceUsd" to null, "otherStoreUsd" to 24.0)))
+        assertEquals(1.0, Portrait.monthlyValue(sub(364, "priceUsd" to null, "otherStoreUsd" to 24.0, "usd" to 12)))
+    }
+
     @Test fun `daily purchases are stored per app and refreshed`() {
         Store(":memory:").use { db ->
             val log = AppLog(db, seedApps = true); val captions = log.apps().first { it.str("name") == "Captions Bro" }.long("id")

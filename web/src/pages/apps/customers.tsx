@@ -9,7 +9,7 @@ import { api, ApiError } from "@/lib/api"
 import { customerName, customerUrl, PAYMENT_KINDS, paymentCount, productName, type App, type CustomerEvent } from "@/lib/applog"
 import {
   acquisition, activitySeries, breakdown, currentPlan, customerState, deviceName, eventLabel, firstSeen, isPaying, journey, lastActive, overview, CUSTOMER_PLATFORMS, customerPlatform, normalizePlatform, type CustomerPlatform, posthogCustomerLink, sentryCustomerLink, sentryIssueLink, shortDate, utcDay,
-  type Customer, type CustomerIssue, type RcSubscription, CUSTOMER_SORTS, type CustomerSort, matchedId, matchesSearch, sortCustomers, sortName, sortsUp, riskReasons, RISK_REASONS, type CustomerLinks, type JourneyItem, type Session, atRisk, contact, grantEnds, isGrant, place, readAnalysis, usesNow, locationCountry, storeCountry, deviceLocale, localeLanguage, type AnalysisAction, type AnalysisSection, type CustomerAnalysis, type Finding, type FindingTone } from "@/lib/customers"
+  type Customer, type CustomerIssue, type RcSubscription, CUSTOMER_SORTS, type CustomerSort, matchedId, matchesSearch, sortCustomers, sortName, sortsUp, riskReasons, RISK_REASONS, type CustomerLinks, type JourneyItem, type Session, atRisk, contact, grantEnds, isGrant, isFreeOffer, inTrial, place, readAnalysis, usesNow, locationCountry, storeCountry, deviceLocale, localeLanguage, type AnalysisAction, type AnalysisSection, type CustomerAnalysis, type Finding, type FindingTone } from "@/lib/customers"
 import { clock, dateTime, dayLabel, money, number, plural, relative, time } from "@/lib/format"
 import { PaidUsage } from "./paid-usage"
 import { FunnelSection } from "./funnel"
@@ -219,7 +219,7 @@ function matches(c: Customer, filter: Filter) {
   if (filter === "paying") return isPaying(c)
   if (filter === "non_paying") return !isPaying(c)
   if (filter === "risk") return atRisk(c) !== null
-  if (filter === "trials") return c.status === "trialing"
+  if (filter === "trials") return inTrial(c)
   if (filter === "lapsed") return c.status === "expired" && c.spent > 0
   return true
 }
@@ -599,7 +599,7 @@ function RevenueFigure({ usd, what }: { usd: number; what: string }) {
 function TotalRevenue({ c, events }: { c: Customer; events: CustomerEvent[] }) {
   const payments = paymentCount(events), refunds = events.filter((e) => e.kind === "refund").length
   const note = c.spent > 0 || payments || refunds ? [payments && plural(payments, "payment"), refunds && plural(refunds, "refund"), "before store fees"].filter(Boolean).join(" · ")
-    : c.status === "trialing" ? "in a free trial, nothing paid yet" : "nothing paid yet"
+    : inTrial(c) ? "in a free trial, nothing paid yet" : "nothing paid yet"
   return (
     <div className={cn("total-revenue rounded-lg border px-4 py-2.5 lg:min-w-56 lg:text-right", c.spent > 0 ? "border-emerald-500/30 bg-emerald-500/5" : "bg-card")}>
       <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground lg:justify-end"><CircleDollarSign className={cn("size-3.5 shrink-0", c.spent > 0 && TONE.good)} aria-hidden />Total revenue</div>
@@ -629,7 +629,7 @@ function Plans({ c, app, events, project }: { c: Customer; app: App; events: Cus
           <li key={i} className="text-sm">
             <div className="flex flex-wrap items-center gap-x-2"><Repeat className={cn("size-4 shrink-0", s.access ? "text-sky-600 dark:text-sky-400" : "text-muted-foreground")} aria-hidden /><b className="font-medium">{productName(s.product, app.name) || "Subscription"}</b>{(s.period || price(s)) && <span className="text-muted-foreground" title={price(s) ? "Catalog price in US dollars; the store charges in the customer’s currency" : undefined}>{[price(s) && money(price(s), "USD"), s.period && `per ${s.period}`].filter(Boolean).join(" ")}</span>}<RevenueFigure usd={s.usd} what="this subscription" /></div>
             <div className="mt-0.5 flex flex-wrap gap-x-3 pl-6 text-xs text-muted-foreground">
-              <span>{SUB_STATUS[s.status] ?? s.status}{s.access && s.autoRenew === "will_not_renew" ? ", won’t renew" : ""}</span>
+              <span>{isFreeOffer(s) ? "Free access from an offer code" : <>{SUB_STATUS[s.status] ?? s.status}{s.access && s.autoRenew === "will_not_renew" ? ", won’t renew" : ""}</>}</span>
               {s.ownership === "family_shared" && <span className="font-medium text-sky-700 dark:text-sky-300">Family Sharing</span>}
               <span className="inline-flex items-center gap-1"><StoreIcon store={s.store} />{RC_STORES[s.store] ?? s.store}</span>
               {s.startsAt > 0 && <span>since {shortDate(s.startsAt)}</span>}

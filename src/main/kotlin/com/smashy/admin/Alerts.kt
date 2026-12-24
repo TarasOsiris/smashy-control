@@ -32,9 +32,13 @@ class Alerts(private val db: Store, private val log: AppLog, private val notifie
         const val MAX_MESSAGE = 4096
         /** At most this many alerts a run; the rest wait for the next run rather than flooding the chat. */
         private const val PER_RUN = 10
-        /** How long each host import may stay away before it counts as stopped, as the Apps page warns. */
-        val importLimits = linkedMapOf("commits" to 30L, "releases" to 45L, "purchases" to 180L, "analytics" to 180L, "sentry" to 180L, "portraits" to 180L, "reviews" to 840L, "uptime" to 30L).mapValues { it.value * 60_000 }
-        private val importNames = mapOf("commits" to "GitHub commits", "releases" to "Store releases", "purchases" to "RevenueCat purchases", "analytics" to "PostHog analytics", "sentry" to "Sentry issues", "portraits" to "Customer portraits", "reviews" to "Store reviews", "uptime" to "Uptime checks")
+        /** How long each host import may stay away before it counts as stopped, as the Apps page warns (`staleImports` in web/src/lib/applog.ts). */
+        val importLimits = linkedMapOf("commits" to 30L, "releases" to 45L, "purchases" to 180L, "analytics" to 180L, "sentry" to 180L, "portraits" to 180L, "reviews" to 840L, "uptime" to 30L, "ads" to 840L, "website" to 180L, "aso" to 180L).mapValues { it.value * 60_000 }
+        /** Imports that run only when their account is set up: one that never arrived is not late. */
+        val optionalImports = setOf("ads", "website", "aso")
+        /** Whether an import is late. Only an optional import that never arrived has no time, and that one is not late. */
+        fun late(kind: String, at: Long, now: Long) = at > 0L && now - at > importLimits.getValue(kind)
+        private val importNames = mapOf("commits" to "GitHub commits", "releases" to "Store releases", "purchases" to "RevenueCat purchases", "analytics" to "PostHog analytics", "sentry" to "Sentry issues", "portraits" to "Customer portraits", "reviews" to "Store reviews", "uptime" to "Uptime checks", "ads" to "Apple Ads figures", "website" to "Website analytics", "aso" to "ASO reports")
         private val platforms = mapOf("ios" to "iOS", "mac" to "Mac", "android" to "Android", "windows" to "Windows", "linux" to "Linux", "web" to "Web")
         /** Change types as the app log labels them. */
         private val types = mapOf("feature" to "Feature", "fix" to "Fix", "perf" to "Performance", "ui" to "Design", "l10n" to "Localization", "aso" to "ASO", "monetization" to "Monetization",
@@ -125,12 +129,18 @@ class Alerts(private val db: Store, private val log: AppLog, private val notifie
 
     /** A host import that stopped arriving: one alert when it stops, one when it is back (only after a stop that was sent). */
     private fun imports(now: Long): List<Alert> {
-        val times = log.importTimes(); val out = mutableListOf<Alert>()
+        val out = mutableListOf<Alert>()
+        fun follow(part: String, name: String, at: Long, limit: Long) {
+            if (now - at > limit) { out += Alert("import-stale:$part:$at", "Smashy Control: $name stopped arriving. The last import was ${ago(now - at)} ago; check the host maintenance timer.\n$site/#apps"); return }
+            val stopped = db.rows("SELECT key FROM app_alerts WHERE key LIKE ? AND sent=1 ORDER BY at DESC LIMIT 1", "import-stale:$part:%").firstOrNull()?.str("key")?.substringAfterLast(':')?.toLongOrNull() ?: return
+            if (at > stopped) out += Alert("import-back:$part:$stopped", "Smashy Control: $name are arriving again, after ${ago(at - stopped)}.")
+        }
         for ((kind, limit) in importLimits) {
-            val at = times.long(kind); val name = importNames.getValue(kind)
-            if (now - at > limit) { out += Alert("import-stale:$kind:$at", "Smashy Control: $name stopped arriving. The last import was ${ago(now - at)} ago; check the host maintenance timer.\n$site/#apps"); continue }
-            val stopped = db.rows("SELECT key FROM app_alerts WHERE key LIKE ? AND sent=1 ORDER BY at DESC LIMIT 1", "import-stale:$kind:%").firstOrNull()?.str("key")?.substringAfterLast(':')?.toLongOrNull() ?: continue
-            if (at > stopped) out += Alert("import-back:$kind:$stopped", "Smashy Control: $name are arriving again, after ${ago(at - stopped)}.")
+            val at = log.importTime(kind); if (at == 0L) continue
+            val name = importNames.getValue(kind)
+            follow(kind, name, at, limit)
+            // While the import arrives, each app has its own alert: one late app must not hide a second one, or a stop of the whole import.
+            if (now - at <= limit) log.appImports(kind).forEach { follow("$kind/${it.app}", "$name for ${it.name}", it.at, limit) }
         }
         return out
     }

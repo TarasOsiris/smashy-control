@@ -262,7 +262,7 @@ describe("apps", () => {
     expect(document.querySelectorAll("[data-customer-event]")).toHaveLength(3)
     await user.click(within(document.querySelector('[data-customer-event="41"]') as HTMLElement).getByRole("button", { name: "Show customer history" }))
     const history = document.querySelector(".customer-history")!
-    expect(history.textContent).toMatch(/Trial started.*New subscriber.*\$19\.99 paid in total.*Open in RevenueCat/)
+    expect(history.textContent).toMatch(/Trial started.*New subscriber.*\$19\.99 paid in the last 180 days.*Open in RevenueCat/)
     await user.click(within(screen.getByLabelText("Show")).getByRole("radio", { name: "Changes" }))
     expect(document.querySelectorAll("[data-customer-event], .release-hero")).toHaveLength(0)
   })

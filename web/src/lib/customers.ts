@@ -8,8 +8,11 @@ import { isFailure, sqlLink } from "./health"
  * Customer portraits: what RevenueCat, PostHog and Sentry know about each RevenueCat customer, including free users,
  * linked by RevenueCat ID. The host collects them hourly; PostHog covers 180 days and Sentry 90.
  */
-/** `priceUsd` is the catalog price per period; `usd` is everything the subscription has brought in, not its price. */
-export type RcSubscription = { priceUsd?: number | null; ownership?: string; product: string; period: string; store: string; status: string; autoRenew: string; startsAt: number; periodStartsAt: number; periodEndsAt: number; endsAt: number; access: boolean; usd: number; country: string; offering: string }
+/**
+ * `priceUsd` is the catalog price per period; `usd` is everything the subscription has brought in, not its price.
+ * `otherStoreUsd` is the App Store price of the same plan, for a Google Play plan that has no catalog price.
+ */
+export type RcSubscription = { priceUsd?: number | null; otherStoreUsd?: number | null; ownership?: string; product: string; period: string; store: string; status: string; autoRenew: string; startsAt: number; periodStartsAt: number; periodEndsAt: number; endsAt: number; access: boolean; usd: number; country: string; offering: string }
 export type RcPurchase = { product: string; store: string; at: number; usd: number; status: string; country: string; offering: string }
 export type RcDetail = {
   firstSeen: number; lastSeen: number; appVersion: string; country: string; platform: string; platformVersion: string; entitlements: string[]
@@ -87,15 +90,27 @@ export const shortDate = (ms: number) => new Date(Number(ms)).toLocaleDateString
 
 /** Free access granted in the RevenueCat dashboard rather than bought. RevenueCat never renews it, so it is never "cancelled". */
 export const isGrant = (s?: RcSubscription | null) => s?.store === "promotional"
+/** Store trials are far shorter; a free period longer than this is a gift. */
+const FREE_OFFER_DAYS = 90
+/**
+ * A long free period from an offer code that never renews ("1 year free"). RevenueCat calls it a cancelled trial, but nobody
+ * cancelled anything and no payment was ever due.
+ */
+export const isFreeOffer = (s?: RcSubscription | null) => !!s && !isGrant(s) && s.status === "trialing" && s.autoRenew === "will_not_renew" && !(Number(s.usd) > 0)
+  && s.periodStartsAt > 0 && planEnds(s) - s.periodStartsAt > FREE_OFFER_DAYS * DAY
+/** Access that costs nothing and leads to no payment: a grant or a long free offer. */
+export const isFree = (s?: RcSubscription | null) => isGrant(s) || isFreeOffer(s)
+/** Someone in a trial that can still become a payment. */
+export const inTrial = (c: Customer) => c.status === "trialing" && !isFree(currentPlan(c))
 /** RevenueCat's "lifetime" grants end 200 years out; anything past 50 years is for life. */
 export const forLife = (ends: number, now = Date.now()) => ends - now > 50 * 365 * DAY
 /** When a grant ends, as people say it: "for life", "until Aug 22". */
 export const grantEnds = (ends: number) => (!ends || forLife(ends) ? "for life" : `until ${shortDate(ends)}`)
 
-/** The subscription that decides what a customer has now: a paid one that gives access, a grant that does, else the newest. */
+/** The subscription that decides what a customer has now: a paid one that gives access, a free one that does, else the newest. */
 export function currentPlan(c: Customer): RcSubscription | null {
   const subs = c.revenuecat?.subscriptions ?? []
-  return subs.find((s) => s.access && !isGrant(s)) ?? subs.find((s) => s.access) ?? subs[0] ?? null
+  return subs.find((s) => s.access && !isFree(s)) ?? subs.find((s) => s.access) ?? subs[0] ?? null
 }
 
 /** When a plan's current period (or the plan) ends; 0 when unknown. */
@@ -104,7 +119,7 @@ export const planEnds = (plan: RcSubscription | null | undefined) => Number(plan
 /** What the customer is now, in a word, with the date that matters next. */
 export function customerState(c: Customer): { label: string; tone: Tone; note: string } {
   const plan = currentPlan(c), ends = planEnds(plan), cancelled = plan?.autoRenew === "will_not_renew"
-  if (isGrant(plan) && plan!.access) return { label: "Free access", tone: "ready", note: grantEnds(ends) }
+  if (isFree(plan) && plan!.access) return { label: "Free access", tone: "ready", note: grantEnds(ends) }
   switch (c.status) {
     case "free": return { label: "Free user", tone: "neutral", note: "no trial or purchase" }
     case "paused": return { label: "Paused", tone: "pending", note: "subscription paused" }
@@ -114,6 +129,7 @@ export function customerState(c: Customer): { label: string; tone: Tone; note: s
     case "expired": return c.spent > 0 ? { label: "Lapsed", tone: "neutral", note: ends ? `ended ${shortDate(ends)}` : "" } : { label: "Trial ended", tone: "neutral", note: ends ? `on ${shortDate(ends)}` : "" }
     default: {
       const buy = c.revenuecat?.purchases?.[0]
+      if (buy && buy.status !== "refunded" && !(buy.usd > 0) && !(c.spent > 0)) return { label: "Free purchase", tone: "ready", note: buy.at ? `on ${shortDate(buy.at)}` : "" }
       return buy?.status === "refunded" ? { label: "Refunded", tone: "bad", note: "" } : { label: "Bought", tone: "live", note: buy?.at ? `on ${shortDate(buy.at)}` : "" }
     }
   }
@@ -197,7 +213,7 @@ export function deviceName(device: string | undefined, os: string | undefined) {
  */
 export function atRisk(c: Customer): { reason: string; ends: number; monthly: number } | null {
   const plan = currentPlan(c), ends = planEnds(plan)
-  if (isGrant(plan)) return null
+  if (isFree(plan)) return null
   const monthly = plan ? monthlyValue(plan) : 0
   if (c.status === "in_grace_period" || c.status === "in_billing_retry") return { reason: "Payment failing", ends, monthly }
   if (plan?.autoRenew === "will_not_renew" && c.status === "active") return { reason: "Turned off renewal", ends, monthly }
@@ -225,12 +241,13 @@ export function riskReasons(list: Customer[]): RiskReason[] {
 const MONTHS: Record<string, number> = { week: 12 / 52, month: 1, "2 months": 2, "3 months": 3, "6 months": 6, year: 12 }
 /**
  * A subscription's price per month: a yearly $39.98 plan is worth $3.33 a month. Without a USD catalog price, `usd` (all it
- * has brought in) is split over the periods it ran. A Family Sharing member pays nothing themselves.
+ * has brought in) is split over the periods it ran; before a first payment, the App Store price of the same plan stands in. A Family Sharing member pays nothing themselves.
  */
 export function monthlyValue(plan: RcSubscription) {
   if (plan.ownership === "family_shared") return 0
   const months = MONTHS[plan.period] ?? 1
-  if (Number(plan.priceUsd) > 0) return Number(plan.priceUsd) / months
+  const catalog = Number(plan.priceUsd) || (Number(plan.usd) > 0 ? 0 : Number(plan.otherStoreUsd) || 0)
+  if (catalog > 0) return catalog / months
   const periods = plan.startsAt > 0 ? Math.max(1, Math.round((planEnds(plan) - plan.startsAt) / (months * 30.44 * DAY))) : 1
   return (Number(plan.usd) || 0) / periods / months
 }
@@ -377,7 +394,7 @@ export function overview(list: Customer[], now = Date.now()) {
     paying: paying.length,
     revenue: paying.reduce((n, c) => n + c.spent, 0),
     subscribers: list.filter((c) => c.status === "active" && currentPlan(c)?.autoRenew !== "will_not_renew").length,
-    trials: list.filter((c) => c.status === "trialing").length,
+    trials: list.filter(inTrial).length,
     active: list.filter((c) => lastActive(c) >= now - 7 * DAY).length,
     fromAds: list.filter((c) => acquisition(c).ads).length,
     attributed: list.filter((c) => acquisition(c).known).length,

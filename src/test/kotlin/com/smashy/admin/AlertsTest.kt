@@ -42,6 +42,34 @@ class AlertsTest {
     private fun release(key: String, store: String, status: String, version: String, build: String = "", track: String = "", platform: String = "ios", at: Long = 0) =
         obj("key" to key, "platform" to platform, "store" to store, "track" to track, "version" to version, "build" to build, "status" to status, "at" to at, "url" to "https://appstoreconnect.apple.com/apps/1/distribution")
 
+    @Test fun `a late import names the app when the others still arrive, and one that is not set up never alerts`() {
+        Store(":memory:").use { db ->
+            val f = Fixture(db); db.setting("weekly_digest", "off"); f.run()
+            db.setting("import_portraits_at", f.now.toString()); db.setting("import_portraits_at_${f.app}", (f.now - 4 * 3_600_000L).toString())
+            db.setting("import_website_at", (f.now - 4 * 3_600_000L).toString())
+            f.run()
+            assertEquals(listOf("Smashy Control: Customer portraits for Captions Bro stopped arriving.", "Smashy Control: Website analytics stopped arriving."), f.bot.sent.filter { "Customer portraits" in it || "Website" in it || "Apple Ads" in it || "ASO" in it }.map { it.substringBefore(" The last import") })
+        }
+    }
+
+    @Test fun `each late app alerts on its own, hides no other stop, and is back only when it arrives`() {
+        Store(":memory:").use { db ->
+            val f = Fixture(db); db.setting("weekly_digest", "off"); f.run()
+            val hour = 3_600_000L; val other = f.log.apps().first { it.long("id") != f.app }
+            fun sent() = f.bot.sent.filter { "Customer portraits" in it }.map { it.substringBefore(" The last import").substringAfter("Smashy Control: ") }
+            fun arrived(app: Long, ago: Long) = db.setting("import_portraits_at_$app", (f.now - ago).toString())
+            db.setting("import_portraits_at", f.now.toString()); arrived(f.app, 5 * hour); arrived(other.long("id"), 4 * hour); f.run(); f.run()
+            val late = listOf("Captions Bro", other.str("name")).map { "Customer portraits for $it stopped arriving." }
+            assertEquals(late.toSet(), sent().toSet()); assertEquals(2, sent().size)
+            // The whole import stops while one app is late already.
+            db.setting("import_portraits_at", (f.now - 4 * hour).toString()); f.run()
+            assertEquals("Customer portraits stopped arriving.", sent().last()); assertEquals(3, sent().size)
+            // It arrives again for the other app only. The first app is dropped after two weeks: that is not a recovery.
+            db.setting("import_portraits_at", f.now.toString()); arrived(other.long("id"), 0); arrived(f.app, 15 * DAY); f.run()
+            assertEquals(5, sent().size); assertTrue(sent().none { "Captions Bro are arriving" in it })
+        }
+    }
+
     @Test fun `the first run only records, then each detector alerts once`() {
         Store(":memory:").use { db ->
             val f = Fixture(db); val hour = 3_600_000L

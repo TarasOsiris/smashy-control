@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { accessEnds, locationCountry, storeCountry, deviceLocale, localeLanguage, acquisition, utcDay, activitySeries, atRisk, monthlyValue, matchedId, matchesSearch, sortCustomers, breakdown, contact, customerPlatform, normalizePlatform, customerState, readAnalysis, eventLabel, firstSeen, journey, overview, place, usesNow, sentryCustomerLink, sentryIssueLink, sessionsOf, type Customer, type RecentEvent } from "@/lib/customers"
+import { accessEnds, inTrial, locationCountry, storeCountry, deviceLocale, localeLanguage, acquisition, utcDay, activitySeries, atRisk, monthlyValue, matchedId, matchesSearch, sortCustomers, breakdown, contact, customerPlatform, normalizePlatform, customerState, readAnalysis, eventLabel, firstSeen, journey, overview, place, usesNow, sentryCustomerLink, sentryIssueLink, sessionsOf, type Customer, type RecentEvent } from "@/lib/customers"
 import type { CustomerEvent } from "@/lib/applog"
 
 const D = 86400000, NOW = Date.UTC(2026, 10, 14, 15)
@@ -16,6 +16,8 @@ describe("plan value a month", () => {
     expect(monthlyValue(plan({ priceUsd: null }))).toBeCloseTo(10, 2)
     // ... split over the years it ran: three yearly payments are $40 a year.
     expect(monthlyValue(plan({ priceUsd: null, startsAt: NOW - 1090 * D, periodEndsAt: NOW + 5 * D }))).toBeCloseTo(3.33, 2)
+    // A Google Play trial has no catalog price and no payment yet: the App Store price of the same plan stands in.
+    expect(monthlyValue(plan({ priceUsd: null, usd: 0, otherStoreUsd: 24 }))).toBe(2)
     // A Family Sharing member pays nothing themselves.
     expect(monthlyValue(plan({ priceUsd: 39.99, ownership: "family_shared" }))).toBe(0)
   })
@@ -32,6 +34,17 @@ describe("customer state", () => {
     expect(customerState(customer({ status: "expired" }, { subscriptions: [sub({ access: false })] })).label).toBe("Lapsed")
     expect(customerState(customer({ status: "expired", spent: 0 }, { subscriptions: [sub({ access: false })] })).label).toBe("Trial ended")
     expect(customerState(customer({ status: "purchase" }, { subscriptions: [], purchases: [{ product: "Pro Lifetime", store: "app_store", at: NOW, usd: 7, status: "owned", country: "FR", offering: "" }] }))).toMatchObject({ label: "Bought", note: expect.stringMatching(/^on Nov 14/) })
+  })
+
+  it("shows a long free offer and a $0 purchase as free, not as a cancelled trial or a sale", () => {
+    const offer = (extra: Record<string, unknown> = {}) => customer({ status: "trialing", spent: 0 }, { subscriptions: [sub({ status: "trialing", autoRenew: "will_not_renew", usd: 0, periodStartsAt: NOW, periodEndsAt: NOW + 365 * D, ...extra })] })
+    expect(customerState(offer())).toMatchObject({ label: "Free access", tone: "ready", note: expect.stringMatching(/^until /) })
+    expect(atRisk(offer())).toBeNull(); expect(inTrial(offer())).toBe(false); expect(overview([offer(), customer({ status: "trialing", spent: 0 })]).trials).toBe(1)
+    // A store trial that someone cancelled is short, and an offer that renews can still be cancelled.
+    expect(customerState(offer({ periodEndsAt: NOW + 7 * D })).label).toBe("Trial cancelled")
+    expect(customerState(offer({ autoRenew: "will_renew" })).label).toBe("In trial")
+    const bought = (usd: number, spent = usd) => customer({ status: "purchase", spent }, { subscriptions: [], purchases: [{ product: "Pro Lifetime", store: "app_store", at: NOW, usd, status: "owned", country: "FR", offering: "" }] })
+    expect(customerState(bought(0)).label).toBe("Free purchase"); expect(customerState(bought(7)).label).toBe("Bought")
   })
 
   it("shows access granted in RevenueCat as free access, not a cancelled subscription", () => {
