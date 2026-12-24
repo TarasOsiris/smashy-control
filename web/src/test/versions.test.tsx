@@ -86,7 +86,7 @@ describe("versions", () => {
     // Seven full days to yesterday: today's $30 is not in the figure. $25 the week before is too little for a percentage: the figure gives the difference.
     expect(kpis.revenue).toMatchObject({ value: 50, change: null, delta: 25 })
     expect(kpis.revenue.spark?.slice(-3)).toEqual([20, 0, 0])
-    expect(kpis.subscriptions).toMatchObject({ value: 2, note: "4 trials started" })
+    expect(kpis.subscriptions).toMatchObject({ value: 2, note: "7 days to yesterday · 4 trials started" })
     expect(kpis.rating).toMatchObject({ value: 4.6, note: "120 ratings" })
     // Crash-free users of each live version, when Sentry has enough people on it.
     const live = data({ releases: [release(1, { store: "app_store", version: "1.11", status: "READY_FOR_SALE" })] })
@@ -140,7 +140,7 @@ describe("app page tabs", () => {
     expect(live).toHaveTextContent(/1\.11.*Live on App Store.*live since/)
     expect(live.querySelector("[data-live-entry]")).toHaveTextContent(/App Store/)
     // Headline figures sit above the tabs: last week's revenue from the purchases import.
-    expect(document.querySelector('[data-kpi="revenue"]')).toHaveTextContent(/Revenue, last 7 days\$12\.50.*to yesterday/)
+    expect(document.querySelector('[data-kpi="revenue"]')).toHaveTextContent(/Revenue\$12\.50.*7 days to yesterday/)
   })
 })
 

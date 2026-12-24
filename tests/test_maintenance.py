@@ -1434,6 +1434,40 @@ class WebsiteAnalyticsTest(unittest.TestCase):
                 self.assertEqual(state['website_at'],1794550000)
 
 
+class AutomatedVisitsTest(unittest.TestCase):
+    def test_large_direct_groups_that_never_engage_are_marked_in_every_part(self):
+        def row(dims,users,sessions,engaged,duration=0):return {'dimensionValues':[{'value':d} for d in dims],'metricValues':[{'value':str(v)} for v in (users,users,sessions,engaged,sessions,duration)]}
+        direct=('Direct','(direct) / (none)');asked=[]
+        def batch(token,pid,requests):
+            asked.append(requests);r={'dimensionHeaders':[{'name':'dateRange'}]}
+            if len(asked)==1:return [{**r,'rows':[row(('30d',),1000,1000,300,30),row(('7d',),5,5,4,30)]},{'rows':[row(('20261220',),400,410,20,30)]},
+                {'dimensionHeaders':[{'name':'c'},{'name':'s'},{'name':'dateRange'}],'rows':[{'dimensionValues':[{'value':v} for v in (*direct,'30d')],'metricValues':[{'value':v} for v in ('700','720','40')]}]},{},
+                {'rows':[row(('SG',*direct,'20261220'),380,380,1),row(('UA',*direct,'20261220'),9,9,5)]}]
+            return [{'dimensionHeaders':[{'name':'countryId'},{'name':'dateRange'}],'rows':[{'dimensionValues':[{'value':c},{'value':'30d'}],'metricValues':[{'value':v},{'value':v}]} for c,v in (('SG','598'),('UA','50'))]},{},{},r,
+                {'dimensionHeaders':[{'name':'countryId'},{'name':'c'},{'name':'s'},{'name':'dateRange'}],'rows':[row(('SG',*direct,'30d'),600,600,2,1),row(('SG',*direct,'7d'),2,2,0),
+                    # Too few to judge, and a group that engages.
+                    row(('BR',*direct,'30d'),29,29,0),row(('UA',*direct,'30d'),50,50,5)]}]
+        with patch.object(maintenance,'ga_batch',side_effect=batch):report=maintenance.ga_report('tok','1')
+        self.assertEqual(report['summary']['30d']['automated'],{'users':600,'newUsers':600,'sessions':600,'engagedSessions':2,'pageviews':600,'avgDuration':1.0})
+        # The same groups are left out of the week and of each day, though these alone are too short to judge.
+        self.assertEqual(report['summary']['7d']['automated']['users'],2);self.assertNotIn('automated',report['summary']['prev7d'])
+        self.assertEqual(report['days'][0]['automated']['sessions'],380)
+        # Never more than the country's own total.
+        self.assertEqual(report['countries']['30d'],[{'country':'SG','users':598,'sessions':598,'automated':{'users':598,'sessions':598}},{'country':'UA','users':50,'sessions':50}])
+        self.assertEqual(report['sources']['30d'][0]['automated'],{'users':600,'sessions':600,'engagedSessions':2})
+        # Google Analytics takes at most five reports in a batch and four date ranges in a report.
+        self.assertEqual([len(b) for b in asked],[5,5]);self.assertTrue(all(len(r['dateRanges'])<=4 for b in asked for r in b))
+
+
+    def test_an_old_burst_of_bots_does_not_hide_the_people_who_come_now(self):
+        def t(sessions,engaged,duration=0.0):return {'users':sessions,'newUsers':sessions,'sessions':sessions,'engagedSessions':engaged,'pageviews':sessions,'avgDuration':duration}
+        recent,older=maintenance.automated_parts({'us':t(100,60,30.0),'sg':t(12,0),'br':t(12,6),'cn':t(500,5),'jp':t(20,0)},
+                                                 {'us':t(2100,60,2.0),'sg':t(400,1),'br':t(400,6),'cn':t(560,35),'jp':t(25,0),'ua':t(200,90)})
+        # Few recent visits follow the 90 days only when they do not engage either.
+        self.assertEqual((sorted(recent),sorted(older)),(['cn','sg'],['br','sg','us']))
+        self.assertEqual(older['us'],t(2000,0,0.6))
+
+
 class PumfReportTest(unittest.TestCase):
     def report(self,verdict,rank,reviews):
         return {'schema_version':10,'app':{'name':'Captions Bro','artwork':'https://example.com/a.png','languages':['EN']},'summary':{'verdict':verdict,'headline':'h'},

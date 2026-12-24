@@ -44,14 +44,17 @@ export function adTotals(ads: AdsData) {
 
 export type Uptime = { uuid: string; url: string; lastCheck: number; ok: boolean; status: number; error: string; certDays: number | null; checks: number; succeeded: number; successPct: number; medianMs: number | null }
 
-export type WebsitePeriod = { users: number; newUsers: number; sessions: number; engagedSessions: number; pageviews: number; avgDuration: number
+type Marked = Partial<WebsiteTraffic> & { automated?: Partial<WebsiteTraffic> }
+type WebsiteTraffic = { users: number; newUsers: number; sessions: number; engagedSessions: number; pageviews: number; avgDuration: number }
+/** Google Analytics' own counts; `automated` is the part of them that the import found to be probably not people. */
+export type WebsitePeriod = WebsiteTraffic & { automated?: WebsiteTraffic
   /** Clicks on links to the app's store pages and installers, and the people who made them, once each (30d and 90d). */
   storeClicks?: number; storeClickUsers?: number }
 export type WebsiteDay = WebsitePeriod & { day: string }
 export type WebsiteRange = "30d" | "90d"
-export type WebsiteSource = { channel: string; sourceMedium: string; users: number; sessions: number; engagedSessions: number }
+export type WebsiteSource = { channel: string; sourceMedium: string; users: number; sessions: number; engagedSessions: number; automated?: { users: number; sessions: number; engagedSessions: number } }
 export type WebsitePage = { path: string; users: number; pageviews: number; sessions: number; engagedSessions: number; avgDuration: number }
-export type WebsiteCountry = { country: string; users: number; sessions: number }
+export type WebsiteCountry = { country: string; users: number; sessions: number; automated?: { users: number; sessions: number } }
 export type WebsiteDevice = { device: string; users: number; sessions: number }
 export type WebsiteClick = { url: string; clicks: number; users: number }
 export type WebsiteSummaryRow = {
@@ -66,6 +69,29 @@ export type WebsiteData = WebsiteSummaryRow & {
   pages: Partial<Record<WebsiteRange, WebsitePage[]>>
   countries: Partial<Record<WebsiteRange, WebsiteCountry[]>>
   devices: Partial<Record<WebsiteRange, WebsiteDevice[]>>
+}
+
+const TRAFFIC = ["users", "newUsers", "sessions", "engagedSessions", "pageviews"] as const
+/** A period, day, country or source without its probably automated part, as `people` in Insights.kt. */
+export function realVisits<T extends Marked>(row: T): T {
+  const { automated } = row
+  if (!automated) return row
+  const all = row.sessions ?? 0, sessions = all - (automated.sessions ?? 0), out: Marked = { ...row, automated: undefined }
+  for (const key of TRAFFIC) if (row[key] != null) out[key] = Math.max(0, row[key] - (automated[key] ?? 0))
+  // Google Analytics estimates its counts, so the parts can leave more engaged sessions than sessions.
+  if (out.engagedSessions != null) out.engagedSessions = Math.min(out.engagedSessions, Math.max(0, sessions))
+  if (row.avgDuration != null) out.avgDuration = sessions > 0 ? Math.max(0, (row.avgDuration * all - (automated.avgDuration ?? 0) * (automated.sessions ?? 0)) / sessions) : 0
+  return out as T
+}
+/** Website analytics without probably automated visits. Pages, devices and clicked links are not split, so they stay as they are. */
+export function withoutAutomated<T extends Omit<WebsiteSummaryRow, "appId"> & Partial<Pick<WebsiteData, "sources" | "countries">>>(site: T): T {
+  const ranked = <R extends Marked & { users: number; sessions: number }>(by: Partial<Record<WebsiteRange, R[]>> | undefined, key: "users" | "sessions") =>
+    by && Object.fromEntries(Object.entries(by).map(([range, rows]) => [range, rows.map(realVisits).filter((r, i) => r.sessions > 0 || !rows[i].automated).sort((a, b) => b[key] - a[key])]))
+  return {
+    ...site, days: (site.days ?? []).map(realVisits),
+    summary: Object.fromEntries(Object.entries(site.summary ?? {}).map(([k, p]) => [k, realVisits(p)])),
+    ...(site.sources && { sources: ranked(site.sources, "sessions") }), ...(site.countries && { countries: ranked(site.countries, "users") }),
+  }
 }
 
 /** Whether an outbound link points to this app's store listing or direct download installer. */

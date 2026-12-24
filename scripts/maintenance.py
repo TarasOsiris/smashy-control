@@ -628,23 +628,51 @@ def store_link_pattern(app=None):
  app=app or {};asc=re.escape(str(app.get('ascId') or ''));package=re.escape(str(app.get('playPackage') or ''))
  return '|'.join((r'^https?://(apps|itunes)\.apple\.com/'+(r'.*id'+asc+r'([^0-9]|$)' if asc else ''),r'^https?://play\.google\.com/'+(r'.*[?&]id='+package+r'(&|#|$)' if package else ''),
                   r'^https?://[^/?#]+/[^?#]*\.(dmg|pkg|zip|exe|msi|apk)([?#]|$)',r'^https?://[^/?#]+(/[^?#]*)?/download'))
+# Bots that run a whole browser reach Google Analytics too. They open the address directly and leave at once. Thus a group of
+# direct visits (one country, one source) is probably automated when it is large enough to judge and almost never engages.
+AUTOMATED_CHANNELS=('Direct','Unassigned')
+AUTOMATED_MIN_SESSIONS=30
+AUTOMATED_MAX_ENGAGED=.1
+GA_TRAFFIC=('users','newUsers','sessions','engagedSessions','pageviews')
+def idle(t):return t['engagedSessions']<AUTOMATED_MAX_ENGAGED*t['sessions']
+def automated_parts(last30,last90):
+ """The traffic of the groups that look automated, for the last 30 days and for the 60 days before. Each part is judged on its own, so an old
+ burst of bots does not hide the people who come from there now. A part that is too small to judge follows the whole 90 days, if it does not engage."""
+ def before(group,t):
+  r=last30.get(group)
+  if not r:return t
+  rest={k:max(0,t[k]-r[k]) for k in GA_TRAFFIC}
+  return {**rest,'avgDuration':round(max(0,t['avgDuration']*t['sessions']-r['avgDuration']*r['sessions'])/rest['sessions'],1) if rest['sessions'] else 0.0}
+ whole={g for g,t in last90.items() if t['sessions']>=AUTOMATED_MIN_SESSIONS and idle(t)}
+ def judged(part):return {g:t for g,t in part.items() if t['sessions'] and idle(t) and (t['sessions']>=AUTOMATED_MIN_SESSIONS or g in whole)}
+ return judged(last30),judged({g:before(g,t) for g,t in last90.items()})
+def add_traffic(rows):
+ """Traffic of several groups added up, with the average duration weighted by sessions."""
+ total={k:sum(r[k] for r in rows) for k in GA_TRAFFIC}
+ return {**total,'avgDuration':round(sum(r['avgDuration']*r['sessions'] for r in rows)/total['sessions'],1) if total['sessions'] else 0.0}
 def ga_report(token,property_id,app=None):
  """Pull 7d/prev7d/30d/90d summaries, 90-day daily traffic, and 30d/90d breakdowns of sources, pages, countries, devices and outbound clicks from GA4 Data API v1beta.
  7d and prev7d are full days that end yesterday, so a comparison never sets a part of today against a whole day. The 30d and 90d summaries also count the
- people who clicked a link to the app's store pages once each, which the clicks per link cannot do."""
+ people who clicked a link to the app's store pages once each, which the clicks per link cannot do. Periods, days, countries and sources stay as Google
+ Analytics counts them; `automated` in each says how much of it is probably not people (automated_parts)."""
  overview_metrics=[{'name':m} for m in ('activeUsers','newUsers','sessions','engagedSessions','screenPageViews','averageSessionDuration')]
  ranges_2=[{'startDate':'29daysAgo','endDate':'today','name':'30d'},{'startDate':'89daysAgo','endDate':'today','name':'90d'}]
+ ranges_4=[{'startDate':'7daysAgo','endDate':'yesterday','name':'7d'},{'startDate':'14daysAgo','endDate':'8daysAgo','name':'prev7d'},*ranges_2]
+ group_dimensions=[{'name':'countryId'},{'name':'sessionDefaultChannelGroup'},{'name':'sessionSourceMedium'}]
+ direct={'filter':{'fieldName':'sessionDefaultChannelGroup','inListFilter':{'values':list(AUTOMATED_CHANNELS)}}}
  batch1=ga_batch(token,property_id,[
-  {'dateRanges':[{'startDate':'7daysAgo','endDate':'yesterday','name':'7d'},{'startDate':'14daysAgo','endDate':'8daysAgo','name':'prev7d'},*ranges_2],'metrics':overview_metrics},
+  {'dateRanges':ranges_4,'metrics':overview_metrics},
   {'dateRanges':[{'startDate':'90daysAgo','endDate':'today'}],'dimensions':[{'name':'date'}],'metrics':overview_metrics,'orderBys':[{'dimension':{'dimensionName':'date'}}],'limit':120},
   {'dateRanges':ranges_2,'dimensions':[{'name':'sessionDefaultChannelGroup'},{'name':'sessionSourceMedium'}],'metrics':[{'name':'activeUsers'},{'name':'sessions'},{'name':'engagedSessions'}],'orderBys':[{'metric':{'metricName':'sessions'},'desc':True}],'limit':100},
   {'dateRanges':ranges_2,'dimensions':[{'name':'pagePath'}],'metrics':[{'name':'activeUsers'},{'name':'screenPageViews'},{'name':'sessions'},{'name':'engagedSessions'},{'name':'averageSessionDuration'}],'orderBys':[{'metric':{'metricName':'screenPageViews'},'desc':True}],'limit':100},
+  {'dateRanges':[{'startDate':'90daysAgo','endDate':'today'}],'dimensions':[*group_dimensions,{'name':'date'}],'metrics':overview_metrics,'dimensionFilter':direct,'orderBys':[{'metric':{'metricName':'sessions'},'desc':True}],'limit':50000},
  ])
  batch2=ga_batch(token,property_id,[
   {'dateRanges':ranges_2,'dimensions':[{'name':'countryId'}],'metrics':[{'name':'activeUsers'},{'name':'sessions'}],'orderBys':[{'metric':{'metricName':'activeUsers'},'desc':True}],'limit':60},
   {'dateRanges':ranges_2,'dimensions':[{'name':'deviceCategory'}],'metrics':[{'name':'activeUsers'},{'name':'sessions'}],'orderBys':[{'metric':{'metricName':'activeUsers'},'desc':True}],'limit':20},
   {'dateRanges':ranges_2,'dimensions':[{'name':'linkUrl'}],'metrics':[{'name':'eventCount'},{'name':'activeUsers'}],'dimensionFilter':{'filter':{'fieldName':'eventName','stringFilter':{'value':'click'}}},'orderBys':[{'metric':{'metricName':'eventCount'},'desc':True}],'limit':60},
   {'dateRanges':ranges_2,'metrics':[{'name':'eventCount'},{'name':'activeUsers'}],'dimensionFilter':{'andGroup':{'expressions':[{'filter':{'fieldName':'eventName','stringFilter':{'value':'click'}}},{'filter':{'fieldName':'linkUrl','stringFilter':{'matchType':'PARTIAL_REGEXP','value':store_link_pattern(app)}}}]}}},
+  {'dateRanges':ranges_4,'dimensions':group_dimensions,'metrics':overview_metrics,'dimensionFilter':direct,'orderBys':[{'metric':{'metricName':'sessions'},'desc':True}],'limit':50000},
  ])
  def iv(row,i):return max(0,int(float((row.get('metricValues') or [])[i].get('value') or 0)))
  def fv(row,i):return max(0.0,round(float((row.get('metricValues') or [])[i].get('value') or 0),1))
@@ -679,6 +707,30 @@ def ga_report(token,property_id,app=None):
  countries=split_ranges(batch2[0] if len(batch2)>0 else {},30,lambda r:{'country':dv(r,0).upper()[:12],'users':iv(r,0),'sessions':iv(r,1)} if dv(r,0) and dv(r,0)!='(not set)' else None)
  devices=split_ranges(batch2[1] if len(batch2)>1 else {},10,lambda r:{'device':dv(r,0).lower()[:40],'users':iv(r,0),'sessions':iv(r,1)} if dv(r,0) and dv(r,0)!='(not set)' else None)
  clicks=split_ranges(batch2[2] if len(batch2)>2 else {},30,lambda r:{'url':dv(r,0)[:300],'clicks':iv(r,0),'users':iv(r,1)} if dv(r,0).startswith(('https://','http://')) else None)
+ def grouped(rep,last):
+  # {period or day: {(country, channel, source/medium): traffic}}
+  out={}
+  for row in rep.get('rows') or []:
+   out.setdefault(dv(row,last),{})[tuple(dv(row,i) for i in range(3))]=period(row)
+  return out
+ groups=grouped(batch2[4],range_idx(batch2[4])) if len(batch2)>4 else {}
+ recent,older=automated_parts(groups.get('30d',{}),groups.get('90d',{}))
+ # What each period leaves out. 90 days are the two parts together, so the periods agree.
+ left_out={k:[(g,t) for g,t in groups.get(k,{}).items() if g in recent] for k in ('7d','prev7d')}
+ left_out['30d']=list(recent.items());left_out['90d']=[*recent.items(),*older.items()]
+ def mark(item,groups_left_out,keep=lambda g:True):
+  # People are counted once per group, so the parts can add up to a little more than the total.
+  rows=[t for g,t in groups_left_out if keep(g)]
+  if rows:item['automated']={k:min(v,item[k]) if k in GA_TRAFFIC else v for k,v in add_traffic(rows).items() if k in item}
+ for key,item in summary.items():mark(item,left_out[key])
+ by_day=grouped(batch1[4],3) if len(batch1)>4 else {}
+ first=(datetime.date.fromisoformat(days[-1]['day'])-datetime.timedelta(days=29)).isoformat() if days else ''
+ for item in days:
+  automated=recent if item['day']>=first else older
+  mark(item,[(g,t) for g,t in by_day.get(item['day'].replace('-',''),{}).items() if g in automated])
+ for key in ('30d','90d'):
+  for item in countries[key]:mark(item,left_out[key],lambda g:g[0].upper()[:12]==item['country'])
+  for item in sources[key]:mark(item,left_out[key],lambda g:(g[1][:80],g[2][:160])==(item['channel'],item['sourceMedium']))
  return {'summary':summary,'days':days,'sources':sources,'pages':pages,'countries':countries,'devices':devices,'clicks':clicks}
 STANDALONE_GA_SITES=(('tennis-bot','https://tt.smashyapps.com'),)
 def website(state,now=None,force=False):

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { byDay, customerName, customerUrl, daySummary, entries, isProduction, liveVersion, markable, platformFacts, releaseLines, productName, splitGuide, staleImports, statusLabel, statusTone, timeline, trialRows, type AppsData, type CustomerEvent } from "@/lib/applog"
+import { byDay, customerName, customerUrl, daySummary, listedDays, entries, isProduction, liveVersion, markable, platformFacts, releaseLines, productName, splitGuide, staleImports, statusLabel, statusTone, timeline, trialRows, type AppsData, type CustomerEvent } from "@/lib/applog"
 import { apps, changes, purchases, releases } from "./fixtures"
 
 const data = (): AppsData => ({ ...apps(), ...changes(), ...releases(), ...purchases() } as unknown as AppsData)
@@ -58,6 +58,19 @@ describe("app log", () => {
     d.customers.push({ ...d.customers[0], id: 99, kind: "purchase", product: "Pro Lifetime", period: "lifetime" })
     const withPurchase = byDay(timeline(d, new Set([1]), "all", "all"))[0]
     expect(daySummary(withPurchase.day, withPurchase.items, d.purchases)).toMatchObject({ subscribers: 1, purchases: 1 })
+  })
+  it("shows the chart's total for a day whose payments the feed does not list, and never counts a payment on two days", () => {
+    const [row] = data().purchases, day = "2026-07-20", chart = [{ ...row, day, revenue: 8, transactions: 2, refunds: 0, trials: 1 }]
+    expect(daySummary(day, [], chart, "2026-07-01")).toMatchObject({ revenue: 8, source: "chart", trials: 1 })
+    expect(daySummary(day, [], [{ ...chart[0], revenue: 0, transactions: 0 }], "2026-07-01")).toMatchObject({ revenue: null, trials: 1 })
+    // A payment near midnight is on the chart's UTC day, but the viewer's day can be the next one.
+    const paid = { ...data().customers[0], appId: row.appId, kind: "new", at: Date.parse(`${day}T23:30:00Z`) }
+    expect(daySummary(day, [], chart, "2026-07-01", listedDays([paid]))).toMatchObject({ revenue: null, trials: 1 })
+    expect(daySummary(day, [], chart, "2026-07-01", listedDays([paid, { ...paid, kind: "trial" }]))).toMatchObject({ revenue: null, trials: 0 })
+    // A payment without an amount does not hide the chart's revenue, and events of one app do not hide the trials of another.
+    expect(daySummary(day, [], chart, "2026-07-01", listedDays([{ ...paid, usd: 0, amount: 0 }]))).toMatchObject({ revenue: 8, source: "chart" })
+    const other = { kind: "customer", day, at: paid.at, item: { ...paid, appId: row.appId + 1, kind: "trial" } } as Parameters<typeof daySummary>[1][number]
+    expect(daySummary(day, [other], chart, "2026-07-01")).toMatchObject({ trials: 2 })
   })
   it("names customers and links them to RevenueCat", () => {
     expect(customerName("$RCAnonymousID:004264b7a623430aab5ad041d7e2348a")).toBe("#e2348a")

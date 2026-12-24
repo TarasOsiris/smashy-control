@@ -17,6 +17,7 @@ export const plural = (n: number, word: string) => `${number(n)} ${word}${Number
 export function money(amount: number, currency = "USD") {
   return new Intl.NumberFormat(undefined, { style: "currency", currency, maximumFractionDigits: 2 }).format(amount || 0)
 }
+export const utcDay = (ms: number) => new Date(Number(ms)).toISOString().slice(0, 10)
 export function localDay(ms: number) {
   const d = new Date(Number(ms))
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`

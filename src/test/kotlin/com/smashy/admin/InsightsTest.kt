@@ -169,6 +169,18 @@ class InsightsTest {
             val keywords = ads["keywords"]!!.jsonArray.map { it.jsonObject }.associateBy { it.str("keyword") }
             assertEquals(2L, keywords.getValue("captions").long("customers")); assertEquals(7.5, keywords.getValue("captions")["costPerTrial"]!!.jsonPrimitive.double)
             assertEquals(0L, keywords.getValue("subtitles").long("customers")); assertEquals("EXACT", keywords.getValue("subtitles").str("matchType"))
+            // A free offer for a year that will not renew looks like a trial to the store, but leads to no payment.
+            val day = 86_400_000L
+            fun offer(days: Long) = JsonObject(portrait("free", "trialing", 0.0, now, mapOf("\$campaign" to "Other")).let { p -> p + ("revenuecat" to JsonObject(p["revenuecat"]!!.jsonObject + obj("subscriptions" to
+                listOf(obj("status" to "trialing", "autoRenew" to "will_not_renew", "access" to true, "usd" to 0.0, "periodStartsAt" to now - day, "periodEndsAt" to now + days * day))))) })
+            fun other(days: Long): JsonObject { log.importPortraits(obj("app" to app, "project" to "projf6cc2c24", "customers" to listOf(offer(days))))
+                log.importCustomers(obj("app" to app, "project" to "projf6cc2c24", "events" to listOf(obj("key" to "txn:free:t1", "kind" to "trial", "at" to now - 1000, "customer" to "free"))))
+                return insights.ads(app)["campaigns"]!!.jsonArray.map { it.jsonObject }.last() }
+            assertEquals(listOf(2L, 0L), other(365).let { listOf(it.long("customers"), it.long("trials")) })
+            assertEquals(listOf(2L, 1L), other(7).let { listOf(it.long("customers"), it.long("trials")) })
+            // A real trial before the free offer still counts.
+            log.importCustomers(obj("app" to app, "project" to "projf6cc2c24", "events" to listOf(obj("key" to "txn:free:t0", "kind" to "trial", "at" to now - 40 * day, "customer" to "free"))))
+            assertEquals(listOf(2L, 1L), other(365).let { listOf(it.long("customers"), it.long("trials")) })
             // A later report replaces its window: the other campaign stopped and the keywords had no spend that day.
             insights.importAds(obj("app" to app, "from" to day2, "to" to day2, "rows" to listOf(ad(day2, "campaign", 25.0))))
             val again = insights.ads(app)
@@ -360,6 +372,25 @@ class InsightsTest {
             assertEquals(1L, market["metrics"]!!.jsonArray.single().jsonObject.long("previous"))
             assertEquals(29L, market["keywords"]!!.jsonArray.single().jsonObject["previousRanks"]!!.jsonObject.long("us"))
             assertNull(market["niche"])
+        }
+    }
+
+    @Test fun `probably automated visits stay apart from the figures and can be taken out`() {
+        val period = obj("users" to 100, "newUsers" to 90, "sessions" to 110, "engagedSessions" to 40, "pageviews" to 150, "avgDuration" to 20.0)
+        val bots = obj("users" to 60, "newUsers" to 60, "sessions" to 60, "engagedSessions" to 1, "pageviews" to 60, "avgDuration" to 0.0)
+        Store(":memory:").use { db ->
+            val app = captions(AppLog(db, seedApps = true)); val insights = Insights(db)
+            fun marked(part: JsonObject) = obj("app" to app, "propertyId" to "456789012", "summary" to obj("7d" to JsonObject(period + ("automated" to part)), "prev7d" to period),
+                "countries" to obj("30d" to listOf(obj("country" to "SG", "users" to 60, "sessions" to 60, "automated" to obj("users" to 60, "sessions" to 60)))))
+            insights.importWebsite(marked(bots))
+            val site = insights.website(app); val week = site["summary"]!!.jsonObject["7d"]!!.jsonObject
+            assertEquals(100L, week.long("users")); assertEquals(bots, week["automated"])
+            assertEquals(obj("users" to 60, "sessions" to 60), site["countries"]!!.jsonObject["30d"]!!.jsonArray.single().jsonObject["automated"])
+            val net = Insights.withoutAutomated(site); val real = net["summary"]!!.jsonObject["7d"]!!.jsonObject
+            assertEquals(0, net["countries"]!!.jsonObject["30d"]!!.jsonArray.size)
+            assertEquals(listOf(40L, 30L, 50L, 39L, 90L, 60L), listOf("users", "newUsers", "sessions", "engagedSessions", "pageviews", "automatedVisitorsLeftOut").map { real.long(it) })
+            assertEquals(44.0, real["avgDuration"]!!.jsonPrimitive.double); assertEquals(period, net["summary"]!!.jsonObject["prev7d"])
+            assertFailsWith<IllegalArgumentException> { insights.importWebsite(marked(JsonObject(bots + ("users" to JsonPrimitive(-1))))) }
         }
     }
 

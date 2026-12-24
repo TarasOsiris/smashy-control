@@ -1,6 +1,7 @@
 import { customerName, type CustomerEvent, type Tone } from "./applog"
 import { countryName, languageName } from "./countries"
-import { localDay } from "./format"
+import { localDay, utcDay } from "./format"
+export { utcDay }
 import { href } from "./router"
 import { isFailure, sqlLink } from "./health"
 
@@ -84,7 +85,6 @@ export const SENTRY_ORG = "nineva-studios"
 /** The Customers tab of an app, or one customer's portrait in it. */
 export const customerHref = (slug: string, id?: string) => href("apps", { app: slug, tab: "customers", customer: id })
 const DAY = 86400000
-export const utcDay = (ms: number) => new Date(Number(ms)).toISOString().slice(0, 10)
 /** A date with the year when it isn't this year: "Nov 12", "Oct 12, 2027". */
 export const shortDate = (ms: number) => new Date(Number(ms)).toLocaleDateString(undefined, { month: "short", day: "numeric", ...(new Date(Number(ms)).getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {}) })
 

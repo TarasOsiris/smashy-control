@@ -1,7 +1,7 @@
 import { IN_PROGRESS, isProduction, liveVersion, markable, NEEDS_OWNER, PASSIVE, platformsOf, PLATFORMS, splitGuide, statusLabel, statusSince, statusTone, STORES, SUBMITTED, TRACKS, type App, type AppsData, type Change, type Purchase, type Release, type ReleaseEvent, type TestGuide } from "./applog"
 import { compareVersions, ISSUE_MIN_PEOPLE, percentFine, plainVersion, releaseHealth, type Analytics, type Issue, type ReleaseHealth } from "./health"
 import { money, number, plural } from "./format"
-import { websiteDays, type Review, type WebsiteSummaryRow } from "./insights"
+import { websiteDays, withoutAutomated, type Review, type WebsiteSummaryRow } from "./insights"
 import { href } from "./router"
 import { RISKS, SENTRY_ORG, utcDay, type Risk, type TriageResult } from "./customers"
 
@@ -245,6 +245,8 @@ export function playReviewAverage(reviews: Review[] | undefined, app: App) {
   return mine.length ? { average: mine.reduce((n, r) => n + r.rating, 0) / mine.length, count: mine.length } : null
 }
 
+/** The period of every tile that compares seven full days with the seven before. */
+const FULL_WEEK = "7 days to yesterday"
 export type KpiExtras = { reviews?: Review[]; risk?: RiskSummary; website?: WebsiteSummaryRow }
 
 /**
@@ -264,28 +266,28 @@ export function appKpis(data: AppsData, app: App, analytics?: Analytics, ratings
     const ago = rows.find((r) => r.day === utcDay(Date.parse(`${latest.day}T00:00:00Z`) - 30 * DAY))
     const recent = snapshots.filter((r) => r.day >= utcDay(Date.parse(`${latest.day}T00:00:00Z`) - 60 * DAY))
     const mrr = Number(latest.mrr), then = ago?.mrr != null ? Number(ago.mrr) : null
-    kpis.push({ key: "mrr", label: "Monthly recurring revenue", value: mrr, format: "money", change: then !== null ? relativeChange(mrr, then, "money") : null, delta: then !== null ? mrr - then : null, note: then !== null ? "vs 30 days ago" : undefined, spark: recent.map((r) => Number(r.mrr)) })
+    kpis.push({ key: "mrr", label: "Recurring revenue", value: mrr, format: "money", change: then !== null ? relativeChange(mrr, then, "money") : null, delta: then !== null ? mrr - then : null, note: then !== null ? "a month, vs 30 days ago" : "a month", spark: recent.map((r) => Number(r.mrr)) })
     if (latest.actives != null) kpis.push({ key: "actives", label: "Active subscriptions", value: Number(latest.actives), format: "number", note: latest.activeTrials != null ? `and ${latest.activeTrials} in a trial` : undefined, spark: recent.filter((r) => r.actives != null).map((r) => Number(r.actives)) })
   }
   if (rows.length) {
     const revenue = sum(week, "revenue"), was = sum(before, "revenue")
     const daily = new Map(rows.map((r) => [r.day, Number(r.revenue) || 0]))
-    kpis.push({ key: "revenue", label: "Revenue, last 7 days", value: revenue, format: "money", change: relativeChange(revenue, was, "money"), delta: revenue - was, note: "to yesterday, vs the 7 days before", spark: Array.from({ length: 30 }, (_, i) => daily.get(utcDay(now - (30 - i) * DAY)) ?? 0) })
+    kpis.push({ key: "revenue", label: "Revenue", value: revenue, format: "money", change: relativeChange(revenue, was, "money"), delta: revenue - was, note: `${FULL_WEEK}, vs the 7 before`, spark: Array.from({ length: 30 }, (_, i) => daily.get(utcDay(now - (30 - i) * DAY)) ?? 0) })
     const subs = sum(week, "subscriptions"), subsWas = sum(before, "subscriptions")
-    kpis.push({ key: "subscriptions", label: "New subscribers, 7 days", value: subs, format: "number", change: relativeChange(subs, subsWas, "number"), delta: subs - subsWas, note: `${sum(week, "trials")} trials started` })
+    kpis.push({ key: "subscriptions", label: "New subscribers", value: subs, format: "number", change: relativeChange(subs, subsWas, "number"), delta: subs - subsWas, note: `${FULL_WEEK} · ${plural(sum(week, "trials"), "trial")} started` })
   }
   const users = weeklyUsers(analytics, app)
-  if (users.total) kpis.push({ key: "users", label: "Active users, 7 days", value: users.total, format: "number", note: users.platforms.length > 1 ? users.platforms.map((p) => `${PLATFORMS[p.platform] ?? p.platform} ${p.users}`).join(" · ") : "people who opened the app", spark: dailyUsers(analytics, app, 30, now) })
-  const web7 = extras.website?.updated ? extras.website.summary?.["7d"] : undefined
-  if (web7) {
-    const prev = extras.website?.summary?.prev7d
-    const spark = extras.website?.days?.length ? websiteDays(extras.website.days, 30, now, true).map((d) => d.users) : undefined
+  if (users.total) kpis.push({ key: "users", label: "Active users", value: users.total, format: "number", note: ["last 7 days", ...(users.platforms.length > 1 ? users.platforms.map((p) => `${PLATFORMS[p.platform] ?? p.platform} ${p.users}`) : [])].join(" · "), spark: dailyUsers(analytics, app, 30, now) })
+  const site = extras.website?.updated ? withoutAutomated(extras.website) : undefined, web7 = site?.summary["7d"]
+  if (site && web7) {
+    const prev = site.summary.prev7d, automated = extras.website?.summary["7d"]?.automated?.users
+    const spark = site.days.length ? websiteDays(site.days, 30, now, true).map((d) => d.users) : undefined
     const eng = web7.sessions > 0 ? `${Math.round((web7.engagedSessions / web7.sessions) * 100)}% engaged` : undefined
     kpis.push({
-      key: "website", label: "Website, 7 days", value: web7.users, format: "number",
+      key: "website", label: "Website visitors", value: web7.users, format: "number",
       change: prev ? relativeChange(web7.users, prev.users, "number") : null,
       delta: prev ? web7.users - prev.users : null,
-      note: [plural(web7.sessions, "session"), eng].filter(Boolean).join(" · "),
+      note: [FULL_WEEK, automated ? `without ${number(automated)} probably automated` : eng].filter(Boolean).join(" · "),
       spark, href: href("apps", { app: app.slug, tab: "website" }),
     })
   }
@@ -300,7 +302,7 @@ export function appKpis(data: AppsData, app: App, analytics?: Analytics, ratings
   }
   if (analytics?.issues) {
     const fresh = newIssues(analytics, app, now), crashes = fresh.filter(isCrash), widest = Math.max(0, ...fresh.map((i) => i.users))
-    kpis.push({ key: "issues", label: "New issues, 7 days", value: fresh.length, format: "number", note: fresh.length ? `${crashes.length === 1 ? "1 crash" : `${crashes.length} crashes`}, the widest hit ${people(widest)}` : "nothing new in Sentry",
+    kpis.push({ key: "issues", label: "New issues", value: fresh.length, format: "number", note: fresh.length ? `last 7 days · ${crashes.length === 1 ? "1 crash" : `${crashes.length} crashes`}, the widest hit ${people(widest)}` : "none in the last 7 days",
       tone: crashes.some((i) => i.users >= ISSUE_MIN_PEOPLE) ? "bad" : fresh.length ? "warn" : "good", href: newIssuesLink(analytics, app, SENTRY_ORG) ?? [...fresh].sort((x, y) => y.users - x.users)[0]?.url, external: true })
   }
   if (extras.risk) kpis.push({ key: "risk", label: "Customers at risk", value: extras.risk.atRisk, format: "number", tone: extras.risk.atRisk ? "warn" : "good", note: extras.risk.atRisk ? `${money(extras.risk.atRiskMonthly, "USD")} a month at stake` : "no one is about to lapse", href: href("apps", { app: app.slug, tab: "customers", show: "risk" }) })

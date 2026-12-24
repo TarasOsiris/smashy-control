@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event"
 import type { App, AppsData, Change, Release, ReleaseEvent } from "@/lib/applog"
 import { funnel } from "@/lib/funnel"
 import type { Analytics, Issue } from "@/lib/health"
-import { storeClickTotals, websiteDays, type AdsData, type Review } from "@/lib/insights"
+import { storeClickTotals, websiteDays, withoutAutomated, type AdsData, type Review } from "@/lib/insights"
 import { appSummaries, applySnoozes, attention, totals, type Attention } from "@/lib/portfolio"
 import { riskReasons, type Customer } from "@/lib/customers"
 import { appKpis, byRisk, crashTone, productionCut, newIssuesLink, relativeChange, releaseChecklist, riskMap, versionsOf, type TestItem } from "@/lib/versions"
@@ -44,11 +44,11 @@ describe("headline figures", () => {
     const d = data({ releases: [release(1, { platform: "android", store: "play", track: "production", version: "0.1.18", status: "completed" })] })
     const reviews = [{ appId: 1, store: "play", rating: 2 }, { appId: 1, store: "play", rating: 4 }, { appId: 1, store: "app_store", rating: 5 }] as Review[]
     const kpis = Object.fromEntries(appKpis(d, app, analytics, [], now, { reviews, risk: { atRisk: 18, atRiskMonthly: 60.63 } }).map((k) => [k.key, k]))
-    expect(kpis.users).toMatchObject({ value: 394, note: "iOS 246 · Android 148" })
+    expect(kpis.users).toMatchObject({ value: 394, note: "last 7 days · iOS 246 · Android 148" })
     expect(kpis.users.spark?.slice(-2)).toEqual([50, 100])
     expect(kpis["rating-play"]).toMatchObject({ value: 3, note: "average of 2 reviews, 6 months", tone: "bad" })
     expect(kpis["crash-android"]).toMatchObject({ label: "Crash-free, Android 0.1.18", tone: "bad", href: expect.stringContaining("project=4512288825868288") })
-    expect(kpis.issues).toMatchObject({ value: 1, tone: "bad", note: "1 crash, the widest hit 21 people" })
+    expect(kpis.issues).toMatchObject({ value: 1, tone: "bad", note: "last 7 days · 1 crash, the widest hit 21 people" })
     expect(kpis.risk).toMatchObject({ value: 18, tone: "warn", note: "$60.63 a month at stake", href: "#apps?app=captions-bro&tab=customers&show=risk" })
     expect(newIssuesLink(analytics, app, "org")).toBe("https://org.sentry.io/issues/?project=4512288825868288&query=firstSeen%3A-7d&statsPeriod=7d&sort=user")
     expect([crashTone(0.999), crashTone(0.99), crashTone(0.95)]).toEqual(["good", "warn", "bad"])
@@ -447,6 +447,38 @@ describe("website analytics (GA4)", () => {
     expect(storeClickTotals(clicks, { ascId: "6770987720" })).toEqual({ clicks: 11, users: null })
   })
 
+  it("leaves probably automated visits out of the figures until they are asked for", async () => {
+    const web = webDetail(), bots = { users: 700, newUsers: 700, sessions: 700, engagedSessions: 7, pageviews: 700, avgDuration: 1 }
+    const marked = {
+      ...web, summary: { ...web.summary, "7d": { ...web.summary["7d"], automated: { ...bots, users: 90, newUsers: 90, sessions: 100, engagedSessions: 0, pageviews: 100, avgDuration: 0 } }, "30d": { ...web.summary["30d"], automated: bots } },
+      sources: { "30d": [{ channel: "Direct", sourceMedium: "(direct) / (none)", users: 760, sessions: 760, engagedSessions: 40, automated: { users: 700, sessions: 700, engagedSessions: 7 } }, ...web.sources["30d"]], "90d": [] },
+      countries: { "30d": [{ country: "SG", users: 700, sessions: 700, automated: { users: 700, sessions: 700 } }, ...web.countries["30d"]], "90d": [] },
+    }
+    const real = withoutAutomated(marked)
+    expect(real.summary["7d"]).toMatchObject({ users: 150, sessions: 210, engagedSessions: 200 })
+    expect(real.summary["7d"]!.avgDuration).toBeCloseTo(124) // 84 s × 310 sessions, over the 210 that are left.
+    expect(real.summary.prev7d).toEqual(web.summary.prev7d)
+    expect(real.countries["30d"]!.map((c) => c.country)).toEqual(["US"])
+    expect(real.sources["30d"]!.map((s) => [s.channel, s.sessions])).toEqual([["Organic Search", 650], ["Direct", 60]])
+    // A row that the import did not mark stays, also without sessions. Estimated counts never leave more engaged sessions than sessions.
+    const odd = withoutAutomated({ ...marked, countries: { "30d": [{ country: "PL", users: 1, sessions: 0 }] }, summary: { "7d": { ...bots, sessions: 701, engagedSessions: 12, automated: bots } } })
+    expect(odd.countries["30d"]).toHaveLength(1)
+    expect(odd.summary["7d"]).toMatchObject({ sessions: 1, engagedSessions: 1 })
+    const base = routes()
+    mockApi((path) => path === "/api/website" ? { apps: [marked] } : path.startsWith("/api/website?") ? marked : base(path))
+    await renderApp("#apps?app=captions-bro&tab=website")
+    const note = await waitFor(() => { const el = document.querySelector(".automated-visits") as HTMLElement; expect(el).not.toBeNull(); return el })
+    expect(note).toHaveTextContent("About 700 of 920 visitors are probably automated (30d). They open the address directly from Singapore, and almost none")
+    expect(document.querySelector('[data-kpi="website"]')).toHaveTextContent(/150.*without 90 probably automated/)
+    const tab = document.querySelector(".website-tab") as HTMLElement
+    expect(within(tab).getByText("Visitors (30d)").closest("div")).toHaveTextContent("220")
+    expect(within(tab).queryByText("probably automated")).toBeNull()
+    await userEvent.setup().click(within(note).getByRole("switch", { name: "Include them" }))
+    expect(within(tab).getByText("Visitors (30d)").closest("div")).toHaveTextContent("920")
+    expect(within(tab).getByText("probably automated").closest("li")).toHaveTextContent("Singapore")
+    expect(location.hash).toContain("automated=show")
+  })
+
   it("renders Website tab metrics, sources, pages, countries and store link clicks", async () => {
     const web = webDetail()
     const base = routes()
@@ -457,7 +489,7 @@ describe("website analytics (GA4)", () => {
     })
     await renderApp("#apps?app=captions-bro&tab=website")
     await waitFor(() => expect(document.querySelector(".website-tab")).not.toBeNull())
-    expect(document.querySelector('[data-kpi="website"]')).toHaveTextContent(/Website, 7 days.*240/)
+    expect(document.querySelector('[data-kpi="website"]')).toHaveTextContent(/Website visitors.*240.*7 days to yesterday/)
     const tab = document.querySelector(".website-tab") as HTMLElement
     expect(tab).toHaveTextContent(/920/)
     expect(tab).toHaveTextContent(/Organic Search/)

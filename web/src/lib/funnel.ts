@@ -5,7 +5,7 @@
  */
 import type { App, AppsData, Purchase } from "./applog"
 import type { Analytics } from "./health"
-import { adTotals, storeClickTotals, type AdsData, type WebsiteSummaryRow } from "./insights"
+import { adTotals, realVisits, storeClickTotals, type AdsData, type WebsiteSummaryRow } from "./insights"
 import { utcDay } from "./customers"
 
 const DAY = 86400000
@@ -32,7 +32,7 @@ export function funnel(data: AppsData, app: App, analytics?: Analytics, ads?: Ad
   // Null when the first days lack the figure: a part of the 90 days would read as all of them.
   const oldest = rows.reduce<Daily | null>((a, r) => (!a || r.day < a.day ? r : a), null)
   const known = (key: keyof Daily) => (oldest?.[key] != null ? sum(key) : null)
-  const w90 = website?.updated ? website.summary?.["90d"] : undefined
+  const all90 = website?.updated ? website.summary?.["90d"] : undefined, w90 = all90 && realVisits(all90)
   const webClicks = w90 ? storeClickTotals(website?.clicks?.["90d"], app, w90) : null
   const spent = ads?.since && ads.campaigns?.length ? adTotals(ads) : null
   const adSummary = spent && { since: ads!.since!, currency: ads!.currency, spend: spent.spend, revenue: spent.revenue, trials: spent.trials, paying: spent.paying, roas: spent.roas }

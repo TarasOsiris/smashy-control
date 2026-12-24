@@ -5,10 +5,9 @@ import {
 } from "lucide-react"
 import { api, download } from "@/lib/api"
 import { botMetrics, classifyUsage, parseBotLogs, type BotWebsiteData, type LogLevel, type UsageChannel } from "@/lib/bot"
-import { countryName, flag } from "@/lib/countries"
 import { clock, dateTime, dayLabel, number, plural, relative, time } from "@/lib/format"
 import { utcDay } from "@/lib/customers"
-import { formatDuration, websiteDays, type WebsiteRange, type WebsiteSource } from "@/lib/insights"
+import { formatDuration, websiteDays, withoutAutomated, type WebsiteRange, type WebsiteSource } from "@/lib/insights"
 import { useBot, useBotLogs, useBotWebsite, type Bot } from "@/lib/queries"
 import { href, navigate, useParam, useRoute } from "@/lib/router"
 import { cn } from "@/lib/utils"
@@ -33,6 +32,7 @@ import { PageHeader } from "@/components/page-header"
 import { useToast } from "@/components/toaster"
 import { TrendLine } from "@/components/trend-line"
 import { ChangeTag } from "@/pages/apps/versions"
+import { CountryLabel, useRealVisits } from "@/pages/apps/website"
 
 const SENTRY_BOT_URL = "https://nineva-studios.sentry.io/issues/?project=4512413038936064"
 const BOT_SITE = "https://tt.smashyapps.com"
@@ -192,10 +192,11 @@ function groupChannels(sources: WebsiteSource[]) {
   return [...by.values()].sort((a, b) => b.sessions - a.sessions)
 }
 
-function AnalyticsTab({ b, site }: { b: Bot; site?: BotWebsiteData }) {
+function AnalyticsTab({ b, site: all }: { b: Bot; site?: BotWebsiteData }) {
   const [channel, setChannel] = useState<"all" | UsageChannel>("all")
   const [query, setQuery] = useState("")
   const [range, setRange] = useParam<WebsiteRange>("range", "30d", RANGES)
+  const { site, note: automatedNote } = useRealVisits(all, range)
   const [sourceMode, setSourceMode] = useState<"channel" | "source">("channel")
   const [hideAdminPages, setHideAdminPages] = useState(true)
   const classified = useMemo(() => classifyUsage(b.usage), [b.usage])
@@ -274,6 +275,7 @@ function AnalyticsTab({ b, site }: { b: Bot; site?: BotWebsiteData }) {
             </span>
             {gaLink && <Button asChild variant="outline" size="sm"><a href={gaLink} target="_blank" rel="noopener noreferrer">Open in Google Analytics<ExternalLink /></a></Button>}
           </div>
+          {automatedNote}
           <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             <KpiCard icon={Users} label={`Site visitors (${range})`} value={number(period.users)}
               change={week && prev ? relativeChange(week.users, prev.users, "number") : null}
@@ -308,7 +310,7 @@ function AnalyticsTab({ b, site }: { b: Bot; site?: BotWebsiteData }) {
             <Section title="Countries" icon={Globe} description={`Top visitor countries (${range})`}>
               <RankedBars rows={countries.slice(0, 10).map((c) => ({
                 key: c.country,
-                label: <span className="inline-flex items-center gap-1.5"><span>{flag(c.country) || c.country}</span><span>{countryName(c.country)}</span></span>,
+                label: <CountryLabel row={c} />,
                 value: c.users, figure: `${number(c.users)} visitors · ${number(c.sessions)} sessions`,
               }))} />
             </Section>
@@ -508,12 +510,12 @@ export function BotPage() {
   const metrics = useMemo(() => (b ? botMetrics(b) : null), [b])
   const classified = useMemo(() => classifyUsage(b?.usage), [b?.usage])
   const parsedLogs = useMemo(() => parseBotLogs(logsQuery.data?.logs ?? ""), [logsQuery.data?.logs])
-  const webSpark = useMemo(() => site.data?.days?.length ? websiteDays(site.data.days, 30, undefined, true).map((d) => d.users) : undefined, [site.data?.days])
+  const web = useMemo(() => site.data?.updated ? withoutAutomated(site.data) : undefined, [site.data])
+  const webSpark = useMemo(() => web?.days.length ? websiteDays(web.days, 30, undefined, true).map((d) => d.users) : undefined, [web])
 
   if (!b || !metrics) return <><PageHeader title="Table Tennis Bot" actions={actions} />{bot.error ? <Alert variant="destructive"><CircleAlert /><AlertDescription>{bot.error.message}</AlertDescription></Alert> : <Skeleton className="h-64 rounded-xl" />}</>
   const s = b.stats, stale = !!bot.error
-  const web7 = site.data?.updated ? site.data.summary?.["7d"] : undefined
-  const webPrev = site.data?.updated ? site.data.summary?.prev7d : undefined
+  const web7 = web?.summary["7d"], webPrev = web?.summary.prev7d
   const uptime = logsQuery.data?.uptime
   const health = logsQuery.data?.health
   const runtimePct = health && health.samples > 0 ? (health.healthy / health.samples) * 100 : null
@@ -546,7 +548,7 @@ export function BotPage() {
           <KpiCard icon={Globe} label="Website · 7 days" value={number(web7.users)}
             change={webPrev ? relativeChange(web7.users, webPrev.users, "number") : null}
             delta={webPrev ? web7.users - webPrev.users : null}
-            note={`${number(web7.sessions)} sessions · ${web7.sessions ? Math.round((web7.engagedSessions / web7.sessions) * 100) : 0}% eng`}
+            note={`to yesterday · ${web7.sessions ? Math.round((web7.engagedSessions / web7.sessions) * 100) : 0}% eng`}
             spark={webSpark} href={href("tennis", { tab: "analytics" })} />
         ) : (
           <KpiCard icon={Trophy} label="Ranked players" value={number(b.players)} note={`${number(s.playersFollowed)} followed`} />

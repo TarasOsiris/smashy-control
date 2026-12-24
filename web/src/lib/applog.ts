@@ -1,4 +1,4 @@
-import { localDay } from "./format"
+import { localDay, utcDay } from "./format"
 import { notableIssues, signals, type Analytics, type Issue, type Signal } from "./health"
 
 export type App = {
@@ -217,18 +217,20 @@ type DayRevenue = { revenue: number; payments: number; refunds: number; source: 
  * purchases shown on the viewer's day. RevenueCat's daily chart (UTC days, hours behind) stands in for an app when its
  * events can't be trusted for the day: on or before `feedStart`, the oldest day of the capped event feed, or when a
  * payment is a lifetime lump sum or has no USD amount. A refunded one-time purchase replaces its purchase in the feed,
- * so it already counts as nothing.
+ * so it already counts as nothing. The chart also stands in for what the feed does not list on any day (`unlisted`).
  */
-export function daySummary(day: string, items: LogItem[], purchases: Purchase[], feedStart = "") {
+export function daySummary(day: string, items: LogItem[], purchases: Purchase[], feedStart = "", listed: Set<string> = new Set()) {
   const releases = new Set<string>(), count = (kinds: string[]) => items.filter((x) => x.kind === "customer" && kinds.includes(x.item.kind)).length
   for (const x of items) if (x.kind === "release" && x.prod) releases.add([x.item.appId, x.item.store, x.item.version].join("|"))
   const payments = items.flatMap((x) => x.kind === "customer" && (PAYMENT_KINDS.has(x.item.kind) || x.item.kind === "refund") && (x.item.usd || x.item.amount) ? [x.item] : [])
   const byApp = new Map<number, DayRevenue>()
   for (const appId of new Set([...payments.map((c) => c.appId), ...purchases.map((p) => p.appId)])) {
-    const own = payments.filter((c) => c.appId === appId), chart = purchases.filter((p) => p.appId === appId && p.currency === "USD")
-    if (day > feedStart && own.every((c) => !c.lump && c.usd)) {
+    const own = payments.filter((c) => c.appId === appId), missing = day > feedStart && !own.length
+    const usd = purchases.filter((p) => p.appId === appId && p.currency === "USD")
+    const chart = missing ? usd.map((p) => unlisted(p, listed)).filter((p) => p.revenue || p.transactions || p.refunds) : usd
+    if (day > feedStart && !missing && own.every((c) => !c.lump && c.usd)) {
       const paid = own.filter((c) => c.kind !== "refund")
-      if (own.length) byApp.set(appId, { revenue: paid.reduce((n, c) => n + c.usd, 0), payments: paid.length, refunds: own.length - paid.length, source: "events" })
+      byApp.set(appId, { revenue: paid.reduce((n, c) => n + c.usd, 0), payments: paid.length, refunds: own.length - paid.length, source: "events" })
     } else if (chart.length) byApp.set(appId, chart.reduce((a, p) => ({ ...a, revenue: a.revenue + p.revenue, payments: a.payments + p.transactions, refunds: a.refunds + p.refunds }), { revenue: 0, payments: 0, refunds: 0, source: "chart" } as DayRevenue))
   }
   const apps = [...byApp.values()], charts = apps.filter((a) => a.source === "chart").length
@@ -240,9 +242,21 @@ export function daySummary(day: string, items: LogItem[], purchases: Purchase[],
     // The import runs every 30 minutes, so the day just ended can still gain payments for a while.
     incomplete: day >= localDay(Date.now() - 3600000) || (charts > 0 && purchases.some((p) => p.incomplete)),
     refunds: apps.reduce((n, a) => n + a.refunds, 0),
-    subscribers: count(["new", "conversion"]), purchases: count(["purchase"]), trials: count(["trial"]), cancellations: count(["cancel", "trial_cancel"]),
+    subscribers: count(["new", "conversion"]), purchases: count(["purchase"]),
+    trials: count(["trial"]) + purchases.reduce((n, p) => n + unlisted(p, listed).trials, 0), cancellations: count(["cancel", "trial_cancel"]),
   }
 }
+
+const listedKey = (appId: number, utcDay: string, what: "paid" | "trial") => `${appId}|${utcDay}|${what}`
+/** The apps and UTC days whose payments, refunds or trials the event feed lists. A payment without an amount does not count: the feed cannot give its revenue. */
+export const listedDays = (customers: CustomerEvent[]) => new Set(customers.flatMap((c) => {
+  const what = c.kind === "trial" ? "trial" : c.kind === "refund" || (PAYMENT_KINDS.has(c.kind) && (c.usd || c.amount)) ? "paid" : null
+  return what ? [listedKey(c.appId, utcDay(c.at), what)] : []
+}))
+/** The part of a day's chart figures that the feed does not list. The feed uses the viewer's days and the chart UTC days, so an event near midnight can be listed on the day before or after. */
+export const unlisted = (p: Purchase, listed: Set<string>): Purchase => ({
+  ...p, ...(listed.has(listedKey(p.appId, p.day, "paid")) && { revenue: 0, transactions: 0, refunds: 0 }), ...(listed.has(listedKey(p.appId, p.day, "trial")) && { trials: 0 }),
+})
 
 /** The oldest local day in the customer event feed; the feed is capped, so that day may be cut short. */
 export const feedStart = (customers: CustomerEvent[]) => customers.length ? localDay(customers.reduce((m, c) => Math.min(m, c.at), Infinity)) : ""
@@ -254,10 +268,11 @@ export function byDay(items: LogItem[]) {
   return [...days.entries()].sort(([a], [b]) => b.localeCompare(a)).map(([day, list]) => ({ day, items: list }))
 }
 
+export const hasFigures = (p: Purchase) => p.revenue || p.transactions || p.trials || p.refunds
 /** Daily RevenueCat figures of some apps that had any activity, keyed by day. */
 export function purchasesByDay(data: AppsData, appIds: Set<number>) {
   const out = new Map<string, Purchase[]>()
-  for (const p of data.purchases) if (appIds.has(p.appId) && (p.revenue || p.transactions || p.trials || p.refunds)) { if (!out.has(p.day)) out.set(p.day, []); out.get(p.day)!.push(p) }
+  for (const p of data.purchases) if (appIds.has(p.appId) && hasFigures(p)) { if (!out.has(p.day)) out.set(p.day, []); out.get(p.day)!.push(p) }
   return out
 }
 

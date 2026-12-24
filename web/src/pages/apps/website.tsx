@@ -1,10 +1,10 @@
 import { useMemo, useState, type ReactNode } from "react"
-import { Activity, CalendarDays, Clock, Compass, Download, ExternalLink, Eye, FileText, Globe, Laptop, MousePointerClick, Smartphone, Tablet, Users, type LucideIcon } from "lucide-react"
+import { Activity, Bot, CalendarDays, Clock, Compass, Download, ExternalLink, Eye, FileText, Globe, Laptop, MousePointerClick, Smartphone, Tablet, Users, type LucideIcon } from "lucide-react"
 import type { App } from "@/lib/applog"
 import { countryName, flag } from "@/lib/countries"
 import { utcDay } from "@/lib/customers"
 import { dayLabel, number, plural, relative } from "@/lib/format"
-import { formatDuration, storeClickTotals, storeLinkKind, websiteDays, type WebsiteDay, type WebsiteRange, type WebsiteSource } from "@/lib/insights"
+import { formatDuration, storeClickTotals, storeLinkKind, websiteDays, withoutAutomated, type WebsiteCountry, type WebsiteData, type WebsiteDay, type WebsiteRange, type WebsiteSource } from "@/lib/insights"
 import { useWebsite } from "@/lib/queries"
 import { useParam } from "@/lib/router"
 import { cn } from "@/lib/utils"
@@ -12,11 +12,14 @@ import { relativeChange } from "@/lib/versions"
 import { StoreIcon } from "@/components/platform-icon"
 import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
+import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Switch } from "@/components/ui/switch"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { ChangeTag } from "./versions"
 
 const RANGES = ["30d", "90d"] as const
+const AUTOMATED = ["hide", "show"] as const
 const SOURCE_MODES = ["channel", "source"] as const
 const DEVICE_ICON: Record<string, LucideIcon> = { desktop: Laptop, mobile: Smartphone, tablet: Tablet }
 const STORE_LABEL: Record<"app_store" | "play" | "direct", string> = { app_store: "App Store", play: "Google Play", direct: "Direct download" }
@@ -49,6 +52,36 @@ function RankedBars({ rows }: { rows: { key: string; label: ReactNode; value: nu
         </li>
       ))}
     </ul>
+  )
+}
+
+/** A site's analytics without its probably automated visits (or with them, when the switch is on), and the note that says so. */
+export function useRealVisits<T extends Omit<WebsiteData, "appId">>(site: T | undefined, range: WebsiteRange): { site: T | undefined; note: ReactNode } {
+  const [mode, setMode] = useParam<(typeof AUTOMATED)[number]>("automated", "hide", AUTOMATED)
+  const real = useMemo(() => site && withoutAutomated(site), [site])
+  const period = site?.summary?.[range], automated = period?.automated
+  const from = (site?.countries?.[range] ?? []).filter((c) => c.automated).sort((a, b) => b.automated!.users - a.automated!.users)
+  const places = from.slice(0, 3).map((c) => countryName(c.country)), more = from.length - places.length
+  if (more) places.push(`${more} more ${more === 1 ? "country" : "countries"}`)
+  const note = period && automated && automated.sessions > 0 && (
+    <div className="automated-visits flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg border bg-muted/30 px-4 py-2.5 text-xs">
+      <p className="flex min-w-0 flex-1 basis-72 items-start gap-2">
+        <Bot className="mt-px size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+        <span><b className="font-medium">About {number(automated.users)} of {number(period.users)} visitors are probably automated ({range}).</b> <span className="text-muted-foreground">They open the address directly{places.length > 0 && ` from ${new Intl.ListFormat("en").format(places)}`}, and almost none of their visits engage. {mode === "hide" ? "The figures leave them out, except pages, devices and links." : "The figures include them."}</span></span>
+      </p>
+      <Label className="flex items-center gap-1.5 text-xs font-normal"><Switch size="sm" checked={mode === "show"} onCheckedChange={(on) => setMode(on ? "show" : "hide")} />Include them</Label>
+    </div>
+  )
+  return { site: mode === "show" ? site : real, note: note || null }
+}
+
+/** A country's label, marked when most of its visits are probably automated. */
+export function CountryLabel({ row }: { row: WebsiteCountry }) {
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <span>{flag(row.country) || row.country}</span><span>{countryName(row.country)}</span>
+      {row.automated && row.automated.sessions * 2 > row.sessions && <span className="inline-flex items-center gap-1 text-xs text-muted-foreground" title="Probably automated"><Bot className="size-3.5" aria-hidden /><span className="max-sm:sr-only">probably automated</span></span>}
+    </span>
   )
 }
 
@@ -107,8 +140,8 @@ export function WebsiteTab({ app }: { app: App }) {
   const query = useWebsite(app.id)
   const [range, setRange] = useParam<WebsiteRange>("range", "30d", RANGES)
   const [sourceMode, setSourceMode] = useState<(typeof SOURCE_MODES)[number]>("channel")
-  if (!query.data) return query.error ? <p role="alert" className="text-sm text-destructive">{query.error.message}</p> : <Skeleton className="h-48 rounded-lg" />
-  const data = query.data
+  const { site: data, note: automatedNote } = useRealVisits(query.data, range)
+  if (!data) return query.error ? <p role="alert" className="text-sm text-destructive">{query.error.message}</p> : <Skeleton className="h-48 rounded-lg" />
   if (!data.updated) {
     return (
       <Empty className="border">
@@ -145,6 +178,8 @@ export function WebsiteTab({ app }: { app: App }) {
         </span>
         {gaLink && <Button asChild variant="outline" size="sm"><a href={gaLink} target="_blank" rel="noopener noreferrer">Open in Google Analytics<ExternalLink /></a></Button>}
       </div>
+
+      {automatedNote}
 
       {period && (
         <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
@@ -204,7 +239,7 @@ export function WebsiteTab({ app }: { app: App }) {
         <Section title="Countries" icon={Globe} description={`Top visitor countries (${range})`}>
           <RankedBars rows={countries.slice(0, 12).map((c) => ({
             key: c.country,
-            label: <span className="inline-flex items-center gap-1.5"><span>{flag(c.country) || c.country}</span><span>{countryName(c.country)}</span></span>,
+            label: <CountryLabel row={c} />,
             value: c.users,
             figure: `${number(c.users)} visitors · ${number(c.sessions)} sessions`,
           }))} />

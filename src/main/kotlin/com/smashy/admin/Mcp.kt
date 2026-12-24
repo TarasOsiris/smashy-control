@@ -95,7 +95,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
     val tools: List<McpTool> = listOf(
         McpTool("list_apps", "List apps", "apps", "The studio's apps with their slugs, platforms, repositories, store links and linked Sentry/PostHog projects, and when each data import (commits, releases, purchases, analytics, sentry, portraits, ads, website, aso) last arrived. Start here.",
             schema()) { _, _ -> listApps() },
-        McpTool("get_app_overview", "Get app overview", "apps", "One app at a glance, as its page in the panel opens: headline figures (monthly recurring revenue against 30 days ago, active subscriptions and trials, revenue and new subscribers over the 7 full days to yesterday against the 7 before, the store rating, crash-free users on each live version against the previous one), each platform's live version with its store, build and live date, the newest version on its way with its store status, changes waiting to be tested, unhappy reviews in the last 30 days, new crash and error issues this week, customers at risk (with the customers permission) and late imports.",
+        McpTool("get_app_overview", "Get app overview", "apps", "One app at a glance, as its page in the panel opens: headline figures (monthly recurring revenue against 30 days ago, active subscriptions and trials, revenue, new subscribers and website visitors (without probably automated ones) over the 7 full days to yesterday against the 7 before, the store rating, crash-free users on each live version against the previous one), each platform's live version with its store, build and live date, the newest version on its way with its store status, changes waiting to be tested, unhappy reviews in the last 30 days, new crash and error issues this week, customers at risk (with the customers permission) and late imports.",
             schema(appRequired, required = listOf("app"))) { a, g -> appOverview(a, g) },
         McpTool("get_changes", "Get changes", "apps", "What shipped: default-branch GitHub commits per app, typed (feature, fix, ui = design, perf = performance, l10n = localization, aso, monetization, marketing, tooling, tests, docs, release = version bump, refactor, revert) and tagged by platform, with author, AI co-authors, whether someone marked it checked, and the captions of attached screenshots (testers see the images in the panel for 30 days). Details include the commit body with its 'How to test' guide.",
             schema(appOptional, daysArg(7, 90), "type" to s("Only this change type.", listOf("feature", "fix", "ui", "perf", "l10n", "aso", "monetization", "marketing", "tooling", "tests", "docs", "release", "refactor", "revert")), platformArg, "search" to s("Only changes whose title or body contains this text."),
@@ -120,7 +120,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
             schema(appRequired, platformArg, "version" to s("Version, e.g. 1.12."), required = listOf("app"))) { a, _ -> version(a) },
         McpTool("get_reviews", "Get store reviews and ratings", "apps", "App Store and Google Play reviews (rating, title, text, country or language, version when Google Play gives it, whether a reply was posted) and the latest App Store rating per platform with the current version's rating. App Store reviews carry no version; Google Play only lists text reviews from the last week.",
             schema(appOptional, daysArg(30, 180), "max_rating" to i("Only reviews with at most this many stars, e.g. 2 for the unhappy ones.", 1, 5), "store" to s("Only this store.", listOf("app_store", "play")), "limit" to i("Most reviews to return, newest first.", 1, 500, 50))) { a, _ -> reviews(a) },
-        McpTool("get_website_analytics", "Get landing page analytics", "apps", "Google Analytics 4 traffic for an app's landing page (or every app with GA4 connected): visitors, sessions, engagement rate, page views and duration over 7d (full days to yesterday, vs prior 7d), 30d and 90d, the people who used a store link, daily trend, top traffic sources, top pages, countries, devices and outbound store link clicks.",
+        McpTool("get_website_analytics", "Get landing page analytics", "apps", "Google Analytics 4 traffic for an app's landing page (or every app with GA4 connected): visitors, sessions, engagement rate, page views and duration over 7d (full days to yesterday, vs prior 7d), 30d and 90d, the people who used a store link, daily trend, top traffic sources, top pages, countries, devices and outbound store link clicks. Visits that are probably automated are left out and counted apart.",
             schema(appOptional, "range" to s("Breakdown window: 30d or 90d (default 30d).", listOf("30d", "90d")))) { a, _ -> websiteAnalytics(a) },
         McpTool("get_aso_report", "Get ASO report", "apps", "The latest weekly Pumf.it App Review report for each market (an app in one store country) followed in Pumf: verdict, headline and key points, metrics (rating, ratings count, chart position, keywords ranked) next to the previous report, listing checks (good, warn, bad), prioritized recommendations with effort and what to watch, how the previous advice worked out, and the keyword table with each keyword's rank per country, its change since the previous report, verdict (target, keep, drop) and reason. With details: niche demand and competitors, paste-ready suggested title, subtitle and keyword field next to the live listing, alternative listing strategies, review complaint and praise themes of the app and its rivals, and phrases not used yet. Every app in brief when no app is given.",
             schema(appOptional, platformArg, "details" to b("Include niche, suggested metadata, strategies, review themes and unused phrases. Ask per platform when an app has several markets.", false))) { a, _ -> asoReport(a) },
@@ -150,7 +150,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
             customerAnalysisInput, readOnly = false, additionalScope = "customers") { a, g ->
             analyses.requestCustomer(log, requireApp(a).long("id"), analysisCustomer(a), actor(g))
         },
-        McpTool("get_ad_performance", "Get Apple Ads performance", "customers", "Apple Ads spend of one app per campaign, ad group and keyword (impressions, taps, installs) next to the customers the ads brought (by their attribution): trials, paying customers, revenue, and cost per trial and per paying customer, with what each is now (running or paused, a campaign's daily budget and countries, a bid). With days, the spend and installs of the full days to yesterday and of as many days before, in total and per campaign, when the import covers them. Empty until Apple Ads credentials are configured on the host.",
+        McpTool("get_ad_performance", "Get Apple Ads performance", "customers", "Apple Ads spend of one app per campaign, ad group and keyword (impressions, taps, installs) next to the customers the ads brought (by their attribution): trials (a free offer of more than 90 days that does not renew is no trial), paying customers, revenue, and cost per trial and per paying customer, with what each is now (running or paused, a campaign's daily budget and countries, a bid). With days, the spend and installs of the full days to yesterday and of as many days before, in total and per campaign, when the import covers them. Empty until Apple Ads credentials are configured on the host.",
             schema(appRequired, "days" to i("Only the last this many days, counting today (UTC); leave out for every imported day.", 1, 3650),
                 "keywords" to i("How many keywords to include, biggest spend first.", 0, 200, 30), required = listOf("app"))) { a, _ -> adPerformance(a) },
         McpTool("list_projects", "List server projects", "infra", "Every Coolify resource (applications, services, databases): status, domain, project and environment, the owner's display name and notes, containers, runtime share over 24 hours, error lines seen in its logs, and open incidents.",
@@ -436,22 +436,23 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
     private fun websiteAnalytics(a: JsonObject): JsonElement {
         val app = app(a.text("app")); val range = a.text("range")?.takeIf { it in setOf("30d", "90d") } ?: "30d"; val names = slugs()
         if (app == null) {
-            val rows = insights.websiteOverview().list("apps").map { r ->
+            val rows = insights.websiteOverview().list("apps").map(Insights::withoutAutomated).map { r ->
                 val s = r.child("summary")
                 o("app" to names[r.long("appId")], "propertyId" to r.str("propertyId"), "updated" to iso(r.long("updated")),
                     "last7d" to s?.child("7d"), "previous7d" to s?.child("prev7d"), "last30d" to s?.child("30d"), "last90d" to s?.child("90d"))
             }
-            return o("apps" to rows, "note" to if (rows.isEmpty()) "No Google Analytics data yet. Enable Google Analytics Data API, grant the service account Viewer access in GA4, and link each app's GA4 property ID (or enable Admin API to match by website URL)." else null)
+            return o("apps" to rows, "about" to automatedVisits, "note" to if (rows.isEmpty()) "No Google Analytics data yet. Enable Google Analytics Data API, grant the service account Viewer access in GA4, and link each app's GA4 property ID (or enable Admin API to match by website URL)." else null)
         }
-        val data = insights.website(app.long("id"))
+        val data = Insights.withoutAutomated(insights.website(app.long("id")))
         if (data.long("updated") == 0L) return o("app" to app.str("slug"), "website" to app.str("website"), "gaPropertyId" to app.str("gaPropertyId"),
             "note" to "No Google Analytics data yet for this app.")
         return o("app" to app.str("slug"), "website" to app.str("website"), "propertyId" to data.str("propertyId"), "updated" to iso(data.long("updated")),
             "range" to range, "summary" to data.child("summary"), "days" to data.list("days").filter { it.str("day") > today().minusDays(if (range == "90d") 90 else 30).toString() },
             "sources" to data.child("sources")?.list(range), "pages" to data.child("pages")?.list(range),
-            "countries" to data.child("countries")?.list(range)?.map { c -> o("country" to countryName(c.str("country")), "code" to c.str("country"), "users" to c.long("users"), "sessions" to c.long("sessions")) },
-            "devices" to data.child("devices")?.list(range), "outboundClicks" to data.child("clicks")?.list(range))
+            "countries" to data.child("countries")?.list(range)?.map { c -> JsonObject(o("country" to countryName(c.str("country")), "code" to c.str("country")) + (c - "country")) },
+            "devices" to data.child("devices")?.list(range), "outboundClicks" to data.child("clicks")?.list(range), "about" to automatedVisits)
     }
+    private val automatedVisits = "Visits that are probably automated are left out, and automatedVisitorsLeftOut and automatedSessionsLeftOut say how many. These are large groups of direct visits from one country and source that almost never engage. Pages, devices, outbound clicks and the store-link figures still include them."
 
     private fun asoReport(a: JsonObject): JsonElement {
         val app = app(a.text("app")); val names = slugs()
@@ -570,7 +571,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
         val testing = testingQueue(obj("app" to app.str("slug"), "limit" to 1)).jsonObject
         val reviews = insights.reviews(id).list("reviews").filter { it.long("at") >= now - 30 * DAY }
         val newIssues = log.issues(id, now - 7 * DAY)
-        val website = insights.website(id).takeIf { it.long("updated") > 0L }
+        val website = insights.website(id).takeIf { it.long("updated") > 0L }?.let(Insights::withoutAutomated)
         val customers = if ("customers" in grant.scopes) log.customers(id).list("customers") else null
         return o("app" to app.str("slug"), "name" to app.str("name"), "today" to day.toString(),
             "figures" to o(
@@ -581,6 +582,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
                 "newSubscribers7d" to week.sumOf { it.long("subscriptions") }, "trialsStarted7d" to week.sumOf { it.long("trials") },
                 "websiteVisitors7d" to website?.child("summary")?.child("7d")?.long("users"),
                 "websiteVisitorsPrevious7d" to website?.child("summary")?.child("prev7d")?.long("users"),
+                "websiteAutomatedVisitors7dLeftOut" to website?.child("summary")?.child("7d")?.get("automatedVisitorsLeftOut"),
                 "rating" to rating?.let { r -> o("platform" to r.str("platform"), "stars" to (r["rating"] as JsonPrimitive).double.let { (it * 100).roundToLong() / 100.0 }, "ratings" to r.long("count")) }),
             "platforms" to platforms.map { p ->
                 val live = liveRelease(releases, p); val v = live?.let { Health.plainVersion(it.str("version")) }
