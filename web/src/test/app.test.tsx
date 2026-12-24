@@ -273,7 +273,7 @@ describe("apps", () => {
     await renderApp()
     const user = userEvent.setup()
     const row = await waitFor(() => { const r = document.querySelector<HTMLElement>('[data-customer-event="41"]'); expect(r).not.toBeNull(); return r! })
-    expect(row.querySelector(".customer-usage")).toHaveTextContent("12 sessions · 2 h 58 min")
+    expect(row.querySelector(".customer-usage")).toHaveTextContent("12 sessions · 2 h 58 min · last used 2h ago")
     expect(document.querySelector('[data-customer-event="43"] .customer-usage')).toHaveTextContent("No usage data")
     await user.click(within(row).getByRole("button", { name: "Show customer history" }))
     expect(row.querySelector(".customer-history")).toHaveTextContent("App use in the last 180 days: 12 sessions · 2 h 58 min in total · 17.8 min per session · active on 3 days · last used 2h ago")

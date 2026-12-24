@@ -444,12 +444,12 @@ export function Price({ c }: { c: CustomerEvent }) {
   return local ? <Hint tip={`≈ ${usd}, including store fees and taxes`}><b className="font-semibold tabular-nums">{local}</b></Hint> : <b className="font-semibold tabular-nums">{usd}</b>
 }
 
-/** "12 sessions · 2 h 58 min": how much the customer used the app. */
+/** "12 sessions · 2 h 58 min · last used 2h ago": how much and how recently the customer used the app. */
 function UsageBrief({ usage: u }: { usage: CustomerUsage }) {
   return (
     <span className="customer-usage inline-flex items-center gap-1 tabular-nums"><Clock className="size-3 shrink-0" />
       {u.days ? (
-        <Hint tip={`App use in the last 180 days: active on ${plural(u.days, "day")}, last used ${relative(u.lastSeen)}.`}>{plural(u.sessions, "session")}{u.timed > 0 && ` · ${duration(u.totalMs)}`}</Hint>
+        <Hint tip={`App use in the last 180 days, active on ${plural(u.days, "day")}.`}>{plural(u.sessions, "session")}{u.timed > 0 && ` · ${duration(u.totalMs)}`} · <span className="whitespace-nowrap">last used {relative(u.lastSeen)}</span></Hint>
       ) : <Hint tip="PostHog has no activity for this customer in the last 180 days.">No usage data</Hint>}
     </span>
   )
@@ -638,7 +638,7 @@ export function LogToolbar({ platforms, platform, view, onPlatform, onView }: { 
   const names: Record<string, string> = { all: "All platforms", ios: "iOS", mac: "Mac", android: "Android", windows: "Windows", linux: "Linux", web: "Web" }
   return (
     <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-      <ToggleGroup type="single" variant="outline" size="sm" value={view} onValueChange={(v) => v && onView(v as LogView)} aria-label="Show">
+      <ToggleGroup type="single" variant="outline" size="sm" value={view} onValueChange={(v) => v && onView(v as LogView)} aria-label="Show" className="max-w-full flex-wrap max-sm:[&_svg]:hidden">
         <ToggleGroupItem value="all"><Layers />All</ToggleGroupItem>
         <ToggleGroupItem value="changes"><GitCommitHorizontal />Changes</ToggleGroupItem>
         <ToggleGroupItem value="releases"><Rocket />Releases</ToggleGroupItem>
