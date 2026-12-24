@@ -2,6 +2,14 @@ const NUMBER = new Intl.NumberFormat()
 export const number = (v: unknown) => NUMBER.format(Number(v || 0))
 /** A duration in seconds: "2.4 s" below ten, "38 s" above. */
 export const seconds = (v: number) => `${v < 9.95 ? v.toFixed(1) : number(Math.round(v))} s`
+const MINUTES = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 })
+/** Time in the app, in milliseconds: "<1 min", "8.5 min", "2 h 58 min". */
+export function duration(ms: number) {
+  if (ms < 60000) return "<1 min"
+  if (ms < 59.95 * 60000) return `${MINUTES.format(ms / 60000)} min`
+  const minutes = Math.round(ms / 60000), rest = minutes % 60
+  return `${number(Math.floor(minutes / 60))} h${rest ? ` ${rest} min` : ""}`
+}
 /** An average of counts: one decimal below ten ("8.4"), whole numbers above. */
 export const average = (v: number) => (v > 0 && v < 9.95 ? v.toFixed(1) : number(Math.round(v)))
 /** A date and time, with the year when it isn't this year: "Nov 12, 09:24 AM", "Aug 1, 2025, 10:00 AM". */

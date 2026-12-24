@@ -10,7 +10,7 @@ import { customerName, customerUrl, PAYMENT_KINDS, paymentCount, productName, ty
 import {
   acquisition, activitySeries, breakdown, currentPlan, customerState, deviceName, eventLabel, firstSeen, isPaying, journey, lastActive, overview, CUSTOMER_PLATFORMS, customerPlatform, normalizePlatform, type CustomerPlatform, posthogCustomerLink, sentryCustomerLink, sentryIssueLink, shortDate, utcDay,
   type Customer, type CustomerIssue, type RcSubscription, CUSTOMER_SORTS, type CustomerSort, matchedId, matchesSearch, sortCustomers, sortName, sortsUp, riskReasons, RISK_REASONS, type CustomerLinks, type JourneyItem, type Session, atRisk, contact, grantEnds, isGrant, isFreeOffer, inTrial, place, readAnalysis, usesNow, locationCountry, storeCountry, deviceLocale, localeLanguage, type AnalysisAction, type AnalysisSection, type CustomerAnalysis, type Finding, type FindingTone } from "@/lib/customers"
-import { clock, dateTime, dayLabel, money, number, plural, relative, time } from "@/lib/format"
+import { clock, dateTime, dayLabel, duration, money, number, plural, relative, time } from "@/lib/format"
 import { PaidUsage } from "./paid-usage"
 import { FunnelSection } from "./funnel"
 import { isFailure } from "@/lib/health"
@@ -36,8 +36,6 @@ const DAY = 86400000
 /** Events that are bookkeeping rather than something a person did. */
 const QUIET = new Set(["$set", "$identify", "$create_alias", "$groupidentify", "$feature_flag_called", "Application Opened", "Application Backgrounded"])
 const days = (ms: number) => Math.max(1, Math.round(ms / DAY))
-const minuteNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 })
-const duration = (ms: number) => ms < 60000 ? "<1 min" : `${minuteNumber.format(ms / 60000)} min`
 
 function Section({ title, icon: Icon, description, action, children, className, open, onOpenChange }: {
   title: string

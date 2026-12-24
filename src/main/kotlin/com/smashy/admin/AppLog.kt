@@ -475,6 +475,19 @@ class AppLog(private val db: Store, seedApps: Boolean = false) {
     }
 
     /**
+     * How much each customer with a recent event used the app: PostHog's sessions, time in the app, active days and last use
+     * over the 180 days before the last import. `timed` counts the sessions that have a length. Customers that PostHog does not
+     * know have zero active days; customers whose activity was not read yet are left out.
+     */
+    fun customerUsage(app: Long?): List<JsonObject> {
+        val since = System.currentTimeMillis() - 180L * 86_400_000
+        val sql = "SELECT app_id appId, customer, COALESCE(json_extract(posthog,'$.sessions'),0) sessions, COALESCE(json_extract(posthog,'$.days'),0) days, COALESCE(json_extract(posthog,'$.lastSeen'),0) lastSeen, " +
+            "COALESCE(json_extract(posthog,'$.sessionUsage.count'),0) timed, COALESCE(json_extract(posthog,'$.sessionUsage.totalMs'),0) totalMs FROM app_customers " +
+            "WHERE (posthog IS NOT NULL OR posthog_checked>0) AND (app_id, customer) IN (SELECT app_id, customer FROM app_customer_events WHERE at>=?) ${if (app == null) "" else "AND app_id=?"}"
+        return if (app == null) db.rows(sql, since) else db.rows(sql, since, app)
+    }
+
+    /**
      * Daily purchase figures. RevenueCat has no daily cancellation chart, so cancellations (auto-renew turned off) are
      * estimated from consecutive days' "set to cancel" snapshots: the change in that count plus the subscriptions that expired.
      * `mrr`, `actives` (active paid subscriptions) and `activeTrials` are that day's snapshot, so a period takes its last day's
@@ -827,7 +840,12 @@ fun Route.appLogRoutes(log: AppLog, db: Store, screens: ChangeScreens? = null) {
         call.response.header(HttpHeaders.CacheControl, "private, max-age=31536000, immutable")
         call.respondBytes(java.nio.file.Files.readAllBytes(file), ContentType.Image.JPEG)
     }
-    get("/api/purchases") { val app = call.app(); call.json(obj("purchases" to log.purchases(app, today().minusDays(180).toString()), "customers" to log.customerEvents(app), "renewals" to log.renewals(app))) }
+    get("/api/purchases") {
+        val app = call.app()
+        val data = obj("purchases" to log.purchases(app, today().minusDays(180).toString()), "customers" to log.customerEvents(app), "renewals" to log.renewals(app))
+        // Usage comes from the customer portraits, which app-log members may not see.
+        call.json(if (call.appsOnly()) data else JsonObject(data + obj("usage" to log.customerUsage(app))))
+    }
     get("/api/analytics") { call.json(log.analytics(call.app())) }
     // Owner only: members are not allowed these routes.
     get("/api/audience") { call.json(log.audience(call.app() ?: throw IllegalArgumentException("Choose an app."))) }

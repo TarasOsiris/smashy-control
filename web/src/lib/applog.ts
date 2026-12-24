@@ -29,10 +29,14 @@ export type CustomerEvent = { ownership?: string; id: number; appId: number; at:
   /** 1 when this is a subscription's lifetime total from a store without transaction history, not one payment. */
   lump?: number
 }
+/** How much a customer used the app in the last 180 days (PostHog). Zero `days`: PostHog does not know them. `timed` counts the sessions that have a length. */
+export type CustomerUsage = { appId: number; customer: string; sessions: number; timed: number; totalMs: number; days: number; lastSeen: number }
 export type AppsData = {
   apps: App[]; platforms: string[]; imports: Record<string, number>; changes: Change[]; releases: Release[]; events: ReleaseEvent[]; purchases: Purchase[]; customers: CustomerEvent[]
   /** Renewals per app over the last 90 days, counted on the server (the customer event feed is capped). */
   renewals?: { appId: number; count: number }[]
+  /** App use of the customers in the event feed; absent for app-log members, who can't see customer portraits. */
+  usage?: CustomerUsage[]
 }
 
 export const PLATFORMS: Record<string, string> = { ios: "iOS", mac: "Mac", android: "Android", windows: "Windows", linux: "Linux", web: "Web" }

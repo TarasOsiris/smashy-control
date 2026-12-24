@@ -45,6 +45,10 @@ export const purchases = () => ({
     customer(43, { kind: "cancel", customer: "$RCAnonymousID:ffffffffffffffffffffffffffbbbbbb", product: "Captions Bro Pro Monthly", period: "month", store: "play_store", country: "DE", usd: 0, amount: 0, currency: "" }),
     customer(42, { kind: "trial", at: Date.now() - 3 * 86400000, usd: 0, amount: 0 }),
   ],
+  usage: [
+    { appId: 1, customer: "$RCAnonymousID:004264b7a623430aab5ad041d7e2348a", sessions: 12, timed: 10, totalMs: 10680000, days: 3, lastSeen: Date.now() - 2 * 3600000 },
+    { appId: 1, customer: "$RCAnonymousID:ffffffffffffffffffffffffffbbbbbb", sessions: 0, timed: 0, totalMs: 0, days: 0, lastSeen: 0 },
+  ],
 })
 /** A UTC day some days ago, as PostHog days are. */
 export const utcDay = (ago: number) => new Date(Date.now() - ago * 86400000).toISOString().slice(0, 10)

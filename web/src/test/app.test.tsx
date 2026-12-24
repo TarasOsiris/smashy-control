@@ -267,6 +267,24 @@ describe("apps", () => {
     expect(document.querySelectorAll("[data-customer-event], .release-hero")).toHaveLength(0)
   })
 
+  it("shows how much a customer used the app on their billing events", async () => {
+    const standard = routes(), billing = purchases()
+    mockApi((path) => path.startsWith("/api/purchases") ? billing : standard(path))
+    await renderApp()
+    const user = userEvent.setup()
+    const row = await waitFor(() => { const r = document.querySelector<HTMLElement>('[data-customer-event="41"]'); expect(r).not.toBeNull(); return r! })
+    expect(row.querySelector(".customer-usage")).toHaveTextContent("12 sessions · 2 h 58 min")
+    expect(document.querySelector('[data-customer-event="43"] .customer-usage')).toHaveTextContent("No usage data")
+    await user.click(within(row).getByRole("button", { name: "Show customer history" }))
+    expect(row.querySelector(".customer-history")).toHaveTextContent("App use in the last 180 days: 12 sessions · 2 h 58 min in total · 17.8 min per session · active on 3 days · last used 2h ago")
+    cleanup()
+    // App-log members get no usage from the server.
+    mockApi((path) => path.startsWith("/api/purchases") ? { ...billing, usage: undefined } : routes(member)(path))
+    await renderApp()
+    await waitFor(() => expect(document.querySelector('[data-customer-event="41"]')).not.toBeNull())
+    expect(document.querySelector(".customer-usage")).toBeNull()
+  })
+
   it("labels Family Sharing in activity and the customer's plan", async () => {
     const standard = routes(), billing = purchases(), detail = customerDetail()
     const shared = { ...billing.customers[2], ownership: "family_shared", kind: "family_share" }

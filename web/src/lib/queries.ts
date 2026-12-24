@@ -34,9 +34,9 @@ export function useAppsData() {
         api<{ apps: App[]; platforms: string[]; imports: Record<string, number> }>("/api/apps"),
         api<{ changes: Change[] }>("/api/changes?limit=1500"),
         api<{ releases: Release[]; events: ReleaseEvent[] }>("/api/releases?limit=1500"),
-        api<{ purchases: Purchase[]; customers?: CustomerEvent[]; renewals?: AppsData["renewals"] }>("/api/purchases"),
+        api<{ purchases: Purchase[]; customers?: CustomerEvent[]; renewals?: AppsData["renewals"]; usage?: AppsData["usage"] }>("/api/purchases"),
       ])
-      return { apps: apps.apps, platforms: apps.platforms, imports: apps.imports ?? {}, changes: changes.changes, releases: releases.releases, events: releases.events, purchases: purchases.purchases, customers: purchases.customers ?? [], renewals: purchases.renewals }
+      return { apps: apps.apps, platforms: apps.platforms, imports: apps.imports ?? {}, changes: changes.changes, releases: releases.releases, events: releases.events, purchases: purchases.purchases, customers: purchases.customers ?? [], usage: purchases.usage, renewals: purchases.renewals }
     },
   })
 }

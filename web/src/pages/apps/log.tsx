@@ -1,16 +1,16 @@
 import { createContext, useContext, useId, useMemo, useState, type ReactNode } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import {
-  Apple, ArrowDown, ArrowRight, ArrowUp, BadgeCheck, BadgeDollarSign, BookOpen, Bot, Bug, CheckCheck, CircleDollarSign, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleAlert, CircleCheck, ClipboardList, Code, CreditCard, Download, ExternalLink, FlaskConical, Gauge, GitCommitHorizontal, MapPin,
+  Apple, ArrowDown, ArrowRight, ArrowUp, BadgeCheck, BadgeDollarSign, BookOpen, Bot, Bug, CheckCheck, CircleDollarSign, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleAlert, CircleCheck, ClipboardList, Code, Clock, CreditCard, Download, ExternalLink, FlaskConical, Gauge, GitCommitHorizontal, MapPin,
   Hourglass, Languages, Layers, Megaphone, OctagonAlert, Palette, Plane, Play, Repeat, RotateCcw, Rocket, Search, ShoppingBag, Sparkles, Tag, TestTubeDiagonal, TimerOff, TriangleAlert, Undo2, User, UserMinus, UserPlus, Users, UserX, Wrench,
   type LucideIcon,
 } from "lucide-react"
 import { api } from "@/lib/api"
 import {
   byDay, customerName, customerUrl, daySummary, entries, feedStart, hasFigures, listedDays, PAYMENT_KINDS, markable, platformsOf, PLATFORMS, productName, purchasesByDay, splitGuide, trialRows, unlisted, STORES, statusLabel, statusTone, TRACKS,
-  type App, type AppsData, type Change, type CustomerEvent, type Entry, type LogItem, type LogView, type MergedRelease, type Purchase, type Screen, type TestGuide,
+  type App, type AppsData, type Change, type CustomerEvent, type CustomerUsage, type Entry, type LogItem, type LogView, type MergedRelease, type Purchase, type Screen, type TestGuide,
 } from "@/lib/applog"
-import { clock, dayLabel, money, number, plural, time } from "@/lib/format"
+import { clock, dayLabel, duration, money, number, plural, relative, time } from "@/lib/format"
 import { healthLink, MIN_PEOPLE, percent, percentFine, plainVersion, releaseHealth, signalLink, type Analytics, type CrashLine, type HealthLine, type Issue, type ReleaseHealth, type Signal } from "@/lib/health"
 import { customerHref } from "@/lib/customers"
 import { countryName, flag } from "@/lib/countries"
@@ -444,8 +444,19 @@ export function Price({ c }: { c: CustomerEvent }) {
   return local ? <Hint tip={`≈ ${usd}, including store fees and taxes`}><b className="font-semibold tabular-nums">{local}</b></Hint> : <b className="font-semibold tabular-nums">{usd}</b>
 }
 
+/** "12 sessions · 2 h 58 min": how much the customer used the app. */
+function UsageBrief({ usage: u }: { usage: CustomerUsage }) {
+  return (
+    <span className="customer-usage inline-flex items-center gap-1 tabular-nums"><Clock className="size-3 shrink-0" />
+      {u.days ? (
+        <Hint tip={`App use in the last 180 days: active on ${plural(u.days, "day")}, last used ${relative(u.lastSeen)}.`}>{plural(u.sessions, "session")}{u.timed > 0 && ` · ${duration(u.totalMs)}`}</Hint>
+      ) : <Hint tip="PostHog has no activity for this customer in the last 180 days.">No usage data</Hint>}
+    </span>
+  )
+}
+
 /** The customer's whole known history, oldest first, under one of their events. */
-function CustomerHistory({ steps, data, app }: { steps: CustomerEvent[]; data: AppsData; app?: App }) {
+function CustomerHistory({ steps, data, app, usage: u }: { steps: CustomerEvent[]; data: AppsData; app?: App; usage?: CustomerUsage }) {
   const c = steps[0]
   const history = (data.customers ?? []).filter((x) => x.customer === c.customer && x.appId === c.appId).sort((a, b) => a.at - b.at)
   const spent = history.reduce((n, x) => n + (x.kind === "refund" ? 0 : x.usd), 0)
@@ -462,6 +473,12 @@ function CustomerHistory({ steps, data, app }: { steps: CustomerEvent[]; data: A
           )
         })}
       </ol>
+      {!!u?.days && (
+        <p className="mt-2 border-t pt-2 text-xs text-muted-foreground">
+          <span className="font-medium text-foreground">App use in the last 180 days:</span> {plural(u.sessions, "session")}
+          {u.timed > 0 && ` · ${duration(u.totalMs)} in total · ${duration(u.totalMs / u.timed)} per session`} · active on {plural(u.days, "day")} · last used {relative(u.lastSeen)}
+        </p>
+      )}
       <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t pt-2 text-xs text-muted-foreground">
         <span>{spent > 0 ? `${money(spent, "USD")} paid in the last 180 days` : "Nothing paid in the last 180 days"}</span>
         <a href={customerUrl(c)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-medium text-foreground hover:underline">Open in RevenueCat <ExternalLink className="size-3.5" /></a>
@@ -474,7 +491,7 @@ function CustomerHistory({ steps, data, app }: { steps: CustomerEvent[]; data: A
 function CustomerRow({ steps, data, app, perApp }: { steps: CustomerEvent[]; data: AppsData; app?: App; perApp: boolean }) {
   const [open, setOpen] = useState(false), { fullAccess } = useSession()
   const c = steps[steps.length - 1], merged = steps.length > 1
-  const historyId = useId()
+  const historyId = useId(), usage = data.usage?.find((u) => u.appId === c.appId && u.customer === c.customer)
   // The owner and admins open the customer's portrait in the app's Customers tab; app-log members, who can't see portraits, go to RevenueCat.
   const portrait = fullAccess && app ? customerHref(app.slug, c.customer) : null
   const kind = (x: CustomerEvent) => CUSTOMER[x.kind] ?? CUSTOMER.purchase
@@ -508,6 +525,7 @@ function CustomerRow({ steps, data, app, perApp }: { steps: CustomerEvent[]; dat
             {c.country && <span title={countryName(c.country)}>{flag(c.country)} <span className="hidden sm:inline">{countryName(c.country)}</span><span className="sm:hidden">{c.country}</span></span>}
             {c.ownership === "family_shared" && !c.kind.startsWith("family_") && <span className="inline-flex items-center gap-1 font-medium text-sky-700 dark:text-sky-300"><Users className="size-3 shrink-0" />Family Sharing</span>}
             {c.store && <span className="inline-flex items-center gap-1" title={RC_STORES[c.store] ?? c.store}><StoreIcon store={c.store} /><span className="hidden sm:inline">{RC_STORES[c.store] ?? c.store}</span></span>}
+            {usage && <UsageBrief usage={usage} />}
           </div>
         </div>
         <div className={cn("purchase-amount max-w-32 text-right sm:max-w-44", problem ? "text-destructive" : paid && hasAmount ? "text-emerald-700 dark:text-emerald-300" : c.kind === "trial" ? "text-sky-700 dark:text-sky-300" : "text-muted-foreground")}>
@@ -517,7 +535,7 @@ function CustomerRow({ steps, data, app, perApp }: { steps: CustomerEvent[]; dat
         <button type="button" aria-expanded={open} aria-controls={open ? historyId : undefined} aria-label={`${open ? "Hide" : "Show"} customer history`} title={`${open ? "Hide" : "Show"} customer history`} onClick={() => setOpen(!open)} className={cn("inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", open && "bg-muted text-foreground")}>
           <ChevronDown className={cn("size-4 transition-transform", open && "rotate-180")} />
         </button>
-        {open && <div id={historyId} className="col-span-full min-w-0"><CustomerHistory steps={steps} data={data} app={app} /></div>}
+        {open && <div id={historyId} className="col-span-full min-w-0"><CustomerHistory steps={steps} data={data} app={app} usage={usage} /></div>}
       </article>
     </li>
   )
