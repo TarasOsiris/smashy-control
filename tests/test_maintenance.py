@@ -631,9 +631,9 @@ class PortraitImportTest(unittest.TestCase):
     A='$RCAnonymousID:aaa';B='$RCAnonymousID:bbb';OLD='$RCAnonymousID:old'
     def rc_get(self,key,path):
         self.rc_reads.append(path)
-        return {'first_seen_at':1793000000000,'last_seen_at':1794500000000,'last_seen_app_version':'1.11','last_seen_country':'UA','last_seen_platform':'iOS','last_seen_platform_version':'26.5','active_entitlements':{'items':[{'entitlement_id':'entl1'}]},'experiment':None}
+        return {'id':getattr(self,'current_id',None),'first_seen_at':1793000000000,'last_seen_at':1794500000000,'last_seen_app_version':'1.11','last_seen_country':'UA','last_seen_platform':'iOS','last_seen_platform_version':'26.5','active_entitlements':{'items':[{'entitlement_id':'entl1'}]},'experiment':None}
     def rc_list(self,key,path,limit=2000):
-        if path.endswith('/customers?limit=100'):return getattr(self,'directory',[])
+        if path.endswith('/customers?limit=100'):return getattr(self,'directory',self.listed)
         if path.endswith('/entitlements?limit=100'):return [{'id':'entl1','display_name':'Pro'}]
         if '/attributes' in path:return [{'name':'$email','value':'person@example.com'},{'name':'$idfa','value':'AAAA'},{'name':'$mediaSource','value':'Apple Search Ads'},{'name':'$campaign','value':'Captions Bro Ukraine'},{'name':'$displayName','value':'Some One'},{'name':'$attConsentStatus','value':'denied'}]
         if '/aliases' in path:return [{'id':self.A},{'id':self.OLD}] if '%3Aaaa' in path else []
@@ -675,6 +675,8 @@ class PortraitImportTest(unittest.TestCase):
         return [row(getattr(self,'ph_customer',self.A),'','2026-11-12',2),row('install-1',self.OLD,'2026-11-13',1),row('someone-else','','2026-11-13',9)]
     def run_import(self,state,now,known=None,expect_failure=False,reject_import=False):
         sent=[];self.rc_reads=[];self.sql=[]
+        # Unless a test says otherwise, RevenueCat lists every billing customer.
+        self.listed=[{'id':c} for c in ((state.get('rc_customers') or {}).get('captions-bro') or {}).get('customers') or {}]
         def cli(*args,data=None):
             if args==('--app-stores',):return json.dumps({'apps':[{'id':1,'slug':'captions-bro','sentry':['captions-bro']},{'id':2,'slug':'no-key','sentry':[]}]})
             self.assertEqual(args,('--portraits-import',))
@@ -880,6 +882,34 @@ class PortraitImportTest(unittest.TestCase):
             sent,_,_=self.run_import(state,now=1794553700,known=cache)
             self.assertEqual({p['id'] for p in sent[0]['customers']},{self.B,'other-free-user'})
             self.assertEqual(sent[0]['links']['pending'],0);self.assertEqual(len(self.rc_reads),1)
+
+    def test_a_customer_whose_ids_revenuecat_joined_is_imported_once_under_the_billing_id(self):
+        now=1794550000
+        state={'rc_projects':{'captions-bro':'projf6cc2c24'},'rc_customers':{'captions-bro':{'customers':{self.A:['trialing',0]}}}}
+        self.directory=[{'id':self.A},{'id':self.OLD},{'id':self.B}]
+        _,cache,_=self.run_import(state,now=now)
+        self.assertEqual(set(cache['captions-bro']),{self.A,self.OLD,self.B})
+        # RevenueCat joins both IDs and lists the person only under the other one.
+        self.directory=[{'id':self.OLD},{'id':self.B}];self.current_id=self.OLD
+        sent,cache,_=self.run_import(state,now=now+3601,known=cache)
+        self.assertEqual(sent[0]['all'],[self.A,self.B]);self.assertEqual(sent[0]['links']['discovered'],2)
+        self.assertEqual(set(cache['captions-bro']),{self.A,self.B})
+        self.assertIn(self.A,[c['id'] for c in sent[0]['customers']],'their details are read again when the IDs are joined')
+        self.assertEqual(len(self.rc_reads),2)
+        # Later runs only look up which directory customer the billing ID belongs to.
+        sent,_,_=self.run_import(state,now=now+7202,known=cache)
+        self.assertEqual(sent[0]['all'],[self.A,self.B]);self.assertEqual(len(self.rc_reads),1)
+
+    def test_joined_ids_keep_one_billing_customer_and_deleted_customers_stay(self):
+        def rc_get(key,path):
+            if path.endswith('/gone'):raise urllib.error.HTTPError(path,404,'Not found',{},None)
+            return {'id':'new'}
+        with patch.object(maintenance,'rc_get',side_effect=rc_get),patch.object(maintenance.time,'sleep'):
+            merge=lambda directory,known:maintenance.merge_customers('key','project',{c:{'id':c} for c in directory},dict.fromkeys(known,['active',5]))
+            directory,known,joined=merge(['new','free'],['old1','old2','gone'])
+            self.assertEqual((set(directory),set(known),joined),({'old1','free'},{'old1','gone'},{'old1':'new'}))
+            directory,known,joined=merge(['new'],['new','old1'])
+            self.assertEqual((set(directory),set(known),joined),({'new'},{'new'},{}))
 
     def test_oversized_directory_fails_before_importing_an_incomplete_customer_set(self):
         self.directory=[{'id':self.A},{'id':self.B}]

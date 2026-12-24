@@ -34,6 +34,8 @@ class AppLog(private val db: Store, seedApps: Boolean = false) {
         val devices = linkedMapOf("iPhone" to "ios", "iPad" to "ios", "Watch" to "ios", "Mac" to "mac", "Android" to "android", "Windows" to "windows", "Linux" to "linux", "Web" to "web")
         val platformKeys = listOf("ios", "mac", "android", "windows", "linux", "web")
         val stores = setOf("app_store", "testflight", "play", "direct")
+        /** The most customers one app can have; the host import (PORTRAIT_LIMIT in maintenance.py) stops at the same number. */
+        private const val PORTRAIT_LIMIT = 20_000
         /** Customer events from RevenueCat: what happened to one subscriber or buyer. */
         val customerKinds = setOf("trial", "new", "conversion", "renewal", "purchase", "cancel", "trial_cancel", "resume", "billing", "expire", "trial_end", "refund", "family_share", "family_end")
         /** Where an active person came from, as the host classifies them. */
@@ -680,7 +682,7 @@ class AppLog(private val db: Store, seedApps: Boolean = false) {
         require("all" !in value || value["all"] is JsonArray) { "The customer directory must be a list." }
         val all = list(value["all"]).toSet()
         require(all.all { customerId.matches(it) }) { "Invalid customer ID in directory." }
-        require(customers.size <= 200 && all.size <= 5000) { "Too many customers in one import." }
+        require(customers.size <= 200 && all.size <= PORTRAIT_LIMIT) { "Too many customers in one import." }
         val links = (links(appId) + (value["links"] as? JsonObject).orEmpty()).filterKeys { it in linkKeys }
             .mapValues { (_, v) -> JsonPrimitive(((v as? JsonPrimitive)?.longOrNull ?: 0L).coerceIn(0, 999_999_999_999)) }
         fun blob(c: JsonObject, key: String, max: Int): String? = (c[key] as? JsonObject)?.toString()?.also { require(it.length <= max) { "The $key part of a customer is too large." } }

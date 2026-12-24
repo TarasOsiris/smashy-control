@@ -498,9 +498,12 @@ class AppLogTest {
             assertFailsWith<NoSuchElementException> { log.importPortraits(obj("app" to 999, "project" to "projf6cc2c24")) }
             assertFailsWith<IllegalArgumentException> { log.importPortraits(obj("app" to id, "project" to "projf6cc2c24", "all" to "bad directory")) }
             assertFailsWith<IllegalArgumentException> { log.importPortraits(obj("app" to id, "project" to "projf6cc2c24", "all" to listOf("bad id!"))) }
+            // An app can have more than 5,000 customers, but not an unlimited number.
+            assertFailsWith<IllegalArgumentException> { log.importPortraits(obj("app" to id, "project" to "projf6cc2c24", "all" to List(20_001) { "c$it" })) }
             assertEquals(1, log.customers(id)["customers"]!!.jsonArray.size, "an invalid directory must not delete customers")
             log.importPortraits(obj("app" to id, "project" to "projf6cc2c24", "all" to emptyList<String>()))
             assertTrue(log.customers(id)["customers"]!!.jsonArray.isEmpty(), "an explicitly empty directory removes its old customers")
+            assertEquals(0, log.importPortraits(obj("app" to id, "project" to "projf6cc2c24", "all" to List(20_000) { "c$it" })))
         }
     }
 

@@ -1262,7 +1262,8 @@ RC_DETAIL_EVERY=6*3600
 RC_DETAIL_BATCH=40
 RC_DISCOVERY_BATCH=40
 PORTRAIT_ACTIVITY_BATCH=100
-PORTRAIT_LIMIT=5000
+# The panel accepts the same number (PORTRAIT_LIMIT in AppLog.kt). An app above it gets no customer updates at all.
+PORTRAIT_LIMIT=20000
 # Raised when rc_detail keeps something new, so every cached customer is read again (RC_DETAIL_BATCH at a time).
 RC_DETAIL_VERSION=4
 PORTRAITS=STATE/'portraits.json'
@@ -1331,6 +1332,22 @@ class RcPacer:
   with self.lock:
    now=time.monotonic();slot=max(now,self.next);self.next=slot+1/6
   if slot>now:time.sleep(slot-now)
+def merge_customers(key,project,directory,known):
+ """RevenueCat joins a person's IDs: its directory lists only the newest ID, but the billing import keeps the ID that bought.
+ Without this step, that person is two customers with one subscription. Keeps the billing ID, which the events also use.
+ Returns the directory, the billing customers and, for each joined customer, the directory ID that they replace."""
+ directory=dict(directory);known=dict(known);joined={}
+ for c in sorted(set(known)-set(directory)):
+  try:current=rc_get(key,'/projects/'+project+'/customers/'+urllib.parse.quote(c,safe='')).get('id')
+  except urllib.error.HTTPError as error:
+   if error.code!=404:raise
+   continue
+  time.sleep(0.12)
+  if not current or current==c:continue
+  # The billing import can hold two IDs of one person after a merge: keep only one of them.
+  if current in known or current in joined.values():del known[c]
+  elif current in directory:directory[c]=directory.pop(current);joined[c]=current
+ return directory,known,joined
 def backfill_customers(state):
  """Complete the directory now with production billing summaries. Resume from committed batches; full profile enrichment
  remains the hourly portrait import's job. The caller holds the maintenance lock."""
@@ -1341,8 +1358,9 @@ def backfill_customers(state):
   key=path.read_text().strip();listed=rc_list(key,'/projects/'+project+'/customers?limit=100',PORTRAIT_LIMIT+1)
   if len(listed)>PORTRAIT_LIMIT:raise ValueError('Customer directory exceeds portrait limit')
   directory={c['id']:c for c in listed if CUSTOMER_ID.fullmatch(c.get('id',''))}
-  known=(state.get('rc_customers',{}).get(slug) or {}).get('customers') or {}
-  discovered=len(set(directory)|{c for c in known if CUSTOMER_ID.fullmatch(c)})
+  known={c:v for c,v in ((state.get('rc_customers',{}).get(slug) or {}).get('customers') or {}).items() if CUSTOMER_ID.fullmatch(c)}
+  directory,known,_=merge_customers(key,project,directory,known)
+  discovered=len(set(directory)|set(known))
   if discovered>PORTRAIT_LIMIT:raise ValueError('Customer directory exceeds portrait limit')
   details=cache.setdefault(slug,{})
   todo=sorted((c for c in directory if c not in details),key=lambda c:-(directory[c].get('last_seen_at') or 0))
@@ -1530,7 +1548,11 @@ def portraits(state,now=None):
    listed=rc_list(key,'/projects/'+project+'/customers?limit=100',PORTRAIT_LIMIT+1)
    if len(listed)>PORTRAIT_LIMIT:raise ValueError('Customer directory exceeds portrait limit')
    directory={c['id']:c for c in listed if CUSTOMER_ID.fullmatch(c.get('id',''))}
-   chosen={c:v for c,v in known.items() if CUSTOMER_ID.fullmatch(c)}
+   directory,chosen,joined=merge_customers(key,project,directory,{c:v for c,v in known.items() if CUSTOMER_ID.fullmatch(c)})
+   # Read a customer again when their IDs are first joined, so they take over the other ID's details and activity.
+   for c,current in joined.items():
+    saved=cache.get(slug,{})
+    if c in saved and (current in saved or current not in (saved[c]['detail'].get('aliases') or [])):saved[c]={**saved[c],'sig':None,'activityAt':0}
    all_ids=set(directory)|set(chosen)
    if len(all_ids)>PORTRAIT_LIMIT:raise ValueError('Customer directory exceeds portrait limit')
    details={c:v for c,v in cache.get(slug,{}).items() if c in all_ids}
