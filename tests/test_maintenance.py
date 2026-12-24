@@ -1384,14 +1384,14 @@ class WebsiteAnalyticsTest(unittest.TestCase):
                     {'dimensionHeaders':[{'name':'sessionDefaultChannelGroup'},{'name':'sessionSourceMedium'},{'name':'dateRange'}],'rows':[
                         {'dimensionValues':[{'value':'Organic Search'},{'value':'google / organic'},{'value':'30d'}],'metricValues':[{'value':'300'},{'value':'380'},{'value':'270'}]},
                     ]},
-                    {'dimensionHeaders':[{'name':'pagePath'},{'name':'dateRange'}],'rows':[
-                        {'dimensionValues':[{'value':'/'},{'value':'30d'}],'metricValues':[{'value':'450'},{'value':'720'},{'value':'580'},{'value':'390'},{'value':'81.3'}]},
+                    {'dimensionHeaders':[{'name':'countryId'},{'name':'dateRange'}],'rows':[
+                        {'dimensionValues':[{'value':'US'},{'value':'30d'}],'metricValues':[{'value':'200'},{'value':'250'}]},
+                        {'dimensionValues':[{'value':'(not set)'},{'value':'30d'}],'metricValues':[{'value':'5'},{'value':'6'}]},
                     ]},
                 ]}
             return {'reports':[
-                {'dimensionHeaders':[{'name':'countryId'},{'name':'dateRange'}],'rows':[
-                    {'dimensionValues':[{'value':'US'},{'value':'30d'}],'metricValues':[{'value':'200'},{'value':'250'}]},
-                    {'dimensionValues':[{'value':'(not set)'},{'value':'30d'}],'metricValues':[{'value':'5'},{'value':'6'}]},
+                {'dimensionHeaders':[{'name':'pagePath'},{'name':'dateRange'}],'rows':[
+                    {'dimensionValues':[{'value':'/'},{'value':'30d'}],'metricValues':[{'value':'450'},{'value':'720'},{'value':'580'},{'value':'390'},{'value':'81.3'}]},
                 ]},
                 {'dimensionHeaders':[{'name':'deviceCategory'},{'name':'dateRange'}],'rows':[
                     {'dimensionValues':[{'value':'mobile'},{'value':'30d'}],'metricValues':[{'value':'310'},{'value':'400'}]},
@@ -1418,6 +1418,7 @@ class WebsiteAnalyticsTest(unittest.TestCase):
                 self.assertEqual([(r['startDate'],r['endDate']) for r in bodies[0]['requests'][0]['dateRanges'][:2]],[('7daysAgo','yesterday'),('14daysAgo','8daysAgo')])
                 self.assertEqual(sent[0]['days'],[{'day':'2026-11-23','users':25,'newUsers':20,'sessions':32,'engagedSessions':22,'pageviews':50,'avgDuration':90.1}])
                 self.assertEqual(sent[0]['countries']['30d'],[{'country':'US','users':200,'sessions':250}])
+                self.assertEqual([(p['path'],p['pageviews']) for p in sent[0]['pages']['30d']],[('/',720)])
                 self.assertEqual(sent[0]['clicks']['30d'],[{'url':'https://apps.apple.com/us/app/id6770987720','clicks':44,'users':39}])
                 # Throttled within an hour unless forced.
                 self.assertEqual(maintenance.website(state,now=1794550100),0)
@@ -1438,17 +1439,26 @@ class AutomatedVisitsTest(unittest.TestCase):
     def test_large_direct_groups_that_never_engage_are_marked_in_every_part(self):
         def row(dims,users,sessions,engaged,duration=0):return {'dimensionValues':[{'value':d} for d in dims],'metricValues':[{'value':str(v)} for v in (users,users,sessions,engaged,sessions,duration)]}
         direct=('Direct','(direct) / (none)');asked=[]
+        def split(name,value,ranges,*metrics):return {'dimensionHeaders':[{'name':name},*({'name':'dateRange'} for _ in ranges)],'rows':[{'dimensionValues':[{'value':value},*({'value':r} for r in ranges)],'metricValues':[{'value':m} for m in metrics]}]}
+        def pages(path,n,ranges):return split('pagePath',path,ranges,n,n,n,'1','2.0')
+        def devices(n,*ranges):return split('deviceCategory','desktop',ranges,n,n)
         def batch(token,pid,requests):
             asked.append(requests);r={'dimensionHeaders':[{'name':'dateRange'}]}
-            if len(asked)==1:return [{**r,'rows':[row(('30d',),1000,1000,300,30),row(('7d',),5,5,4,30)]},{'rows':[row(('20261220',),400,410,20,30)]},
-                {'dimensionHeaders':[{'name':'c'},{'name':'s'},{'name':'dateRange'}],'rows':[{'dimensionValues':[{'value':v} for v in (*direct,'30d')],'metricValues':[{'value':v} for v in ('700','720','40')]}]},{},
+            if len(asked)==1:return [{**r,'rows':[row(('30d',),1000,1000,300,30),row(('90d',),1500,1500,400,30),row(('7d',),5,5,4,30)]},{'rows':[row(('20261220',),400,410,20,30)]},
+                {'dimensionHeaders':[{'name':'c'},{'name':'s'},{'name':'dateRange'}],'rows':[{'dimensionValues':[{'value':v} for v in (*direct,'30d')],'metricValues':[{'value':v} for v in ('700','720','40')]}]},{'dimensionHeaders':[{'name':'countryId'},{'name':'dateRange'}],'rows':[{'dimensionValues':[{'value':c},{'value':'30d'}],'metricValues':[{'value':v},{'value':v}]} for c,v in (('SG','598'),('UA','50'))]},
                 {'rows':[row(('SG',*direct,'20261220'),380,380,1),row(('UA',*direct,'20261220'),9,9,5)]}]
-            return [{'dimensionHeaders':[{'name':'countryId'},{'name':'dateRange'}],'rows':[{'dimensionValues':[{'value':c},{'value':'30d'}],'metricValues':[{'value':v},{'value':v}]} for c,v in (('SG','598'),('UA','50'))]},{},{},r,
-                {'dimensionHeaders':[{'name':'countryId'},{'name':'c'},{'name':'s'},{'name':'dateRange'}],'rows':[row(('SG',*direct,'30d'),600,600,2,1),row(('SG',*direct,'7d'),2,2,0),
+            if len(asked)>2:return [pages('/','90' if len(asked)==3 else '30',()),devices('400' if len(asked)==3 else '20'),{},{'rows':[{'metricValues':[{'value':'3'},{'value':'2'}]}]}]
+            return [pages('/','500',('30d',)),devices('450','30d'),{},{**r,'rows':[{'dimensionValues':[{'value':'30d'}],'metricValues':[{'value':'9'},{'value':'8'}]},{'dimensionValues':[{'value':'90d'}],'metricValues':[{'value':'20'},{'value':'15'}]}]},
+                {'dimensionHeaders':[{'name':'countryId'},{'name':'c'},{'name':'s'},{'name':'dateRange'}],'rows':[row(('SG',*direct,'30d'),600,600,2,1),row(('SG',*direct,'7d'),2,2,0),row(('SG',*direct,'90d'),700,700,3,1),
                     # Too few to judge, and a group that engages.
                     row(('BR',*direct,'30d'),29,29,0),row(('UA',*direct,'30d'),50,50,5)]}]
         with patch.object(maintenance,'ga_batch',side_effect=batch):report=maintenance.ga_report('tok','1')
-        self.assertEqual(report['summary']['30d']['automated'],{'users':600,'newUsers':600,'sessions':600,'engagedSessions':2,'pageviews':600,'avgDuration':1.0})
+        self.assertEqual(report['summary']['30d']['automated'],{'users':600,'newUsers':600,'sessions':600,'engagedSessions':2,'pageviews':600,'avgDuration':1.0,'storeClicks':3,'storeClickUsers':2})
+        # Pages, devices and links are read again for the automated groups: the last 30 days, and the 60 days before for the 90-day figures.
+        self.assertEqual((report['pages']['30d'][0]['automated']['pageviews'],report['devices']['30d'][0]['automated']),(90,{'users':400,'sessions':400}))
+        self.assertEqual([report['summary']['90d']['automated'][k] for k in ('users','storeClicks','storeClickUsers')],[700,6,4])
+        self.assertEqual([[(q['startDate'],q['endDate']) for q in b[0]['dateRanges']] for b in asked[2:]],[[('29daysAgo','today')],[('89daysAgo','30daysAgo')]])
+        group=asked[2][3]['dimensionFilter']['andGroup']['expressions'];self.assertEqual([f['filter']['stringFilter']['value'] for f in group[1]['orGroup']['expressions'][0]['andGroup']['expressions']],['SG',*direct])
         # The same groups are left out of the week and of each day, though these alone are too short to judge.
         self.assertEqual(report['summary']['7d']['automated']['users'],2);self.assertNotIn('automated',report['summary']['prev7d'])
         self.assertEqual(report['days'][0]['automated']['sessions'],380)
@@ -1456,8 +1466,12 @@ class AutomatedVisitsTest(unittest.TestCase):
         self.assertEqual(report['countries']['30d'],[{'country':'SG','users':598,'sessions':598,'automated':{'users':598,'sessions':598}},{'country':'UA','users':50,'sessions':50}])
         self.assertEqual(report['sources']['30d'][0]['automated'],{'users':600,'sessions':600,'engagedSessions':2})
         # Google Analytics takes at most five reports in a batch and four date ranges in a report.
-        self.assertEqual([len(b) for b in asked],[5,5]);self.assertTrue(all(len(r['dateRanges'])<=4 for b in asked for r in b))
+        self.assertEqual([len(b) for b in asked],[5,5,4,4]);self.assertTrue(all(len(r['dateRanges'])<=4 for b in asked for r in b))
 
+    def test_a_group_filter_takes_exact_and_empty_values(self):
+        filters=maintenance.only_groups({},{('','Unassigned','news / Email')})['dimensionFilter']['orGroup']['expressions'][0]['andGroup']['expressions']
+        self.assertEqual([f['filter'] for f in filters],[{'fieldName':'countryId','emptyFilter':{}},{'fieldName':'sessionDefaultChannelGroup','stringFilter':{'value':'Unassigned','caseSensitive':True}},
+            {'fieldName':'sessionSourceMedium','stringFilter':{'value':'news / Email','caseSensitive':True}}])
 
     def test_an_old_burst_of_bots_does_not_hide_the_people_who_come_now(self):
         def t(sessions,engaged,duration=0.0):return {'users':sessions,'newUsers':sessions,'sessions':sessions,'engagedSessions':engaged,'pageviews':sessions,'avgDuration':duration}

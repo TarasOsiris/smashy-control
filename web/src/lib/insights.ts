@@ -44,19 +44,20 @@ export function adTotals(ads: AdsData) {
 
 export type Uptime = { uuid: string; url: string; lastCheck: number; ok: boolean; status: number; error: string; certDays: number | null; checks: number; succeeded: number; successPct: number; medianMs: number | null }
 
-type Marked = Partial<WebsiteTraffic> & { automated?: Partial<WebsiteTraffic> }
+type Counts = Partial<WebsiteTraffic & { clicks: number; storeClicks: number; storeClickUsers: number }>
+type Marked = Counts & { automated?: Counts }
 type WebsiteTraffic = { users: number; newUsers: number; sessions: number; engagedSessions: number; pageviews: number; avgDuration: number }
 /** Google Analytics' own counts; `automated` is the part of them that the import found to be probably not people. */
-export type WebsitePeriod = WebsiteTraffic & { automated?: WebsiteTraffic
+export type WebsitePeriod = WebsiteTraffic & { automated?: WebsiteTraffic & Pick<Counts, "storeClicks" | "storeClickUsers">
   /** Clicks on links to the app's store pages and installers, and the people who made them, once each (30d and 90d). */
   storeClicks?: number; storeClickUsers?: number }
 export type WebsiteDay = WebsitePeriod & { day: string }
 export type WebsiteRange = "30d" | "90d"
-export type WebsiteSource = { channel: string; sourceMedium: string; users: number; sessions: number; engagedSessions: number; automated?: { users: number; sessions: number; engagedSessions: number } }
-export type WebsitePage = { path: string; users: number; pageviews: number; sessions: number; engagedSessions: number; avgDuration: number }
+export type WebsiteSource = { channel: string; sourceMedium: string; users: number; sessions: number; engagedSessions: number; automated?: Counts }
+export type WebsitePage = { path: string; users: number; pageviews: number; sessions: number; engagedSessions: number; avgDuration: number; automated?: Counts }
 export type WebsiteCountry = { country: string; users: number; sessions: number; automated?: { users: number; sessions: number } }
-export type WebsiteDevice = { device: string; users: number; sessions: number }
-export type WebsiteClick = { url: string; clicks: number; users: number }
+export type WebsiteDevice = { device: string; users: number; sessions: number; automated?: Counts }
+export type WebsiteClick = { url: string; clicks: number; users: number; automated?: Counts }
 export type WebsiteSummaryRow = {
   appId: number; propertyId: string; updated: number
   summary: Partial<Record<"7d" | "prev7d" | "30d" | "90d", WebsitePeriod>>
@@ -71,8 +72,8 @@ export type WebsiteData = WebsiteSummaryRow & {
   devices: Partial<Record<WebsiteRange, WebsiteDevice[]>>
 }
 
-const TRAFFIC = ["users", "newUsers", "sessions", "engagedSessions", "pageviews"] as const
-/** A period, day, country or source without its probably automated part, as `people` in Insights.kt. */
+const TRAFFIC = ["users", "newUsers", "sessions", "engagedSessions", "pageviews", "clicks", "storeClicks", "storeClickUsers"] as const
+/** A period, day or breakdown row without its probably automated part, as `people` in Insights.kt. */
 export function realVisits<T extends Marked>(row: T): T {
   const { automated } = row
   if (!automated) return row
@@ -83,14 +84,16 @@ export function realVisits<T extends Marked>(row: T): T {
   if (row.avgDuration != null) out.avgDuration = sessions > 0 ? Math.max(0, (row.avgDuration * all - (automated.avgDuration ?? 0) * (automated.sessions ?? 0)) / sessions) : 0
   return out as T
 }
-/** Website analytics without probably automated visits. Pages, devices and clicked links are not split, so they stay as they are. */
-export function withoutAutomated<T extends Omit<WebsiteSummaryRow, "appId"> & Partial<Pick<WebsiteData, "sources" | "countries">>>(site: T): T {
-  const ranked = <R extends Marked & { users: number; sessions: number }>(by: Partial<Record<WebsiteRange, R[]>> | undefined, key: "users" | "sessions") =>
-    by && Object.fromEntries(Object.entries(by).map(([range, rows]) => [range, rows.map(realVisits).filter((r, i) => r.sessions > 0 || !rows[i].automated).sort((a, b) => b[key] - a[key])]))
+/** Website analytics without probably automated visits. */
+export function withoutAutomated<T extends Omit<WebsiteSummaryRow, "appId"> & Partial<Pick<WebsiteData, "sources" | "countries" | "pages" | "devices">>>(site: T): T {
+  // People are counted once per group, so a row can keep sessions when no visitors are left. Clicked links have no sessions.
+  const ranked = <K extends "users" | "sessions" | "pageviews" | "clicks", R extends Marked & Record<K, number>>(by: Partial<Record<WebsiteRange, R[]>>, key: K) =>
+    Object.fromEntries(Object.entries(by).map(([range, rows]) => [range, rows.map(realVisits).filter((r, i) => (r.sessions ?? r[key]) > 0 || !rows[i].automated).sort((a, b) => b[key] - a[key])]))
   return {
     ...site, days: (site.days ?? []).map(realVisits),
     summary: Object.fromEntries(Object.entries(site.summary ?? {}).map(([k, p]) => [k, realVisits(p)])),
     ...(site.sources && { sources: ranked(site.sources, "sessions") }), ...(site.countries && { countries: ranked(site.countries, "users") }),
+    ...(site.pages && { pages: ranked(site.pages, "pageviews") }), ...(site.devices && { devices: ranked(site.devices, "users") }), ...(site.clicks && { clicks: ranked(site.clicks, "clicks") }),
   }
 }
 

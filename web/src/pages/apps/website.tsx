@@ -67,7 +67,7 @@ export function useRealVisits<T extends Omit<WebsiteData, "appId">>(site: T | un
     <div className="automated-visits flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg border bg-muted/30 px-4 py-2.5 text-xs">
       <p className="flex min-w-0 flex-1 basis-72 items-start gap-2">
         <Bot className="mt-px size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-        <span><b className="font-medium">About {number(automated.users)} of {number(period.users)} visitors are probably automated ({range}).</b> <span className="text-muted-foreground">They open the address directly{places.length > 0 && ` from ${new Intl.ListFormat("en").format(places)}`}, and almost none of their visits engage. {mode === "hide" ? "The figures leave them out, except pages, devices and links." : "The figures include them."}</span></span>
+        <span><b className="font-medium">About {number(automated.users)} of {number(period.users)} visitors are probably automated ({range}).</b> <span className="text-muted-foreground">They open the address directly{places.length > 0 && ` from ${new Intl.ListFormat("en").format(places)}`}, and almost none of their visits engage. {mode === "hide" ? "The figures leave them out." : "The figures include them."}</span></span>
       </p>
       <Label className="flex items-center gap-1.5 text-xs font-normal"><Switch size="sm" checked={mode === "show"} onCheckedChange={(on) => setMode(on ? "show" : "hide")} />Include them</Label>
     </div>

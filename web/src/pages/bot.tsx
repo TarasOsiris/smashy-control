@@ -23,7 +23,6 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
@@ -64,7 +63,7 @@ function Section({ title, icon: Icon, description, action, children, className }
   )
 }
 
-function RankedBars({ rows, empty = "No data yet." }: { rows: { key: string; label: ReactNode; value: number; figure: ReactNode; tone?: string }[]; empty?: string }) {
+function RankedBars({ rows, empty = "No data to show." }: { rows: { key: string; label: ReactNode; value: number; figure: ReactNode; tone?: string }[]; empty?: string }) {
   if (!rows.length) return <p className="py-4 text-center text-xs text-muted-foreground">{empty}</p>
   const max = Math.max(1, ...rows.map((r) => r.value))
   return (
@@ -192,11 +191,11 @@ function groupChannels(sources: WebsiteSource[]) {
   return [...by.values()].sort((a, b) => b.sessions - a.sessions)
 }
 
-function AnalyticsTab({ b, site: all }: { b: Bot; site?: BotWebsiteData }) {
+function AnalyticsTab({ b, siteQuery }: { b: Bot; siteQuery: ReturnType<typeof useBotWebsite> }) {
   const [channel, setChannel] = useState<"all" | UsageChannel>("all")
   const [query, setQuery] = useState("")
   const [range, setRange] = useParam<WebsiteRange>("range", "30d", RANGES)
-  const { site, note: automatedNote } = useRealVisits(all, range)
+  const { site, note: automatedNote } = useRealVisits(siteQuery.data, range)
   const [sourceMode, setSourceMode] = useState<"channel" | "source">("channel")
   const [hideAdminPages, setHideAdminPages] = useState(true)
   const classified = useMemo(() => classifyUsage(b.usage), [b.usage])
@@ -215,7 +214,7 @@ function AnalyticsTab({ b, site: all }: { b: Bot; site?: BotWebsiteData }) {
   const deviceTotal = devices.reduce((n, d) => n + d.users, 0)
   const gaLink = site?.propertyId ? `https://analytics.google.com/analytics/web/#/p${encodeURIComponent(site.propertyId)}/reports/intelligenthome` : null
   return (
-    <div className="bot-analytics-tab grid gap-5">
+    <div className="bot-analytics-tab grid grid-cols-[minmax(0,1fr)] gap-5">
       <Section title="Bot & Web Feature Usage" icon={BarChart3} description={`${number(classified.total)} total tracked actions across ${classified.rows.length} event types`}>
         <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
           {classified.channels.map((c) => (
@@ -238,7 +237,7 @@ function AnalyticsTab({ b, site: all }: { b: Bot; site?: BotWebsiteData }) {
           </div>
         )}
         <div className="mb-3 flex flex-wrap items-center gap-2">
-          <ToggleGroup type="single" variant="outline" size="sm" value={channel} onValueChange={(v) => v && setChannel(v as typeof channel)} aria-label="Filter channel">
+          <ToggleGroup type="single" variant="outline" size="sm" value={channel} onValueChange={(v) => v && setChannel(v as typeof channel)} aria-label="Filter channel" className="max-w-full flex-wrap">
             <ToggleGroupItem value="all">All ({classified.rows.length})</ToggleGroupItem>
             <ToggleGroupItem value="web">Web</ToggleGroupItem>
             <ToggleGroupItem value="buttons">Buttons</ToggleGroupItem>
@@ -266,7 +265,7 @@ function AnalyticsTab({ b, site: all }: { b: Bot; site?: BotWebsiteData }) {
       </Section>
 
       {site?.updated && period ? (
-        <div className="bot-ga-analytics grid gap-4">
+        <div className="bot-ga-analytics grid grid-cols-[minmax(0,1fr)] gap-4">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
             <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <a href={BOT_SITE} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-medium text-foreground hover:underline"><Globe className="size-3.5 text-muted-foreground" />tt.smashyapps.com</a>
@@ -288,7 +287,7 @@ function AnalyticsTab({ b, site: all }: { b: Bot; site?: BotWebsiteData }) {
             <KpiCard icon={Clock} label="Avg. session" value={formatDuration(period.avgDuration)} note={`${number(period.newUsers)} new visitors`} />
           </dl>
           <SiteTrafficChart days={site.days ?? []} range={range} onRange={setRange} />
-          <div className="grid gap-4 lg:grid-cols-2">
+          <div className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-2">
             <Section title="Traffic sources" icon={Compass} description={`How people find tt.smashyapps.com (${range})`}
               action={<ToggleGroup type="single" variant="outline" size="sm" value={sourceMode} onValueChange={(v) => v && setSourceMode(v as typeof sourceMode)} aria-label="Source view">
                 <ToggleGroupItem value="channel">Channel</ToggleGroupItem>
@@ -302,7 +301,8 @@ function AnalyticsTab({ b, site: all }: { b: Bot; site?: BotWebsiteData }) {
               action={<Label className="flex items-center gap-1.5 text-xs font-normal text-muted-foreground"><Switch checked={hideAdminPages} onCheckedChange={setHideAdminPages} />Hide /admin</Label>}>
               <RankedBars rows={pages.slice(0, 14).map((p) => ({
                 key: p.path,
-                label: <a href={`${BOT_SITE}${p.path}`} target="_blank" rel="noopener noreferrer" className="font-mono text-xs hover:underline" title={p.path}>{p.path}</a>,
+                // Anyone can send a path to Google Analytics, and it can be "(not set)": without the slash the link would open another host.
+                label: p.path.startsWith("/") ? <a href={`${BOT_SITE}${p.path}`} target="_blank" rel="noopener noreferrer" className="font-mono text-xs hover:underline" title={p.path}>{p.path}</a> : <span className="font-mono text-xs" title={p.path}>{p.path}</span>,
                 value: p.pageviews,
                 figure: `${number(p.pageviews)} views · ${number(p.users)} users`,
               }))} />
@@ -338,6 +338,8 @@ function AnalyticsTab({ b, site: all }: { b: Bot; site?: BotWebsiteData }) {
             </Section>
           </div>
         </div>
+      ) : !siteQuery.data ? (
+        siteQuery.error ? <Alert variant="destructive"><CircleAlert /><AlertDescription>{siteQuery.error.message}</AlertDescription></Alert> : <Skeleton className="h-64 rounded-xl" />
       ) : (
         <Empty className="border"><EmptyHeader><EmptyTitle>Website analytics waiting for first GA4 sync</EmptyTitle>
           <EmptyDescription>GA4 traffic for tt.smashyapps.com arrives automatically with the hourly website import.</EmptyDescription></EmptyHeader></Empty>
@@ -377,13 +379,14 @@ function LogsTab({ logsQuery, live, setLive }: { logsQuery: ReturnType<typeof us
     return newestFirst ? [...list].reverse() : list
   }, [parsed.entries, level, logger, search, newestFirst])
   const copyLogs = async () => {
-    try { await navigator.clipboard.writeText(filtered.map((e) => e.raw).join("\n")); toast(`Copied ${plural(filtered.length, "log entry")}.`) }
+    try { await navigator.clipboard.writeText(filtered.map((e) => e.raw).join("\n")); toast(`Copied ${plural(filtered.length, "log line")}.`) }
     catch { toast("Couldn’t copy logs.", true) }
   }
   if (!data && logsQuery.isPending) return <Skeleton className="h-72 rounded-xl" />
   if (!data && logsQuery.error) return <Alert variant="destructive"><CircleAlert /><AlertDescription>{logsQuery.error.message}</AlertDescription></Alert>
   return (
-    <div className="bot-logs-tab grid gap-5">
+    <div className="bot-logs-tab grid grid-cols-[minmax(0,1fr)] gap-5">
+      {logsQuery.error && <Alert variant="destructive"><CircleAlert /><AlertDescription>Couldn’t refresh the logs; showing the last data. {logsQuery.error.message}</AlertDescription></Alert>}
       <Section title="Live Container Logs" icon={Terminal}
         description={`Latest ${number(parsed.counts.total)} entries from ranking-bot (${parsed.counts.error} errors · ${parsed.counts.warn} warnings · ${parsed.counts.refresh} ranking refreshes)`}
         action={
@@ -395,7 +398,7 @@ function LogsTab({ logsQuery, live, setLive }: { logsQuery: ReturnType<typeof us
           </div>
         }>
         <div className="mb-3 flex flex-wrap items-center gap-2">
-          <ToggleGroup type="single" variant="outline" size="sm" value={level} onValueChange={(v) => v && setLevel(v as typeof level)} aria-label="Log level">
+          <ToggleGroup type="single" variant="outline" size="sm" value={level} onValueChange={(v) => v && setLevel(v as typeof level)} aria-label="Log level" className="max-w-full flex-wrap">
             <ToggleGroupItem value="all">All {parsed.counts.total}</ToggleGroupItem>
             <ToggleGroupItem value="error" className={cn(parsed.counts.error > 0 && "text-destructive")}>Errors {parsed.counts.error}</ToggleGroupItem>
             <ToggleGroupItem value="warn" className={cn(parsed.counts.warn > 0 && "text-amber-700 dark:text-amber-300")}>Warnings {parsed.counts.warn}</ToggleGroupItem>
@@ -444,7 +447,7 @@ function LogsTab({ logsQuery, live, setLive }: { logsQuery: ReturnType<typeof us
         )}
       </Section>
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-2">
         <Section title="Operations & Incidents" icon={History} description="Coolify deployments, restarts and uptime incidents for this service">
           {(data?.incidents?.length ?? 0) > 0 && (
             <div className="mb-3 space-y-1.5">
@@ -575,9 +578,9 @@ export function BotPage() {
           <TabsTrigger value="feedback"><MessageSquare />Feedback{b.feedback.length > 0 && <span className="text-xs tabular-nums text-muted-foreground">{b.feedback.length}</span>}</TabsTrigger>
         </TabsList>
 
-        <TabsContent value="overview" className="grid gap-4">
-          <div className="grid gap-4 lg:grid-cols-[2fr_1fr]">
-            <div className="grid gap-4">
+        <TabsContent value="overview" className="grid grid-cols-[minmax(0,1fr)] gap-4">
+          <div className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+            <div className="grid grid-cols-[minmax(0,1fr)] content-start gap-4">
               <Section title="Activity · 7 days" icon={Activity}
                 description={`${number(metrics.interactions7d)} commands, web views & button taps (Kyiv time, admin excluded)${metrics.peakDay ? ` · Peak ${dayLabel(metrics.peakDay.day)} (${number(metrics.peakDay.count)})` : ""}`}>
                 <DailyInteractionsChart days={b.dailyUsage ?? []} avgDaily={metrics.avgDaily} peakDay={metrics.peakDay} />
@@ -608,7 +611,7 @@ export function BotPage() {
               </Section>
 
               <Section title="Recent log highlights" icon={Terminal}
-                description={`${parsedLogs.counts.error} errors · ${parsedLogs.counts.warn} warnings · ${parsedLogs.counts.refresh} refreshes in recent logs`}
+                description={logsQuery.data ? `${parsedLogs.counts.error} errors · ${parsedLogs.counts.warn} warnings · ${parsedLogs.counts.refresh} refreshes in recent logs` : undefined}
                 action={<Button asChild variant="ghost" size="sm"><a href={href("tennis", { tab: "logs" })}>Open full logs</a></Button>}>
                 {recentLogHighlights.length ? (
                   <ul className="divide-y font-mono text-xs">
@@ -621,11 +624,11 @@ export function BotPage() {
                       </li>
                     ))}
                   </ul>
-                ) : <p className="py-3 text-center text-xs text-muted-foreground">No recent warnings or log lines loaded yet.</p>}
+                ) : <p className="py-3 text-center text-xs text-muted-foreground">{logsQuery.data ? "No errors, warnings or refreshes in recent logs." : logsQuery.error ? `Couldn’t load the logs. ${logsQuery.error.message}` : "Loading logs…"}</p>}
               </Section>
             </div>
 
-            <div className="grid content-start gap-4">
+            <div className="grid grid-cols-[minmax(0,1fr)] content-start gap-4">
               <Section title="Health & Runtime" icon={HeartPulse}
                 action={b.ready ? <Badge variant="secondary" className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">Ready</Badge> : <Badge variant="destructive">Degraded</Badge>}>
                 <div className="grid gap-2 text-sm">
@@ -642,7 +645,7 @@ export function BotPage() {
                   ] as [string, string, LucideIcon][]).map(([k, v, Icon]) => (
                     <div key={k} className="flex items-center justify-between gap-3">
                       <span className="flex items-center gap-1.5 text-muted-foreground"><Icon className="size-3.5 shrink-0" aria-hidden />{k}</span>
-                      <span className="text-right font-medium tabular-nums">{v}</span>
+                      <span className="min-w-0 text-right font-medium tabular-nums wrap-anywhere">{v}</span>
                     </div>
                   ))}
                 </div>
@@ -666,35 +669,33 @@ export function BotPage() {
           </div>
         </TabsContent>
 
-        <TabsContent value="analytics"><AnalyticsTab b={b} site={site.data} /></TabsContent>
+        <TabsContent value="analytics"><AnalyticsTab b={b} siteQuery={site} /></TabsContent>
 
         <TabsContent value="logs"><LogsTab logsQuery={logsQuery} live={liveLogs} setLive={setLiveLogs} /></TabsContent>
 
         <TabsContent value="claims">
           {b.claims.length ? (
-            <Card className="py-0"><Table>
-              <TableHeader><TableRow><TableHead>Requester</TableHead><TableHead>Player</TableHead><TableHead>Requested</TableHead><TableHead><span className="sr-only">Decision</span></TableHead></TableRow></TableHeader>
-              <TableBody>{b.claims.map((c) => (
-                <TableRow key={c.id}>
-                  <TableCell>{c.userLabel}</TableCell>
-                  <TableCell>{c.playerId ? <a href={`${BOT_SITE}/player/${encodeURIComponent(c.playerId)}`} target="_blank" rel="noopener noreferrer" className="hover:underline">{c.playerName || c.playerId}</a> : (c.playerName || c.playerId)}</TableCell>
-                  <TableCell className="text-muted-foreground">{time(c.created)}</TableCell>
-                  <TableCell><div className="flex justify-end gap-2">
-                    {(["reject", "approve"] as const).map((decision) => (
-                      <Button key={decision} size="sm" data-claim={c.id} data-decision={decision} variant={decision === "approve" ? "default" : "outline"} disabled={stale} title={stale ? "Refresh the bot before reviewing claims" : undefined}
-                        onClick={() => confirm({ title: `${decision === "approve" ? "Approve" : "Reject"} this profile claim?`, description: "This updates the player link and notifies the requester through Telegram.", action: decision === "approve" ? "Approve claim" : "Reject claim", destructive: decision === "reject",
-                          run: async () => { await api(`/api/bot/claims/${c.id}/${decision}`, { method: "POST" }); toast("Claim decision saved."); void refreshBot() } })}>
-                        {decision === "approve" ? "Approve" : "Reject"}
-                      </Button>
-                    ))}
-                  </div></TableCell>
-                </TableRow>
-              ))}</TableBody>
-            </Table></Card>
+            <Card className="py-0"><div className="divide-y">{b.claims.map((c) => (
+              <div key={c.id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-3 text-sm">
+                <div className="min-w-0 wrap-anywhere">
+                  <div className="font-medium">{c.playerId ? <a href={`${BOT_SITE}/player/${encodeURIComponent(c.playerId)}`} target="_blank" rel="noopener noreferrer" className="hover:underline">{c.playerName || c.playerId}</a> : (c.playerName || c.playerId)}</div>
+                  <div className="text-xs text-muted-foreground">Requested by {c.userLabel} · {time(c.created)}</div>
+                </div>
+                <div className="flex gap-2">
+                  {(["reject", "approve"] as const).map((decision) => (
+                    <Button key={decision} size="sm" data-claim={c.id} data-decision={decision} variant={decision === "approve" ? "default" : "outline"} disabled={stale} title={stale ? "Refresh the bot before reviewing claims" : undefined}
+                      onClick={() => confirm({ title: `${decision === "approve" ? "Approve" : "Reject"} this profile claim?`, description: `${c.userLabel} asks for the profile of ${c.playerName || c.playerId || "an unknown player"}. This updates the player link and notifies the requester through Telegram.`, action: decision === "approve" ? "Approve claim" : "Reject claim", destructive: decision === "reject",
+                        run: async () => { await api(`/api/bot/claims/${c.id}/${decision}`, { method: "POST" }); toast("Claim decision saved."); void refreshBot() } })}>
+                      {decision === "approve" ? "Approve" : "Reject"}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            ))}</div></Card>
           ) : <Empty className="border"><EmptyHeader><EmptyTitle>No claims waiting</EmptyTitle></EmptyHeader></Empty>}
         </TabsContent>
 
-        <TabsContent value="profiles" className="grid gap-3">
+        <TabsContent value="profiles" className="grid grid-cols-[minmax(0,1fr)] gap-3">
           {(b.profiles ?? []).length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="relative min-w-52 flex-1 sm:max-w-72">
@@ -707,7 +708,7 @@ export function BotPage() {
           <Card className="py-0">
             {filteredProfiles.length ? <div className="divide-y">{filteredProfiles.map((p) => (
               <div key={p.chatId} className="flex items-center justify-between gap-3 px-4 py-3 text-sm">
-                <div className="min-w-0">
+                <div className="min-w-0 wrap-anywhere">
                   <div className="font-medium">
                     {p.playerId ? <a href={`${BOT_SITE}/player/${encodeURIComponent(p.playerId)}`} target="_blank" rel="noopener noreferrer" className="hover:underline">{p.playerName || p.playerId}</a> : (p.playerName || p.playerId)}
                   </div>
@@ -726,9 +727,9 @@ export function BotPage() {
         <TabsContent value="feedback" className="grid gap-3">
           {b.feedback.length ? b.feedback.map((f) => (
             <Card key={f.id} className="feedback-card gap-2 p-4">
-              <div className="flex items-center justify-between gap-3 text-sm"><strong>{f.userLabel}</strong><time className="text-muted-foreground">{time(f.created)}</time></div>
-              <p className="whitespace-pre-line text-sm">{f.text}</p>
-              <Button size="sm" variant="outline" className="justify-self-start" disabled={stale} onClick={() => { setReply({ id: f.id, to: f.userLabel }); setText(""); setReplyError("") }}><MessageSquareReply /> Reply</Button>
+              <div className="flex items-center justify-between gap-3 text-sm"><strong className="min-w-0 wrap-anywhere">{f.userLabel}</strong><time className="shrink-0 text-muted-foreground">{time(f.created)}</time></div>
+              <p className="whitespace-pre-line text-sm wrap-anywhere">{f.text}</p>
+              <Button size="sm" variant="outline" className="self-start" disabled={stale} onClick={() => { setReply({ id: f.id, to: f.userLabel }); setText(""); setReplyError("") }}><MessageSquareReply /> Reply</Button>
             </Card>
           )) : <Empty className="border"><EmptyHeader><EmptyTitle>No feedback yet</EmptyTitle></EmptyHeader></Empty>}
         </TabsContent>
@@ -742,7 +743,7 @@ export function BotPage() {
           <DialogFooter><Button onClick={() => {
             if (!text.trim()) { setReplyError("Write a reply first."); return }
             const id = reply!.id
-            confirm({ title: "Send this reply?", description: text.trim(), action: "Send reply", run: async () => { await api(`/api/bot/feedback/${id}/reply`, { method: "POST", body: { text: text.trim() } }); setReply(null); toast("Reply sent.") } })
+            confirm({ title: "Send this reply?", description: text.trim(), action: "Send reply", run: async () => { await api(`/api/bot/feedback/${id}/reply`, { method: "POST", body: { text: text.trim() } }); setReply(null); toast("Reply sent."); void refreshBot() } })
           }}>Review reply</Button></DialogFooter>
         </DialogContent>
       </Dialog>

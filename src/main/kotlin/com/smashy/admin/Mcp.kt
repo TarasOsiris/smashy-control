@@ -452,7 +452,7 @@ class Mcp(private val log: AppLog, private val db: Store, private val projects: 
             "countries" to data.child("countries")?.list(range)?.map { c -> JsonObject(o("country" to countryName(c.str("country")), "code" to c.str("country")) + (c - "country")) },
             "devices" to data.child("devices")?.list(range), "outboundClicks" to data.child("clicks")?.list(range), "about" to automatedVisits)
     }
-    private val automatedVisits = "Visits that are probably automated are left out, and automatedVisitorsLeftOut and automatedSessionsLeftOut say how many. These are large groups of direct visits from one country and source that almost never engage. Pages, devices, outbound clicks and the store-link figures still include them."
+    private val automatedVisits = "Visits that are probably automated are left out, and automatedVisitorsLeftOut and automatedSessionsLeftOut say how many. These are large groups of direct visits from one country and source that almost never engage."
 
     private fun asoReport(a: JsonObject): JsonElement {
         val app = app(a.text("app")); val names = slugs()

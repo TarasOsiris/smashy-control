@@ -381,13 +381,21 @@ class InsightsTest {
         Store(":memory:").use { db ->
             val app = captions(AppLog(db, seedApps = true)); val insights = Insights(db)
             fun marked(part: JsonObject) = obj("app" to app, "propertyId" to "456789012", "summary" to obj("7d" to JsonObject(period + ("automated" to part)), "prev7d" to period),
-                "countries" to obj("30d" to listOf(obj("country" to "SG", "users" to 60, "sessions" to 60, "automated" to obj("users" to 60, "sessions" to 60)))))
+                "countries" to obj("30d" to listOf(obj("country" to "SG", "users" to 60, "sessions" to 60, "automated" to obj("users" to 60, "sessions" to 60)))),
+                "pages" to obj("30d" to listOf(obj("path" to "/", "users" to 50, "pageviews" to 70, "sessions" to 60, "engagedSessions" to 9, "avgDuration" to 10.0, "automated" to obj("users" to 20, "pageviews" to 20, "sessions" to 20, "engagedSessions" to 0, "avgDuration" to 1.0)))),
+                "clicks" to obj("30d" to listOf(obj("url" to "https://apps.apple.com/app/id1", "clicks" to 9, "users" to 8, "automated" to obj("clicks" to 3, "users" to 2)))))
             insights.importWebsite(marked(bots))
             val site = insights.website(app); val week = site["summary"]!!.jsonObject["7d"]!!.jsonObject
             assertEquals(100L, week.long("users")); assertEquals(bots, week["automated"])
             assertEquals(obj("users" to 60, "sessions" to 60), site["countries"]!!.jsonObject["30d"]!!.jsonArray.single().jsonObject["automated"])
             val net = Insights.withoutAutomated(site); val real = net["summary"]!!.jsonObject["7d"]!!.jsonObject
+            fun row(key: String) = net[key]!!.jsonObject["30d"]!!.jsonArray.single().jsonObject
+            assertEquals(listOf(30L, 50L, 40L, 20L), listOf("users", "pageviews", "sessions", "automatedVisitorsLeftOut").map { row("pages").long(it) }); assertEquals(14.5, row("pages")["avgDuration"]!!.jsonPrimitive.double)
+            assertEquals(obj("url" to "https://apps.apple.com/app/id1", "clicks" to 6, "users" to 6, "automatedVisitorsLeftOut" to 2), row("clicks"))
             assertEquals(0, net["countries"]!!.jsonObject["30d"]!!.jsonArray.size)
+            // The parts can count more visitors than the total, but the sessions that are left are still people.
+            val left = Insights.withoutAutomated(obj("countries" to obj("30d" to listOf(obj("country" to "SG", "users" to 60, "sessions" to 70, "automated" to obj("users" to 60, "sessions" to 60))))))
+            assertEquals(10L, left["countries"]!!.jsonObject["30d"]!!.jsonArray.single().jsonObject.long("sessions"))
             assertEquals(listOf(40L, 30L, 50L, 39L, 90L, 60L), listOf("users", "newUsers", "sessions", "engagedSessions", "pageviews", "automatedVisitorsLeftOut").map { real.long(it) })
             assertEquals(44.0, real["avgDuration"]!!.jsonPrimitive.double); assertEquals(period, net["summary"]!!.jsonObject["prev7d"])
             assertFailsWith<IllegalArgumentException> { insights.importWebsite(marked(JsonObject(bots + ("users" to JsonPrimitive(-1))))) }

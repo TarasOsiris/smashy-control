@@ -453,6 +453,9 @@ describe("website analytics (GA4)", () => {
       ...web, summary: { ...web.summary, "7d": { ...web.summary["7d"], automated: { ...bots, users: 90, newUsers: 90, sessions: 100, engagedSessions: 0, pageviews: 100, avgDuration: 0 } }, "30d": { ...web.summary["30d"], automated: bots } },
       sources: { "30d": [{ channel: "Direct", sourceMedium: "(direct) / (none)", users: 760, sessions: 760, engagedSessions: 40, automated: { users: 700, sessions: 700, engagedSessions: 7 } }, ...web.sources["30d"]], "90d": [] },
       countries: { "30d": [{ country: "SG", users: 700, sessions: 700, automated: { users: 700, sessions: 700 } }, ...web.countries["30d"]], "90d": [] },
+      devices: { "30d": [{ device: "desktop", users: 800, sessions: 800, automated: { users: 700, sessions: 700 } }, ...web.devices["30d"]], "90d": [] },
+      pages: { "30d": [{ path: "/bots", users: 700, pageviews: 1500, sessions: 700, engagedSessions: 7, avgDuration: 1, automated: { users: 700, pageviews: 1500, sessions: 700, engagedSessions: 7, avgDuration: 1 } }, ...web.pages["30d"]], "90d": [] },
+      clicks: { "30d": [{ ...web.clicks["30d"][0], automated: { clicks: 8, users: 5 } }], "90d": [] },
     }
     const real = withoutAutomated(marked)
     expect(real.summary["7d"]).toMatchObject({ users: 150, sessions: 210, engagedSessions: 200 })
@@ -464,6 +467,11 @@ describe("website analytics (GA4)", () => {
     const odd = withoutAutomated({ ...marked, countries: { "30d": [{ country: "PL", users: 1, sessions: 0 }] }, summary: { "7d": { ...bots, sessions: 701, engagedSessions: 12, automated: bots } } })
     expect(odd.countries["30d"]).toHaveLength(1)
     expect(odd.summary["7d"]).toMatchObject({ sessions: 1, engagedSessions: 1 })
+    // The parts can count more visitors than the total, but the sessions that are left are still people.
+    expect(withoutAutomated({ ...marked, countries: { "30d": [{ country: "SG", users: 700, sessions: 730, automated: { users: 700, sessions: 700 } }] } }).countries["30d"]).toMatchObject([{ users: 0, sessions: 30 }])
+    expect(real.devices["30d"]!.map((d) => [d.device, d.users])).toEqual([["mobile", 600], ["desktop", 100]])
+    expect(real.pages["30d"]!.map((p) => p.path)).toEqual(["/"])
+    expect(real.clicks["30d"]![0]).toMatchObject({ clicks: 80, users: 70 })
     const base = routes()
     mockApi((path) => path === "/api/website" ? { apps: [marked] } : path.startsWith("/api/website?") ? marked : base(path))
     await renderApp("#apps?app=captions-bro&tab=website")

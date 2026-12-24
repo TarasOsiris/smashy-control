@@ -13,8 +13,8 @@ import kotlinx.serialization.json.*
  */
 class Insights(private val db: Store) {
     companion object {
-        private val traffic = listOf("users", "newUsers", "sessions", "engagedSessions", "pageviews")
-        /** A website period, day, country or source without its probably automated part, as realVisits in web/src/lib/insights.ts; how many visitors that left out stays next to it. */
+        private val traffic = listOf("users", "newUsers", "sessions", "engagedSessions", "pageviews", "clicks", "storeClicks", "storeClickUsers")
+        /** A website period, day or breakdown row without its probably automated part, as realVisits in web/src/lib/insights.ts; how many visitors that left out stays next to it. */
         private fun people(p: JsonObject): JsonObject {
             val a = p.child("automated") ?: return p
             val sessions = p.long("sessions") - a.long("sessions")
@@ -22,13 +22,15 @@ class Insights(private val db: Store) {
             val rest = traffic.filter { it in p }.associateWith { k -> (p.long(k) - a.long(k)).coerceAtLeast(0).let { JsonPrimitive(if (k == "engagedSessions") minOf(it, sessions.coerceAtLeast(0)) else it) } }
             val seconds = p.num("avgDuration") * p.long("sessions") - a.num("avgDuration") * a.long("sessions")
             val duration = if ("avgDuration" in p) obj("avgDuration" to if (sessions > 0) round1((seconds / sessions).coerceAtLeast(0.0)) else 0.0) else JsonObject(emptyMap())
-            return JsonObject(p - "automated" + rest + duration + obj("automatedVisitorsLeftOut" to a.long("users"), "automatedSessionsLeftOut" to a.long("sessions")))
+            return JsonObject(p - "automated" + rest + duration + obj("automatedVisitorsLeftOut" to a.long("users")) + if ("sessions" in p) obj("automatedSessionsLeftOut" to a.long("sessions")) else JsonObject(emptyMap()))
         }
-        /** A site's analytics without probably automated visits, as withoutAutomated in web/src/lib/insights.ts. Pages, devices and clicks are not split. */
+        /** A site's analytics without probably automated visits, as withoutAutomated in web/src/lib/insights.ts. */
         fun withoutAutomated(site: JsonObject): JsonObject {
             fun each(key: String, change: (JsonElement) -> JsonElement) = site.child(key)?.let { by -> obj(key to JsonObject(by.mapValues { (_, v) -> change(v) })) } ?: JsonObject(emptyMap())
-            fun ranked(key: String, by: String) = each(key) { rows -> JsonArray(rows.jsonArray.map { it.jsonObject }.map { it to people(it) }.filter { (raw, real) -> "automated" !in raw || real.long("sessions") > 0 }.map { it.second }.sortedByDescending { it.long(by) }) }
-            return JsonObject(site + each("summary") { people(it.jsonObject) } + obj("days" to site.list("days").map(::people)) + ranked("sources", "sessions") + ranked("countries", "users"))
+            // People are counted once per group, so a row can keep sessions when no visitors are left. Clicked links have no sessions.
+            fun ranked(key: String, by: String) = each(key) { rows -> JsonArray(rows.jsonArray.map { it.jsonObject }.map { it to people(it) }.filter { (raw, real) -> "automated" !in raw || real.long(if ("sessions" in real) "sessions" else by) > 0 }.map { it.second }.sortedByDescending { it.long(by) }) }
+            return JsonObject(site + each("summary") { people(it.jsonObject) } + obj("days" to site.list("days").map(::people)) + ranked("sources", "sessions") + ranked("countries", "users") +
+                ranked("pages", "pageviews") + ranked("devices", "users") + ranked("clicks", "clicks"))
         }
         val reviewStores = setOf("app_store", "play")
         /** Platforms with an App Store rating: iPhone and iPad apps (ios) and Mac apps (mac) are rated separately. */
@@ -371,15 +373,13 @@ class Insights(private val db: Store) {
         return Math.round(v * 10.0) / 10.0
     }
 
-    private fun websitePeriod(o: JsonObject): JsonObject = obj(
-        "users" to count(o, "users"), "newUsers" to count(o, "newUsers"), "sessions" to count(o, "sessions"),
-        "engagedSessions" to count(o, "engagedSessions"), "pageviews" to count(o, "pageviews"), "avgDuration" to duration(o, "avgDuration")).let { p ->
-        // People who clicked a link to the app's store pages, once each; the clicks per link count someone on two links twice.
-        if ("storeClicks" in o) JsonObject(p + obj("storeClicks" to count(o, "storeClicks"), "storeClickUsers" to count(o, "storeClickUsers"))) else p
-    }.let { p -> o.child("automated")?.let { JsonObject(p + obj("automated" to websitePeriod(it))) } ?: p }
+    /** The figures of a period or day. The store figures count the people who clicked a link to the app's store pages once each; the clicks per link count someone on two links twice. */
+    private fun websitePeriod(o: JsonObject): JsonObject = JsonObject(obj("avgDuration" to 0.0) + traffic(o, "users", "newUsers", "sessions", "engagedSessions", "pageviews",
+        *listOf("storeClicks", "storeClickUsers").filter { "storeClicks" in o }.toTypedArray()))
 
-    /** The figures of a country or source row, with the same figures of its probably automated part when the import marked one. */
-    private fun traffic(r: JsonObject, vararg keys: String): JsonObject = JsonObject(keys.associateWith { JsonPrimitive(count(r, it)) } + (r.child("automated")?.let { obj("automated" to traffic(it, *keys)) } ?: emptyMap()))
+    /** The figures of a row, with the same figures of its probably automated part when the import marked one. */
+    private fun traffic(r: JsonObject, vararg keys: String): JsonObject = JsonObject(keys.associateWith { JsonPrimitive(count(r, it)) } +
+        (if ("avgDuration" in r) obj("avgDuration" to duration(r, "avgDuration")) else emptyMap()) + (r.child("automated")?.let { obj("automated" to traffic(it, *keys)) } ?: emptyMap()))
 
     private data class ValidWebsite(val property: String, val summary: JsonObject, val days: List<JsonObject>, val sources: JsonObject, val pages: JsonObject, val countries: JsonObject, val devices: JsonObject, val clicks: JsonObject)
 
@@ -414,7 +414,7 @@ class Insights(private val db: Store) {
         val pages = breakdown("pages", 50) { r ->
             val path = r.str("path").trim().take(240)
             if (path.isEmpty()) null
-            else obj("path" to path, "users" to count(r, "users"), "pageviews" to count(r, "pageviews"), "sessions" to count(r, "sessions"), "engagedSessions" to count(r, "engagedSessions"), "avgDuration" to duration(r, "avgDuration"))
+            else JsonObject(obj("path" to path) + traffic(r, "users", "pageviews", "sessions", "engagedSessions"))
         }
         val countries = breakdown("countries", 30) { r ->
             val code = r.str("country").trim().uppercase().take(12)
@@ -422,11 +422,11 @@ class Insights(private val db: Store) {
         }
         val devices = breakdown("devices", 10) { r ->
             val dev = r.str("device").trim().lowercase().take(40)
-            if (dev.isEmpty()) null else obj("device" to dev, "users" to count(r, "users"), "sessions" to count(r, "sessions"))
+            if (dev.isEmpty()) null else JsonObject(obj("device" to dev) + traffic(r, "users", "sessions"))
         }
         val clicks = breakdown("clicks", 30) { r ->
             val link = safeLink(r.str("url").trim())?.take(300) ?: return@breakdown null
-            obj("url" to link, "clicks" to count(r, "clicks"), "users" to count(r, "users"))
+            JsonObject(obj("url" to link) + traffic(r, "clicks", "users"))
         }
         return ValidWebsite(property, summary, days, sources, pages, countries, devices, clicks)
     }
