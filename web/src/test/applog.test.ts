@@ -79,6 +79,9 @@ describe("app log", () => {
   })
   it("reports imports that stopped arriving", () => {
     expect(staleImports(apps().imports).map((s) => s.label)).toEqual(["store releases"])
+    // ASO reports come once a week.
+    const aso = (days: number) => staleImports({ aso: Date.now() - days * 86400000 }).some((s) => s.label === "ASO reports")
+    expect([aso(2), aso(10)]).toEqual([false, true])
   })
 })
 

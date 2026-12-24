@@ -47,6 +47,8 @@ class AlertsTest {
             val f = Fixture(db); db.setting("weekly_digest", "off"); f.run()
             db.setting("import_portraits_at", f.now.toString()); db.setting("import_portraits_at_${f.app}", (f.now - 4 * 3_600_000L).toString())
             db.setting("import_website_at", (f.now - 4 * 3_600_000L).toString())
+            // ASO reports come once a week, so two days without one is normal.
+            db.setting("import_aso_at", (f.now - 2 * 86_400_000L).toString())
             f.run()
             assertEquals(listOf("Smashy Control: Customer portraits for Captions Bro stopped arriving.", "Smashy Control: Website analytics stopped arriving."), f.bot.sent.filter { "Customer portraits" in it || "Website" in it || "Apple Ads" in it || "ASO" in it }.map { it.substringBefore(" The last import") })
         }
