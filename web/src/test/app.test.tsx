@@ -262,7 +262,7 @@ describe("apps", () => {
     expect(document.querySelectorAll("[data-customer-event]")).toHaveLength(3)
     await user.click(within(document.querySelector('[data-customer-event="41"]') as HTMLElement).getByRole("button", { name: "Show customer history" }))
     const history = document.querySelector(".customer-history")!
-    expect(history.textContent).toMatch(/Trial started.*New subscriber.*\$19\.99 paid in the last 180 days.*Open in RevenueCat/)
+    expect(history.textContent).toMatch(/Trial started.*New subscriber.*Paid\$19\.99/)
     await user.click(within(screen.getByLabelText("Show")).getByRole("radio", { name: "Changes" }))
     expect(document.querySelectorAll("[data-customer-event], .release-hero")).toHaveLength(0)
   })
@@ -276,7 +276,7 @@ describe("apps", () => {
     expect(row.querySelector(".customer-usage")).toHaveTextContent("12 sessions · 2 h 58 min · last used 2h ago")
     expect(document.querySelector('[data-customer-event="43"] .customer-usage')).toHaveTextContent("No usage data")
     await user.click(within(row).getByRole("button", { name: "Show customer history" }))
-    expect(row.querySelector(".customer-history")).toHaveTextContent("App use in the last 180 days: 12 sessions · 2 h 58 min in total · 17.8 min per session · active on 3 days · last used 2h ago")
+    expect(row.querySelector(".customer-activity")).toHaveTextContent("12 sessions · 2 h 58 min in total · 17.8 min per session · active on 3 days · last used 2h ago")
     cleanup()
     // App-log members get no usage from the server.
     mockApi((path) => path.startsWith("/api/purchases") ? { ...billing, usage: undefined } : routes(member)(path))
@@ -298,9 +298,9 @@ describe("apps", () => {
     expect(document.querySelector(".purchase-ads")).toHaveTextContent("1 customer from ads")
     expect(within(row).getByRole("link", { name: "Open this customer in RevenueCat" })).toHaveAttribute("href", expect.stringContaining("app.revenuecat.com"))
     await user.click(within(row).getByRole("button", { name: "Show customer history" }))
-    expect(row.querySelector(".customer-source")).toHaveTextContent("Came from: Apple Search Ads · campaign Captions Bro US · ad group Discovery · keyword “subtitles”")
+    expect(row.querySelector(".customer-source")).toHaveTextContent("Apple Search Ads · campaign Captions Bro US · ad group Discovery · keyword “subtitles”")
     await user.click(within(other).getByRole("button", { name: "Show customer history" }))
-    expect(other.querySelector(".customer-source")).toHaveTextContent("Came from: unknown.")
+    expect(other.querySelector(".customer-source")).toHaveTextContent("Unknown.")
     cleanup()
     // App-log members get no sources from the server.
     mockApi((path) => path.startsWith("/api/purchases") ? { ...billing, sources: undefined } : routes(member)(path))
@@ -351,7 +351,7 @@ describe("apps", () => {
     expect(panel.querySelector("[data-change], .release-hero")).toBeNull()
     expect(document.querySelector(".timeline [data-customer-event]")).toBeNull()
     const refund = within(panel).getByText("Refunded").closest("article")!
-    expect(refund.querySelector(".purchase-amount")).toHaveTextContent("−€20.00EUR · ≈ −$22.50 USD")
+    expect(refund.querySelector(".purchase-amount")).toHaveTextContent("−€20.00≈ −$22.50")
     expect(panel.querySelector('[data-event-kind="renewal"] .purchase-amount')).toHaveTextContent("$19.99")
     expect(document.querySelector('[data-event-kind="trial"] .purchase-amount')).toHaveTextContent("Free")
     const user = userEvent.setup()
