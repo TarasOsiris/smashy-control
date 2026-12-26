@@ -125,7 +125,7 @@ The service joins the existing `coolify` and table tennis bot networks. Coolify 
 Besides the single owner, invited members sign in with their email and one of two roles:
 
 - `admin`: everything the owner sees and does (apps, customers and their AI analyses, Apple Ads, Coolify projects and their actions and logs, the bot, operations, monitoring, backups, Claude connections), except the owner's own account: the owner's password, two-factor, recovery codes and the backup recovery key answer 403, and Settings shows only the connections. Their actions are audited as `member:<email>` instead of the owner.
-- `apps`: the Apps pages (log, releases, purchases, reviews) and marking changes. Every other API answers 403, and their customer rows link to RevenueCat instead of a portrait.
+- `apps`: the Apps pages (log, releases, purchases, reviews) and marking changes. Every other API answers 403, and their customer rows link to RevenueCat instead of a portrait. The purchase rows show them no app use and no source, because both come from the portraits.
 
 The server enforces the role per request, and a role change applies to the member's next request, their open sessions and Claude connections included. Owner password, two-factor and recovery events sign out every session, members included.
 

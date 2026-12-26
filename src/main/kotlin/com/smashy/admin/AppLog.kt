@@ -488,6 +488,21 @@ class AppLog(private val db: Store, seedApps: Boolean = false) {
     }
 
     /**
+     * Where each customer with a recent event came from, by the rule of the customer portraits (Portrait.attribution): the source,
+     * whether it is an ad, and the names of the campaign, ad group and keyword. Customers without a known source are left out.
+     */
+    fun customerSources(app: Long?): List<JsonObject> {
+        val since = System.currentTimeMillis() - 180L * 86_400_000
+        val sql = "SELECT app_id appId, customer, json_extract(revenuecat,'$.attributes') attributes, json_extract(posthog,'$.properties') properties FROM app_customers " +
+            "WHERE (app_id, customer) IN (SELECT app_id, customer FROM app_customer_events WHERE at>=?) ${if (app == null) "" else "AND app_id=?"}"
+        return (if (app == null) db.rows(sql, since) else db.rows(sql, since, app)).mapNotNull { row ->
+            val from = Portrait.attribution(obj("revenuecat" to obj("attributes" to parsed(row, "attributes")), "posthog" to obj("properties" to parsed(row, "properties"))))
+            if (from == null || from.str("source") == "Unknown") null
+            else JsonObject(row.filterKeys { it == "appId" || it == "customer" } + from.filterKeys { it in setOf("source", "ads", "campaign", "adGroup", "keyword") })
+        }
+    }
+
+    /**
      * Daily purchase figures. RevenueCat has no daily cancellation chart, so cancellations (auto-renew turned off) are
      * estimated from consecutive days' "set to cancel" snapshots: the change in that count plus the subscriptions that expired.
      * `mrr`, `actives` (active paid subscriptions) and `activeTrials` are that day's snapshot, so a period takes its last day's
@@ -843,8 +858,8 @@ fun Route.appLogRoutes(log: AppLog, db: Store, screens: ChangeScreens? = null) {
     get("/api/purchases") {
         val app = call.app()
         val data = obj("purchases" to log.purchases(app, today().minusDays(180).toString()), "customers" to log.customerEvents(app), "renewals" to log.renewals(app))
-        // Usage comes from the customer portraits, which app-log members may not see.
-        call.json(if (call.appsOnly()) data else JsonObject(data + obj("usage" to log.customerUsage(app))))
+        // Usage and sources come from the customer portraits, which app-log members may not see.
+        call.json(if (call.appsOnly()) data else JsonObject(data + obj("usage" to log.customerUsage(app), "sources" to log.customerSources(app))))
     }
     get("/api/analytics") { call.json(log.analytics(call.app())) }
     // Owner only: members are not allowed these routes.

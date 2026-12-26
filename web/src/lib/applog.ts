@@ -31,12 +31,16 @@ export type CustomerEvent = { ownership?: string; id: number; appId: number; at:
 }
 /** How much a customer used the app in the last 180 days (PostHog). Zero `days`: PostHog does not know them. `timed` counts the sessions that have a length. */
 export type CustomerUsage = { appId: number; customer: string; sessions: number; timed: number; totalMs: number; days: number; lastSeen: number }
+/** Where a customer came from, when RevenueCat or the app knows it: an ad (`ads`) with its campaign and keyword, or organic. */
+export type CustomerSource = { appId: number; customer: string; source: string; ads: boolean; campaign?: string; adGroup?: string; keyword?: string }
 export type AppsData = {
   apps: App[]; platforms: string[]; imports: Record<string, number>; changes: Change[]; releases: Release[]; events: ReleaseEvent[]; purchases: Purchase[]; customers: CustomerEvent[]
   /** Renewals per app over the last 90 days, counted on the server (the customer event feed is capped). */
   renewals?: { appId: number; count: number }[]
   /** App use of the customers in the event feed; absent for app-log members, who can't see customer portraits. */
   usage?: CustomerUsage[]
+  /** Known sources of the customers in the event feed; absent for app-log members, as `usage`. */
+  sources?: CustomerSource[]
 }
 
 export const PLATFORMS: Record<string, string> = { ios: "iOS", mac: "Mac", android: "Android", windows: "Windows", linux: "Linux", web: "Web" }

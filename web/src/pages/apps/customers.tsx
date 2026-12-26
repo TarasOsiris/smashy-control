@@ -26,7 +26,7 @@ import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
-import { PlatformChip, StatusPill } from "@/components/chips"
+import { AdsBadge, PlatformChip, StatusPill } from "@/components/chips"
 import { PlatformIcon, StoreIcon } from "@/components/platform-icon"
 import { useToast } from "@/components/toaster"
 import { CUSTOMER, Hint, Price, RC_STORES } from "./log"
@@ -224,8 +224,7 @@ function matches(c: Customer, filter: Filter) {
 
 function SourceBadge({ c }: { c: Customer }) {
   const a = acquisition(c)
-  if (!a.ads) return null
-  return <span className="inline-flex items-center gap-1 rounded bg-violet-500/10 px-1.5 py-0.5 text-[11px] font-medium text-violet-700 ring-1 ring-violet-500/20 ring-inset dark:text-violet-300"><Megaphone className="size-3" />{a.source === "Apple Search Ads" ? "Search Ads" : a.source}</span>
+  return a.ads ? <AdsBadge source={a.source} /> : null
 }
 
 function ErrorBadge({ c }: { c: Customer }) {

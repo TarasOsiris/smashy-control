@@ -1,4 +1,5 @@
 import type { ReactNode } from "react"
+import { Megaphone } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { PLATFORMS, type Tone } from "@/lib/applog"
 import { PlatformIcon } from "./platform-icon"
@@ -25,4 +26,9 @@ export function StatusPill({ tone, children }: { tone: Tone; children: ReactNode
 
 export function TypeChip({ icon, label, className }: { icon: ReactNode; label: string; className?: string }) {
   return <span className={cn("inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium ring-1 ring-inset [&_svg]:size-3.5", className)}>{icon}{label}</span>
+}
+
+/** Marks a customer who came from an ad. It is solid, so it stands out next to the tinted chips; `source` is the ad network. */
+export function AdsBadge({ source }: { source: string }) {
+  return <span title={`This customer came from ${source}`} className="ads-badge inline-flex shrink-0 items-center gap-1 rounded bg-violet-600 px-1.5 py-0.5 text-xs font-semibold whitespace-nowrap text-white"><Megaphone aria-hidden className="size-3 shrink-0" />From ads</span>
 }

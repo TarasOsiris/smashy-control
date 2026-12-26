@@ -285,6 +285,31 @@ describe("apps", () => {
     expect(document.querySelector(".customer-usage")).toBeNull()
   })
 
+  it("marks the billing events of customers who came from ads", async () => {
+    const standard = routes(), billing = purchases()
+    mockApi((path) => path.startsWith("/api/purchases") ? billing : standard(path))
+    await renderApp()
+    const user = userEvent.setup()
+    const row = await waitFor(() => { const r = document.querySelector<HTMLElement>('[data-customer-event="41"]'); expect(r).not.toBeNull(); return r! })
+    const other = document.querySelector<HTMLElement>('[data-customer-event="43"]')!
+    expect(within(row).getByText("From ads")).toBeVisible()
+    expect(row.querySelector(".customer-ad")).toHaveTextContent("“subtitles”")
+    expect(other.querySelector(".ads-badge, .customer-ad")).toBeNull()
+    expect(document.querySelector(".purchase-ads")).toHaveTextContent("1 customer from ads")
+    expect(within(row).getByRole("link", { name: "Open this customer in RevenueCat" })).toHaveAttribute("href", expect.stringContaining("app.revenuecat.com"))
+    await user.click(within(row).getByRole("button", { name: "Show customer history" }))
+    expect(row.querySelector(".customer-source")).toHaveTextContent("Came from: Apple Search Ads · campaign Captions Bro US · ad group Discovery · keyword “subtitles”")
+    await user.click(within(other).getByRole("button", { name: "Show customer history" }))
+    expect(other.querySelector(".customer-source")).toHaveTextContent("Came from: unknown.")
+    cleanup()
+    // App-log members get no sources from the server.
+    mockApi((path) => path.startsWith("/api/purchases") ? { ...billing, sources: undefined } : routes(member)(path))
+    await renderApp()
+    const plain = await waitFor(() => { const r = document.querySelector<HTMLElement>('[data-customer-event="41"]'); expect(r).not.toBeNull(); return r! })
+    await user.click(within(plain).getByRole("button", { name: "Show customer history" }))
+    expect(document.querySelector(".ads-badge, .purchase-ads, .customer-source")).toBeNull()
+  })
+
   it("labels Family Sharing in activity and the customer's plan", async () => {
     const standard = routes(), billing = purchases(), detail = customerDetail()
     const shared = { ...billing.customers[2], ownership: "family_shared", kind: "family_share" }
@@ -320,7 +345,7 @@ describe("apps", () => {
     await waitFor(() => expect(document.querySelectorAll(".purchase-panel")).toHaveLength(2))
     const panel = document.querySelector(".purchase-panel") as HTMLElement
     expect(within(panel).getByRole("heading")).toHaveTextContent("Purchases & subscriptions")
-    expect(panel.querySelector("header")).toHaveTextContent("2 payments1 refund4 events · newest first")
+    expect(panel.querySelector("header")).toHaveTextContent("2 payments1 refund1 customer from ads4 events · newest first")
     expect([...panel.querySelectorAll("[data-customer-event]")].map((row) => row.getAttribute("data-customer-event"))).toEqual(["45", "44", "41", "43"])
     expect(document.querySelectorAll("[data-customer-event]")).toHaveLength(5)
     expect(panel.querySelector("[data-change], .release-hero")).toBeNull()
@@ -638,7 +663,7 @@ describe("apps", () => {
     // Paying customers by default: the subscriber and the lifetime buyer, biggest first; trials have their own filter.
     const rows = () => [...document.querySelectorAll(".customer-item")].map((r) => r.textContent)
     expect(rows()).toHaveLength(2)
-    expect(rows()[0]).toMatch(/#e2348a.*Subscriber.*Search Ads.*Yearly.*App Store.*\$39\.98/)
+    expect(rows()[0]).toMatch(/#e2348a.*Subscriber.*From ads.*Yearly.*App Store.*\$39\.98/)
     // The row's flag is where they are; the store's country and the device language are named apart.
     const first = document.querySelector(".customer-item") as HTMLElement
     expect(first.querySelector('[title^="Location: "]')).toHaveAttribute("title", "Location: United States (from their IP address)")

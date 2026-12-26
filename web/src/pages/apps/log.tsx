@@ -8,7 +8,7 @@ import {
 import { api } from "@/lib/api"
 import {
   byDay, customerName, customerUrl, daySummary, entries, feedStart, hasFigures, listedDays, PAYMENT_KINDS, markable, platformsOf, PLATFORMS, productName, purchasesByDay, splitGuide, trialRows, unlisted, STORES, statusLabel, statusTone, TRACKS,
-  type App, type AppsData, type Change, type CustomerEvent, type CustomerUsage, type Entry, type LogItem, type LogView, type MergedRelease, type Purchase, type Screen, type TestGuide,
+  type App, type AppsData, type Change, type CustomerEvent, type CustomerSource, type CustomerUsage, type Entry, type LogItem, type LogView, type MergedRelease, type Purchase, type Screen, type TestGuide,
 } from "@/lib/applog"
 import { clock, dayLabel, duration, money, number, plural, relative, time } from "@/lib/format"
 import { healthLink, MIN_PEOPLE, percent, percentFine, plainVersion, releaseHealth, signalLink, type Analytics, type CrashLine, type HealthLine, type Issue, type ReleaseHealth, type Signal } from "@/lib/health"
@@ -27,7 +27,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { AppIcon } from "@/components/app-icon"
-import { PlatformChip, StatusPill, TypeChip } from "@/components/chips"
+import { AdsBadge, PlatformChip, StatusPill, TypeChip } from "@/components/chips"
 import { PlatformIcon, StoreIcon } from "@/components/platform-icon"
 import { useToast } from "@/components/toaster"
 
@@ -455,8 +455,16 @@ function UsageBrief({ usage: u }: { usage: CustomerUsage }) {
   )
 }
 
+/** What brought a customer from an ad: the keyword they searched for, else the campaign. The full trail is in the open row. */
+function AdBrief({ source: s }: { source: CustomerSource }) {
+  const text = s.keyword ? `“${s.keyword}”` : s.campaign
+  if (!text) return null
+  return <span className="customer-ad inline-flex min-w-0 items-center gap-1 font-medium text-violet-700 dark:text-violet-300">{s.keyword ? <Search aria-hidden className="size-3 shrink-0" /> : <Megaphone aria-hidden className="size-3 shrink-0" />}<Hint tip={adTrail(s)}><span className="break-words">{text}</span></Hint></span>
+}
+const adTrail = (s: CustomerSource) => [s.source, s.campaign && `campaign ${s.campaign}`, s.adGroup && `ad group ${s.adGroup}`, s.keyword && `keyword “${s.keyword}”`].filter(Boolean).join(" · ")
+
 /** The customer's whole known history, oldest first, under one of their events. */
-function CustomerHistory({ steps, data, app, usage: u }: { steps: CustomerEvent[]; data: AppsData; app?: App; usage?: CustomerUsage }) {
+function CustomerHistory({ steps, data, app, usage: u, source }: { steps: CustomerEvent[]; data: AppsData; app?: App; usage?: CustomerUsage; source?: CustomerSource }) {
   const c = steps[0]
   const history = (data.customers ?? []).filter((x) => x.customer === c.customer && x.appId === c.appId).sort((a, b) => a.at - b.at)
   const spent = history.reduce((n, x) => n + (x.kind === "refund" ? 0 : x.usd), 0)
@@ -473,6 +481,11 @@ function CustomerHistory({ steps, data, app, usage: u }: { steps: CustomerEvent[
           )
         })}
       </ol>
+      {data.sources && (
+        <p className="customer-source mt-2 border-t pt-2 text-xs text-muted-foreground">
+          <span className="font-medium text-foreground">Came from:</span> {source ? adTrail(source) : "unknown. Neither RevenueCat nor the app recorded a source."}
+        </p>
+      )}
       {!!u?.days && (
         <p className="mt-2 border-t pt-2 text-xs text-muted-foreground">
           <span className="font-medium text-foreground">App use in the last 180 days:</span> {plural(u.sessions, "session")}
@@ -491,6 +504,7 @@ function CustomerHistory({ steps, data, app, usage: u }: { steps: CustomerEvent[
 function CustomerRow({ steps, data, app, perApp }: { steps: CustomerEvent[]; data: AppsData; app?: App; perApp: boolean }) {
   const [open, setOpen] = useState(false), { fullAccess } = useSession()
   const c = steps[steps.length - 1], merged = steps.length > 1
+  const source = data.sources?.find((s) => s.appId === c.appId && s.customer === c.customer)
   const historyId = useId(), usage = data.usage?.find((u) => u.appId === c.appId && u.customer === c.customer)
   // The owner and admins open the customer's portrait in the app's Customers tab; app-log members, who can't see portraits, go to RevenueCat.
   const portrait = fullAccess && app ? customerHref(app.slug, c.customer) : null
@@ -510,6 +524,7 @@ function CustomerRow({ steps, data, app, perApp }: { steps: CustomerEvent[]; dat
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             {steps.map((x, i) => <span key={x.id} className="inline-flex items-center gap-1">{i > 0 && <ArrowRight aria-hidden className="size-3 text-muted-foreground" />}{pill(x, i)}</span>)}
+            {source?.ads && <AdsBadge source={source.source} />}
             {perApp && <AppTag app={app} />}
             {product && <strong className="min-w-0 break-words text-sm font-medium">{product}{period && <span className="font-normal text-muted-foreground"> · per {period}</span>}</strong>}
           </div>
@@ -525,6 +540,7 @@ function CustomerRow({ steps, data, app, perApp }: { steps: CustomerEvent[]; dat
             {c.country && <span title={countryName(c.country)}>{flag(c.country)} <span className="hidden sm:inline">{countryName(c.country)}</span><span className="sm:hidden">{c.country}</span></span>}
             {c.ownership === "family_shared" && !c.kind.startsWith("family_") && <span className="inline-flex items-center gap-1 font-medium text-sky-700 dark:text-sky-300"><Users className="size-3 shrink-0" />Family Sharing</span>}
             {c.store && <span className="inline-flex items-center gap-1" title={RC_STORES[c.store] ?? c.store}><StoreIcon store={c.store} /><span className="hidden sm:inline">{RC_STORES[c.store] ?? c.store}</span></span>}
+            {source?.ads && <AdBrief source={source} />}
             {usage && <UsageBrief usage={usage} />}
           </div>
         </div>
@@ -532,10 +548,14 @@ function CustomerRow({ steps, data, app, perApp }: { steps: CustomerEvent[]; dat
           <div className="text-sm font-semibold tabular-nums sm:text-base">{hasAmount ? <>{refund && "−"}<Price c={c} /></> : c.ownership === "family_shared" ? "Shared access" : steps[0].kind === "trial" ? "Free" : <span aria-label="No payment">—</span>}</div>
           {local && <div className="text-[11px] tabular-nums text-muted-foreground">{c.currency}{!!c.usd && <> · ≈ {refund && "−"}{money(c.usd, "USD")} USD</>}</div>}
         </div>
-        <button type="button" aria-expanded={open} aria-controls={open ? historyId : undefined} aria-label={`${open ? "Hide" : "Show"} customer history`} title={`${open ? "Hide" : "Show"} customer history`} onClick={() => setOpen(!open)} className={cn("inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", open && "bg-muted text-foreground")}>
-          <ChevronDown className={cn("size-4 transition-transform", open && "rotate-180")} />
-        </button>
-        {open && <div id={historyId} className="col-span-full min-w-0"><CustomerHistory steps={steps} data={data} app={app} usage={usage} /></div>}
+        <div className="flex flex-col items-center gap-1 sm:flex-row">
+          {/* Without a portrait, the customer link itself goes to RevenueCat. */}
+          {portrait && <Button asChild variant="outline" size="sm" className="revenuecat-link px-2 text-muted-foreground sm:px-2.5"><a href={customerUrl(c)} target="_blank" rel="noopener noreferrer" aria-label="Open this customer in RevenueCat" title="Open this customer in RevenueCat">RC<ExternalLink aria-hidden className="hidden sm:block" /></a></Button>}
+          <button type="button" aria-expanded={open} aria-controls={open ? historyId : undefined} aria-label={`${open ? "Hide" : "Show"} customer history`} title={`${open ? "Hide" : "Show"} customer history`} onClick={() => setOpen(!open)} className={cn("inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", open && "bg-muted text-foreground")}>
+            <ChevronDown className={cn("size-4 transition-transform", open && "rotate-180")} />
+          </button>
+        </div>
+        {open && <div id={historyId} className="col-span-full min-w-0"><CustomerHistory steps={steps} data={data} app={app} usage={usage} source={source} /></div>}
       </article>
     </li>
   )
@@ -544,6 +564,8 @@ function CustomerRow({ steps, data, app, perApp }: { steps: CustomerEvent[]; dat
 /** A day's billing events stay together, ordered newest first, above development activity. */
 function PurchasePanel({ events, data, perApp, day }: { events: CustomerEvent[]; data: AppsData; perApp: boolean; day: string }) {
   const payments = events.filter((c) => PAYMENT_KINDS.has(c.kind)).length, trials = events.filter((c) => c.kind === "trial").length, refunds = events.filter((c) => c.kind === "refund").length
+  const ads = new Set((data.sources ?? []).filter((s) => s.ads).map((s) => `${s.appId} ${s.customer}`))
+  const fromAds = new Set(events.map((c) => `${c.appId} ${c.customer}`).filter((k) => ads.has(k))).size
   return (
     <section className="purchase-panel mb-5 overflow-hidden rounded-lg border border-emerald-500/25 bg-card" aria-labelledby={`purchases-${day}`}>
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-500/15 bg-emerald-500/5 px-3 py-2 sm:px-4">
@@ -552,6 +574,7 @@ function PurchasePanel({ events, data, perApp, day }: { events: CustomerEvent[];
           {payments > 0 && <span className="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-300"><ShoppingBag className="size-3.5" />{plural(payments, "payment")}</span>}
           {trials > 0 && <span className="inline-flex items-center gap-1"><Hourglass className="size-3.5" />{plural(trials, "trial")}</span>}
           {refunds > 0 && <span className="inline-flex items-center gap-1 font-medium text-destructive"><Undo2 className="size-3.5" />{plural(refunds, "refund")}</span>}
+          {fromAds > 0 && <span className="purchase-ads inline-flex items-center gap-1 font-medium text-violet-700 dark:text-violet-300"><Megaphone className="size-3.5" />{plural(fromAds, "customer")} from ads</span>}
           <span>{plural(events.length, "event")} · newest first</span>
         </div>
       </header>

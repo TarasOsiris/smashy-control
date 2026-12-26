@@ -519,6 +519,17 @@ class AppLogTest {
             val used = log.customerUsage(id).single()
             assertEquals(listOf(a, "2", "180000"), listOf(used.str("customer"), used.str("timed"), used.str("totalMs")), "only customers with billing events")
             assertEquals(1, log.customerUsage(null).size); assertEquals(0, log.customerUsage(id + 1).size)
+            assertEquals(listOf(obj("appId" to id, "customer" to a, "source" to "Apple Search Ads", "ads" to true)), log.customerSources(id), "only customers with billing events")
+            assertEquals(1, log.customerSources(null).size); assertEquals(0, log.customerSources(id + 1).size)
+            val named = obj("country" to "US", "attributes" to obj("\$mediaSource" to "Apple Search Ads", "\$campaign" to "US", "\$keyword" to "captions", "\$email" to "x@example.com"))
+            for ((rc, expected) in listOf(named to obj("appId" to id, "customer" to a, "source" to "Apple Search Ads", "ads" to true, "campaign" to "US", "keyword" to "captions"),
+                obj("attributes" to obj("\$mediaSource" to "Organic")) to obj("appId" to id, "customer" to a, "source" to "Organic", "ads" to false), obj("attributes" to obj()) to null)) {
+                log.importPortraits(obj("app" to id, "project" to "projf6cc2c24", "all" to listOf(a, b), "customers" to listOf(person(a, "active", 19.99, rc = rc, posthog = obj("events" to 1, "properties" to obj())))))
+                assertEquals(listOfNotNull(expected), log.customerSources(id))
+            }
+            // The app's own Apple Ads lookup counts when RevenueCat has no media source.
+            log.importPortraits(obj("app" to id, "project" to "projf6cc2c24", "all" to listOf(a, b), "customers" to listOf(person(a, "active", 19.99, rc = obj("country" to "US"), posthog = activity))))
+            assertEquals("true", log.customerSources(id).single().str("ads"))
             val one = log.customer(id, a)
             assertEquals(activity, one["customer"]!!.jsonObject["posthog"])
             assertEquals(listOf("new"), one["events"]!!.jsonArray.map { it.jsonObject.str("kind") })
