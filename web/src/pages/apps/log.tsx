@@ -29,6 +29,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { AppIcon } from "@/components/app-icon"
 import { AdsBadge, PlatformChip, StatusPill, TypeChip } from "@/components/chips"
 import { PlatformIcon, StoreIcon } from "@/components/platform-icon"
+import { RevenueCatLogo } from "@/components/store-logos"
 import { useToast } from "@/components/toaster"
 
 const MUTED = "bg-muted text-muted-foreground ring-border"
@@ -550,7 +551,7 @@ function CustomerRow({ steps, data, app, perApp }: { steps: CustomerEvent[]; dat
         </div>
         <div className="flex flex-col items-center gap-1 sm:flex-row">
           {/* Without a portrait, the customer link itself goes to RevenueCat. */}
-          {portrait && <Button asChild variant="outline" size="sm" className="revenuecat-link px-2 text-muted-foreground sm:px-2.5"><a href={customerUrl(c)} target="_blank" rel="noopener noreferrer" aria-label="Open this customer in RevenueCat" title="Open this customer in RevenueCat">RC<ExternalLink aria-hidden className="hidden sm:block" /></a></Button>}
+          {portrait && <Button asChild variant="outline" size="icon" className="revenuecat-link"><a href={customerUrl(c)} target="_blank" rel="noopener noreferrer" aria-label="Open this customer in RevenueCat" title="Open this customer in RevenueCat"><RevenueCatLogo className="size-4.5" /></a></Button>}
           <button type="button" aria-expanded={open} aria-controls={open ? historyId : undefined} aria-label={`${open ? "Hide" : "Show"} customer history`} title={`${open ? "Hide" : "Show"} customer history`} onClick={() => setOpen(!open)} className={cn("inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", open && "bg-muted text-foreground")}>
             <ChevronDown className={cn("size-4 transition-transform", open && "rotate-180")} />
           </button>
